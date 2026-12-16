@@ -1,0 +1,945 @@
+"""
+build_onlinefix.py - Genera OnlineFix64.dll / OnlineFix.dll
+
+Estrategia:
+  1. Redirige registry SteamClientDll -> nuestra DLL
+  2. Cuando Steamstub carga steamclient, carga nuestra DLL
+  3. Nuestra DLL exporta las funciones de steamclient(64).dll
+  4. Cada export es un JMP directo a la función real (cero overhead)
+  5. Hookea steam_api(64).dll para AppId spoofing + security
+
+Supports --arch x86|x64 (default: x64)
+"""
+import subprocess, pathlib, textwrap, sys
+
+BUILD_DIR = pathlib.Path(__file__).parent / "build"
+BUILD_DIR.mkdir(exist_ok=True)
+
+# All 41 steamclient64.dll exports
+STEAMCLIENT_EXPORTS = [
+    "Breakpad_SteamMiniDumpInit",
+    "Breakpad_SteamSendMiniDump",
+    "Breakpad_SteamSetAppID",
+    "Breakpad_SteamSetSteamID",
+    "Breakpad_SteamWriteMiniDumpSetComment",
+    "Breakpad_SteamWriteMiniDumpUsingExceptionInfoWithBuildId",
+    "CreateInterface",
+    "Steam_BConnected",
+    "Steam_BGetCallback",
+    "Steam_BLoggedOn",
+    "Steam_BReleaseSteamPipe",
+    "Steam_ConnectToGlobalUser",
+    "Steam_CreateGlobalUser",
+    "Steam_CreateLocalUser",
+    "Steam_CreateSteamPipe",
+    "Steam_FreeLastCallback",
+    "Steam_GSBLoggedOn",
+    "Steam_GSBSecure",
+    "Steam_GSGetSteam2GetEncryptionKeyToSendToNewClient",
+    "Steam_GSGetSteamID",
+    "Steam_GSLogOff",
+    "Steam_GSLogOn",
+    "Steam_GSRemoveUserConnect",
+    "Steam_GSSendSteam2UserConnect",
+    "Steam_GSSendSteam3UserConnect",
+    "Steam_GSSendUserDisconnect",
+    "Steam_GSSendUserStatusResponse",
+    "Steam_GSSetServerType",
+    "Steam_GSSetSpawnCount",
+    "Steam_GSUpdateStatus",
+    "Steam_GetAPICallResult",
+    "Steam_GetGSHandle",
+    "Steam_InitiateGameConnection",
+    "Steam_IsKnownInterface",
+    "Steam_LogOff",
+    "Steam_LogOn",
+    "Steam_NotifyMissingInterface",
+    "Steam_ReleaseThreadLocalMemory",
+    "Steam_ReleaseUser",
+    "Steam_SetLocalIPBinding",
+    "Steam_TerminateGameConnection",
+]
+
+
+def generate_c_source():
+    n = len(STEAMCLIENT_EXPORTS)
+
+    # Generate function pointer declarations and exported forwarders
+    fwd_ptrs = "\n".join(f"static void* g_sc_{name} = NULL;" for name in STEAMCLIENT_EXPORTS)
+
+    # Generate resolver code
+    resolve_lines = "\n".join(
+        f'    g_sc_{name} = GetProcAddress(g_real_sc, "{name}");'
+        for name in STEAMCLIENT_EXPORTS
+    )
+
+    # Generate exported functions (skip CreateInterface - handled specially)
+    exports = []
+    for name in STEAMCLIENT_EXPORTS:
+        if name == "CreateInterface":
+            continue
+        exports.append(f"""\
+void* __cdecl fwd_{name}(
+    void* a1, void* a2, void* a3, void* a4,
+    void* a5, void* a6, void* a7, void* a8) {{
+    load_real_steamclient_lazy();
+    typedef void* (__cdecl *fn_t)(void*,void*,void*,void*,void*,void*,void*,void*);
+    if (!g_sc_{name}) {{ dlog("WARN: {name} not resolved"); return NULL; }}
+    return ((fn_t)g_sc_{name})(a1,a2,a3,a4,a5,a6,a7,a8);
+}}""")
+
+    exports_code = "\n\n".join(exports)
+
+    # Generate .def file content for proper export names
+    def_entries = "\n".join(f"    {name}=fwd_{name}" for name in STEAMCLIENT_EXPORTS)
+
+    return textwrap.dedent(f"""\
+// OnlineFix64.dll - Steam API interceptor + steamclient64.dll proxy
+// Registry redirect makes Steamstub load us instead of real steamclient
+// We forward all 41 exports to the real steamclient64.dll transparently
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#pragma comment(lib, "advapi32.lib")
+
+static FILE* g_log = NULL;
+static DWORD g_real_appid = 4001890;
+static DWORD g_fake_appid = 480;
+static HMODULE g_real_sc = NULL;
+static char g_our_path[MAX_PATH] = {{0}};
+static char g_real_sc_path[MAX_PATH] = {{0}};
+
+#ifdef _WIN64
+#define STEAMCLIENT_DLL "steamclient64.dll"
+#define STEAMAPI_DLL "steam_api64.dll"
+#define REGKEY_STEAMCLIENT "SteamClientDll64"
+#define REGKEY_STEAMCLIENT_W L"SteamClientDll64"
+#define ONLINEFIX_DLL "OnlineFix64.dll"
+#else
+#define STEAMCLIENT_DLL "steamclient.dll"
+#define STEAMAPI_DLL "steam_api.dll"
+#define REGKEY_STEAMCLIENT "SteamClientDll"
+#define REGKEY_STEAMCLIENT_W L"SteamClientDll"
+#define ONLINEFIX_DLL "OnlineFix.dll"
+#endif
+
+static void dlog(const char* fmt, ...) {{
+    if (!g_log) return;
+    va_list args;
+    va_start(args, fmt);
+    fprintf(g_log, "[ONLINEFIX] ");
+    vfprintf(g_log, fmt, args);
+    fprintf(g_log, "\\n");
+    fflush(g_log);
+    va_end(args);
+}}
+
+static int pmem(BYTE* addr, const BYTE* data, DWORD len) {{
+    DWORD old;
+    if (!VirtualProtect(addr, len, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    memcpy(addr, data, len);
+    VirtualProtect(addr, len, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), addr, len);
+    return 1;
+}}
+
+#ifdef _WIN64
+#define HOOK_SIZE 14
+static void ihook(BYTE* target, void* hook, BYTE* save, BYTE** ptr) {{
+    *ptr = target;
+    memcpy(save, target, HOOK_SIZE);
+    BYTE jmp[14];
+    jmp[0] = 0x48; jmp[1] = 0xB8;
+    *(UINT64*)(jmp + 2) = (UINT64)hook;
+    jmp[10] = 0xFF; jmp[11] = 0xE0; jmp[12] = 0x90; jmp[13] = 0x90;
+    pmem(target, jmp, HOOK_SIZE);
+}}
+#else
+#define HOOK_SIZE 6
+static void ihook(BYTE* target, void* hook, BYTE* save, BYTE** ptr) {{
+    *ptr = target;
+    memcpy(save, target, HOOK_SIZE);
+    BYTE jmp[6];
+    jmp[0] = 0x68;
+    *(DWORD*)(jmp + 1) = (DWORD)(UINT_PTR)hook;
+    jmp[5] = 0xC3;
+    pmem(target, jmp, HOOK_SIZE);
+}}
+#endif
+
+// Forward declarations for hooks used in proxy functions
+static BYTE g_regA_orig[HOOK_SIZE]; static BYTE* g_regA_func = NULL;
+static BYTE g_regW_orig[HOOK_SIZE]; static BYTE* g_regW_func = NULL;
+static BYTE g_loadA_orig[HOOK_SIZE]; static BYTE* g_loadA_func = NULL;
+static BYTE g_loadW_orig[HOOK_SIZE]; static BYTE* g_loadW_func = NULL;
+static BYTE g_loadExW_orig[HOOK_SIZE]; static BYTE* g_loadExW_func = NULL;
+static LONG WINAPI hk_RegQueryValueExA(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+static HMODULE WINAPI hk_LoadLibraryA(LPCSTR);
+static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR);
+static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR, HANDLE, DWORD);
+static void hook_steam_api(HMODULE steam_api);
+
+// ============ STEAMCLIENT64.DLL PROXY ============
+
+// Function pointers to real steamclient64.dll exports
+{fwd_ptrs}
+
+static void find_real_steamclient_path(void) {{
+    // Find real steamclient64.dll path from Steam registry (unhook to read real value)
+    if (g_regA_func) pmem(g_regA_func, g_regA_orig, HOOK_SIZE);
+    HKEY key = NULL;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\\\Valve\\\\Steam\\\\ActiveProcess",
+                      0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {{
+        DWORD sz = sizeof(g_real_sc_path);
+        RegQueryValueExA(key, REGKEY_STEAMCLIENT, NULL, NULL, (LPBYTE)g_real_sc_path, &sz);
+        RegCloseKey(key);
+    }}
+    if (g_regA_func) ihook(g_regA_func, hk_RegQueryValueExA, g_regA_orig, &g_regA_func);
+
+    if (!g_real_sc_path[0]) {{
+        strcpy(g_real_sc_path, "C:\\\\Program Files (x86)\\\\Steam\\\\" STEAMCLIENT_DLL);
+    }}
+    dlog("Real steamclient path: %s", g_real_sc_path);
+}}
+
+static void load_real_steamclient_lazy(void) {{
+    if (g_real_sc) return;
+    dlog("Lazy-loading real steamclient...");
+
+    char dir[MAX_PATH];
+    strcpy(dir, g_real_sc_path);
+    char* sl = strrchr(dir, '\\\\');
+    if (sl) *sl = 0;
+    SetDllDirectoryA(dir);
+
+    // Unhook ALL LoadLibrary hooks to avoid self-redirect
+    if (g_loadA_func) pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE);
+    if (g_loadW_func) pmem(g_loadW_func, g_loadW_orig, HOOK_SIZE);
+    if (g_loadExW_func) pmem(g_loadExW_func, g_loadExW_orig, HOOK_SIZE);
+    g_real_sc = LoadLibraryA(g_real_sc_path);
+    if (g_loadA_func) ihook(g_loadA_func, hk_LoadLibraryA, g_loadA_orig, &g_loadA_func);
+    if (g_loadW_func) ihook(g_loadW_func, hk_LoadLibraryW, g_loadW_orig, &g_loadW_func);
+    if (g_loadExW_func) ihook(g_loadExW_func, hk_LoadLibraryExW, g_loadExW_orig, &g_loadExW_func);
+    SetDllDirectoryA(NULL);
+
+    if (!g_real_sc) {{
+        dlog("FAILED to load real steamclient: %d", GetLastError());
+        return;
+    }}
+    dlog("Loaded real steamclient at %p", g_real_sc);
+
+    // Resolve all exports
+{resolve_lines}
+    dlog("Resolved all %d exports", {n});
+}}
+
+// ============ VTABLE HOOKS FOR STEAMSTUB BYPASS ============
+// ISteamClient vtable: slot 15 = GetISteamApps
+// ISteamApps vtable: slot 0 = BIsSubscribed, slot 6 = BIsSubscribedApp
+
+static void* g_real_GetISteamApps = NULL;
+static void* g_real_BIsSubscribed = NULL;
+static void* g_real_BIsSubscribedApp = NULL;
+
+#ifdef _WIN64
+static int wrapped_BIsSubscribed(void* self) {{
+    dlog("ISteamApps::BIsSubscribed -> true (vtable)");
+    return 1;
+}}
+static int wrapped_BIsSubscribedApp(void* self, unsigned int appID) {{
+    dlog("ISteamApps::BIsSubscribedApp(%u) -> true (vtable)", appID);
+    return 1;
+}}
+static void* wrapped_GetISteamApps(void* self, int hUser, int hPipe, const char* ver) {{
+    typedef void* (*fn_t)(void*, int, int, const char*);
+    void* apps = ((fn_t)g_real_GetISteamApps)(self, hUser, hPipe, ver);
+#else
+// x86: COM vtable methods use __thiscall (this in ECX)
+// __fastcall puts first arg in ECX, second in EDX — matches __thiscall
+static int __fastcall wrapped_BIsSubscribed(void* self, void* edx_unused) {{
+    (void)edx_unused;
+    dlog("ISteamApps::BIsSubscribed -> true (vtable)");
+    return 1;
+}}
+static int __fastcall wrapped_BIsSubscribedApp(void* self, void* edx_unused, unsigned int appID) {{
+    (void)edx_unused;
+    dlog("ISteamApps::BIsSubscribedApp(%u) -> true (vtable)", appID);
+    return 1;
+}}
+static void* __fastcall wrapped_GetISteamApps(void* self, void* edx_unused, int hUser, int hPipe, const char* ver) {{
+    (void)edx_unused;
+    typedef void* (__fastcall *fn_t)(void*, void*, int, int, const char*);
+    void* apps = ((fn_t)g_real_GetISteamApps)(self, NULL, hUser, hPipe, ver);
+#endif
+    if (apps) {{
+        dlog("GetISteamApps(%s) = %p - patching vtable", ver, apps);
+        void** vtable = *(void***)apps;
+        DWORD old;
+        if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+            g_real_BIsSubscribed = vtable[0];
+            g_real_BIsSubscribedApp = vtable[6];
+            vtable[0] = (void*)wrapped_BIsSubscribed;
+            vtable[6] = (void*)wrapped_BIsSubscribedApp;
+            VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
+            dlog("ISteamApps vtable patched: BIsSubscribed=%p->%p, BIsSubscribedApp=%p->%p",
+                 g_real_BIsSubscribed, vtable[0], g_real_BIsSubscribedApp, vtable[6]);
+        }}
+    }}
+    return apps;
+}}
+
+static void hook_steamclient_vtable(void* client) {{
+    if (!client) return;
+    void** vtable = *(void***)client;
+    dlog("ISteamClient vtable at %p", vtable);
+
+    // Skip if this vtable slot is already our wrapper
+    if (vtable[15] == (void*)wrapped_GetISteamApps) {{
+        dlog("ISteamClient vtable already hooked, skipping");
+        return;
+    }}
+
+    DWORD old;
+    if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+        if (!g_real_GetISteamApps) g_real_GetISteamApps = vtable[15];
+        vtable[15] = (void*)wrapped_GetISteamApps;
+        VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
+        dlog("Hooked ISteamClient::GetISteamApps (slot 15)");
+    }}
+}}
+
+// ============ EXPORTED FORWARDERS ============
+
+// Special CreateInterface that wraps the result
+void* __cdecl fwd_CreateInterface(const char* name, int* returnCode) {{
+    // Lazy-load real steamclient on first call
+    load_real_steamclient_lazy();
+
+    typedef void* (*fn_t)(const char*, int*);
+    if (!g_sc_CreateInterface) {{ dlog("CreateInterface not resolved!"); if (returnCode) *returnCode = 1; return NULL; }}
+    void* result = ((fn_t)g_sc_CreateInterface)(name, returnCode);
+    dlog("CreateInterface('%s') -> %p", name, result);
+
+    // Hook ISteamClient vtable for ownership bypass
+    if (result && name && strstr(name, "SteamClient")) {{
+        hook_steamclient_vtable(result);
+    }}
+
+    HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
+    if (sa) hook_steam_api(sa);
+
+    return result;
+}}
+
+// Generic forwarders for all other exports
+{exports_code}
+
+// ============ REGISTRY REDIRECT ============
+
+static LONG WINAPI hk_RegQueryValueExA(HKEY hKey, LPCSTR name, LPDWORD res,
+    LPDWORD type, LPBYTE data, LPDWORD cbData) {{
+    // Unhook to call original
+    if (g_regA_func) pmem(g_regA_func, g_regA_orig, HOOK_SIZE);
+    LONG r = RegQueryValueExA(hKey, name, res, type, data, cbData);
+    if (g_regA_func) ihook(g_regA_func, hk_RegQueryValueExA, g_regA_orig, &g_regA_func);
+
+    if (r == ERROR_SUCCESS && name && _stricmp(name, REGKEY_STEAMCLIENT) == 0 && data) {{
+        dlog("RegQuery " REGKEY_STEAMCLIENT " = '%s' (passthrough)", (char*)data);
+    }}
+    return r;
+}}
+
+static LONG WINAPI hk_RegQueryValueExW(HKEY hKey, LPCWSTR name, LPDWORD res,
+    LPDWORD type, LPBYTE data, LPDWORD cbData) {{
+    if (g_regW_func) pmem(g_regW_func, g_regW_orig, HOOK_SIZE);
+    LONG r = RegQueryValueExW(hKey, name, res, type, data, cbData);
+    if (g_regW_func) ihook(g_regW_func, hk_RegQueryValueExW, g_regW_orig, &g_regW_func);
+
+    if (r == ERROR_SUCCESS && name && _wcsicmp(name, REGKEY_STEAMCLIENT_W) == 0 && data) {{
+        dlog("RegQueryW " REGKEY_STEAMCLIENT " (passthrough)");
+    }}
+    return r;
+}}
+
+// ============ STEAM_API64.DLL HOOKS ============
+
+static BYTE g_getappid_orig[HOOK_SIZE]; static BYTE* g_getappid_func = NULL;
+static BYTE g_bissub_orig[HOOK_SIZE]; static BYTE* g_bissub_func = NULL;
+static BYTE g_bissubapp_orig[HOOK_SIZE]; static BYTE* g_bissubapp_func = NULL;
+static BYTE g_getpname_orig[HOOK_SIZE]; static BYTE* g_getpname_func = NULL;
+static volatile LONG g_steam_api_hooked = 0;
+
+static char g_persona_name[256] = "Player";
+static volatile LONG g_persona_fetched = 0;
+
+static unsigned int hooked_GetAppID(void* iface) {{
+    dlog("GetAppID() -> %u", g_real_appid);
+    return g_real_appid;
+}}
+
+static int hooked_BIsSubscribed(void* iface) {{ return 1; }}
+
+static int hooked_BIsSubscribedApp(void* iface, unsigned int appID) {{
+    return 1;
+}}
+
+static void try_fetch_persona_name(void) {{
+    if (!g_real_sc) return;
+    typedef void* (*CI_t)(const char*, int*);
+    CI_t pCI = (CI_t)GetProcAddress(g_real_sc, "CreateInterface");
+    if (!pCI) return;
+
+    int rc = 0;
+    void* client = pCI("SteamClient021", &rc);
+    if (!client) client = pCI("SteamClient020", &rc);
+    if (!client) return;
+
+    void** cv = *(void***)client;
+    typedef int (*CSP_t)(void*);
+    typedef int (*CTGU_t)(void*, int);
+    int pipe = ((CSP_t)cv[0])(client);
+    if (!pipe) return;
+    int user = ((CTGU_t)cv[2])(client, pipe);
+    if (!user) return;
+
+    typedef void* (*GISF_t)(void*, int, int, const char*);
+    void* friends = ((GISF_t)cv[8])(client, user, pipe, "SteamFriends017");
+    if (!friends) return;
+
+    void** fv = *(void***)friends;
+    typedef const char* (*GPN_t)(void*);
+    const char* name = ((GPN_t)fv[1])(friends);
+    if (name && (UINT_PTR)name > 0x10000 && name[0]) {{
+        strncpy(g_persona_name, name, 255);
+        g_persona_name[255] = 0;
+        dlog("Persona: '%s'", g_persona_name);
+    }}
+}}
+
+static const char* hooked_GetPersonaName(void* iface) {{
+    // Forward to real Steam function
+    if (g_getpname_func) {{
+        pmem(g_getpname_func, g_getpname_orig, HOOK_SIZE);
+        typedef const char* (*fn_t)(void*);
+        const char* result = ((fn_t)g_getpname_func)(iface);
+        ihook(g_getpname_func, hooked_GetPersonaName, g_getpname_orig, &g_getpname_func);
+        if (result && (UINT_PTR)result > 0x10000 && result[0]) {{
+            strncpy(g_persona_name, result, 255);
+            g_persona_name[255] = 0;
+            return g_persona_name;
+        }}
+    }}
+    if (g_persona_name[0]) return g_persona_name;
+    return "Player";
+}}
+
+// ============ LOCAL ACHIEVEMENTS/STATS STORAGE ============
+// Stores achievements and stats locally per game in INI files
+// Path: %PUBLIC%\\Documents\\OnlineFix\\<AppID>\\Stats\\
+
+static char g_stats_dir[MAX_PATH] = {{0}};
+static char g_ach_path[MAX_PATH] = {{0}};
+static char g_stats_path[MAX_PATH] = {{0}};
+static volatile LONG g_stats_loaded = 0;
+
+static void init_stats_paths(void) {{
+    if (g_stats_dir[0]) return;
+    char public_dir[MAX_PATH];
+    if (!GetEnvironmentVariableA("PUBLIC", public_dir, MAX_PATH))
+        strcpy(public_dir, "C:\\Users\\Public");
+    snprintf(g_stats_dir, MAX_PATH, "%s\\\\Documents\\\\OnlineFix\\\\%u\\\\Stats",
+             public_dir, g_real_appid);
+    // Create directory tree
+    char tmp[MAX_PATH];
+    snprintf(tmp, MAX_PATH, "%s\\\\Documents\\\\OnlineFix", public_dir);
+    CreateDirectoryA(tmp, NULL);
+    snprintf(tmp, MAX_PATH, "%s\\\\Documents\\\\OnlineFix\\\\%u", public_dir, g_real_appid);
+    CreateDirectoryA(tmp, NULL);
+    CreateDirectoryA(g_stats_dir, NULL);
+    snprintf(g_ach_path, MAX_PATH, "%s\\\\achievements.ini", g_stats_dir);
+    snprintf(g_stats_path, MAX_PATH, "%s\\\\stats.ini", g_stats_dir);
+    dlog("Stats dir: %s", g_stats_dir);
+}}
+
+static BYTE g_setach_orig[HOOK_SIZE]; static BYTE* g_setach_func = NULL;
+static BYTE g_clearach_orig[HOOK_SIZE]; static BYTE* g_clearach_func = NULL;
+// g_storestats and g_reqstats removed: not hooked (let real Steam handle callbacks)
+static BYTE g_getach_orig[HOOK_SIZE]; static BYTE* g_getach_func = NULL;
+static BYTE g_setstat_orig[HOOK_SIZE]; static BYTE* g_setstat_func = NULL;
+static BYTE g_getstat_orig[HOOK_SIZE]; static BYTE* g_getstat_func = NULL;
+static BYTE g_setstatf_orig[HOOK_SIZE]; static BYTE* g_setstatf_func = NULL;
+static BYTE g_getstatf_orig[HOOK_SIZE]; static BYTE* g_getstatf_func = NULL;
+static BYTE g_getachname_orig[HOOK_SIZE]; static BYTE* g_getachname_func = NULL;
+static BYTE g_getnumach_orig[HOOK_SIZE]; static BYTE* g_getnumach_func = NULL;
+static BYTE g_getachdisplay_orig[HOOK_SIZE]; static BYTE* g_getachdisplay_func = NULL;
+static BYTE g_getachachievedpct_orig[HOOK_SIZE]; static BYTE* g_getachachievedpct_func = NULL;
+static BYTE g_indicateach_orig[HOOK_SIZE]; static BYTE* g_indicateach_func = NULL;
+
+static int hooked_SetAchievement(void* iface, const char* name) {{
+    init_stats_paths();
+    if (!name) return 0;
+    WritePrivateProfileStringA("Achievements", name, "1", g_ach_path);
+    dlog("SetAchievement('%s') -> saved locally", name);
+    return 1;
+}}
+
+static int hooked_ClearAchievement(void* iface, const char* name) {{
+    init_stats_paths();
+    if (!name) return 0;
+    WritePrivateProfileStringA("Achievements", name, "0", g_ach_path);
+    dlog("ClearAchievement('%s') -> cleared locally", name);
+    return 1;
+}}
+
+// StoreStats: flush local INI then forward to real (not hooked - called from SetAchievement etc.)
+static void flush_local_stats(void) {{
+    if (g_stats_dir[0]) {{
+        WritePrivateProfileStringA(NULL, NULL, NULL, g_ach_path);
+        WritePrivateProfileStringA(NULL, NULL, NULL, g_stats_path);
+    }}
+}}
+
+static int hooked_GetAchievement(void* iface, const char* name, int* achieved) {{
+    init_stats_paths();
+    if (!name) {{ if (achieved) *achieved = 0; return 1; }}
+    int val = GetPrivateProfileIntA("Achievements", name, 0, g_ach_path);
+    if (achieved) *achieved = val;
+    dlog("GetAchievement('%s') -> %d (local)", name, val);
+    return 1;
+}}
+
+static int hooked_SetStat(void* iface, const char* name, int value) {{
+    init_stats_paths();
+    if (!name) return 0;
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%d", value);
+    WritePrivateProfileStringA("StatsInt", name, buf, g_stats_path);
+    dlog("SetStat('%s', %d) -> saved locally", name, value);
+    return 1;
+}}
+
+static int hooked_GetStat(void* iface, const char* name, int* data) {{
+    init_stats_paths();
+    if (!name || !data) return 0;
+    *data = GetPrivateProfileIntA("StatsInt", name, 0, g_stats_path);
+    dlog("GetStat('%s') -> %d (local)", name, *data);
+    return 1;
+}}
+
+static int hooked_SetStatFloat(void* iface, const char* name, float value) {{
+    init_stats_paths();
+    if (!name) return 0;
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%f", (double)value);
+    WritePrivateProfileStringA("StatsFloat", name, buf, g_stats_path);
+    dlog("SetStatFloat('%s', %f) -> saved locally", name, (double)value);
+    return 1;
+}}
+
+static int hooked_GetStatFloat(void* iface, const char* name, float* data) {{
+    init_stats_paths();
+    if (!name || !data) return 0;
+    char buf[64] = {{0}};
+    GetPrivateProfileStringA("StatsFloat", name, "0.0", buf, sizeof(buf), g_stats_path);
+    *data = (float)atof(buf);
+    dlog("GetStatFloat('%s') -> %f (local)", name, (double)*data);
+    return 1;
+}}
+
+static int hooked_IndicateAchievementProgress(void* iface, const char* name,
+        unsigned int cur, unsigned int max) {{
+    init_stats_paths();
+    dlog("IndicateAchievementProgress('%s', %u/%u)", name ? name : "null", cur, max);
+    return 1;
+}}
+
+static int hooked_GetAchievementAchievedPercent(void* iface, const char* name, float* pct) {{
+    if (pct) *pct = 50.0f;
+    return 1;
+}}
+
+// Forward these to real Steam if available, else return safe defaults
+static unsigned int hooked_GetNumAchievements(void* iface) {{
+    if (g_getnumach_func) {{
+        pmem(g_getnumach_func, g_getnumach_orig, HOOK_SIZE);
+        typedef unsigned int (*fn_t)(void*);
+        unsigned int r = ((fn_t)g_getnumach_func)(iface);
+        ihook(g_getnumach_func, hooked_GetNumAchievements, g_getnumach_orig, &g_getnumach_func);
+        dlog("GetNumAchievements() -> %u (forwarded)", r);
+        return r;
+    }}
+    return 0;
+}}
+
+static const char* hooked_GetAchievementName(void* iface, unsigned int idx) {{
+    if (g_getachname_func) {{
+        pmem(g_getachname_func, g_getachname_orig, HOOK_SIZE);
+        typedef const char* (*fn_t)(void*, unsigned int);
+        const char* r = ((fn_t)g_getachname_func)(iface, idx);
+        ihook(g_getachname_func, hooked_GetAchievementName, g_getachname_orig, &g_getachname_func);
+        return r;
+    }}
+    return "";
+}}
+
+static const char* hooked_GetAchievementDisplayAttribute(void* iface,
+        const char* name, const char* key) {{
+    if (g_getachdisplay_func) {{
+        pmem(g_getachdisplay_func, g_getachdisplay_orig, HOOK_SIZE);
+        typedef const char* (*fn_t)(void*, const char*, const char*);
+        const char* r = ((fn_t)g_getachdisplay_func)(iface, name, key);
+        ihook(g_getachdisplay_func, hooked_GetAchievementDisplayAttribute,
+              g_getachdisplay_orig, &g_getachdisplay_func);
+        return r;
+    }}
+    return "";
+}}
+
+static void hook_steam_api(HMODULE steam_api) {{
+    if (InterlockedCompareExchange(&g_steam_api_hooked, 1, 0) != 0) return;
+    dlog("Hooking steam_api at %p", steam_api);
+
+    BYTE* fn;
+    // AppID spoofing
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUtils_GetAppID");
+    if (fn) {{ ihook(fn, hooked_GetAppID, g_getappid_orig, &g_getappid_func); dlog("Hooked GetAppID"); }}
+
+    // Ownership bypass
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamApps_BIsSubscribed");
+    if (fn) {{ ihook(fn, hooked_BIsSubscribed, g_bissub_orig, &g_bissub_func); dlog("Hooked BIsSubscribed"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamApps_BIsSubscribedApp");
+    if (fn) {{ ihook(fn, hooked_BIsSubscribedApp, g_bissubapp_orig, &g_bissubapp_func); dlog("Hooked BIsSubscribedApp"); }}
+
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamFriends_GetPersonaName");
+    if (fn) {{ ihook(fn, hooked_GetPersonaName, g_getpname_orig, &g_getpname_func); dlog("Hooked GetPersonaName"); }}
+
+    // Local achievements/stats storage (replaces blocked calls)
+    init_stats_paths();
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_SetAchievement");
+    if (fn) {{ ihook(fn, hooked_SetAchievement, g_setach_orig, &g_setach_func); dlog("Hooked SetAchievement (local)"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_ClearAchievement");
+    if (fn) {{ ihook(fn, hooked_ClearAchievement, g_clearach_orig, &g_clearach_func); dlog("Hooked ClearAchievement (local)"); }}
+    // RequestCurrentStats and StoreStats are NOT hooked - let real Steam handle
+    // the callback flow (games hang waiting for UserStatsReceived_t otherwise)
+    // We only intercept the read/write functions for local storage
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetAchievement");
+    if (fn) {{ ihook(fn, hooked_GetAchievement, g_getach_orig, &g_getach_func); dlog("Hooked GetAchievement (local)"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_SetStatInt32");
+    if (fn) {{ ihook(fn, hooked_SetStat, g_setstat_orig, &g_setstat_func); dlog("Hooked SetStatInt32 (local)"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetStatInt32");
+    if (fn) {{ ihook(fn, hooked_GetStat, g_getstat_orig, &g_getstat_func); dlog("Hooked GetStatInt32 (local)"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_SetStatFloat");
+    if (fn) {{ ihook(fn, hooked_SetStatFloat, g_setstatf_orig, &g_setstatf_func); dlog("Hooked SetStatFloat (local)"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetStatFloat");
+    if (fn) {{ ihook(fn, hooked_GetStatFloat, g_getstatf_orig, &g_getstatf_func); dlog("Hooked GetStatFloat (local)"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetNumAchievements");
+    if (fn) {{ ihook(fn, hooked_GetNumAchievements, g_getnumach_orig, &g_getnumach_func); dlog("Hooked GetNumAchievements"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetAchievementName");
+    if (fn) {{ ihook(fn, hooked_GetAchievementName, g_getachname_orig, &g_getachname_func); dlog("Hooked GetAchievementName"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetAchievementDisplayAttribute");
+    if (fn) {{ ihook(fn, hooked_GetAchievementDisplayAttribute, g_getachdisplay_orig, &g_getachdisplay_func); dlog("Hooked GetAchievementDisplayAttribute"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_IndicateAchievementProgress");
+    if (fn) {{ ihook(fn, hooked_IndicateAchievementProgress, g_indicateach_orig, &g_indicateach_func); dlog("Hooked IndicateAchievementProgress"); }}
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetAchievementAchievedPercent");
+    if (fn) {{ ihook(fn, hooked_GetAchievementAchievedPercent, g_getachachievedpct_orig, &g_getachachievedpct_func); dlog("Hooked GetAchievementAchievedPercent"); }}
+
+    dlog("Local achievement/stats hooks installed (storage in %s)", g_stats_dir);
+}}
+
+// Hook Steam_TerminateGameConnection in steamclient64.dll (crashes on DNS lookup during shutdown)
+static BYTE g_tgc_orig[HOOK_SIZE]; static BYTE* g_tgc_func = NULL;
+static void __cdecl hk_Steam_TerminateGameConnection(unsigned int gameIPAddress, unsigned short gamePort) {{
+    dlog("Steam_TerminateGameConnection(%u, %u) - BLOCKED (prevents DNS crash)", gameIPAddress, gamePort);
+}}
+
+// Hook CreateInterface in the real steamclient64.dll
+static BYTE g_ci_orig[HOOK_SIZE]; static BYTE* g_ci_func = NULL;
+static volatile LONG g_ci_hooked = 0;
+
+static void* __cdecl hk_real_CreateInterface(const char* name, int* returnCode) {{
+    if (g_ci_func) pmem(g_ci_func, g_ci_orig, HOOK_SIZE);
+    typedef void* (__cdecl *fn_t)(const char*, int*);
+    void* result = ((fn_t)g_ci_func)(name, returnCode);
+    if (g_ci_func) ihook(g_ci_func, hk_real_CreateInterface, g_ci_orig, &g_ci_func);
+
+    dlog("steamclient CreateInterface('%s') -> %p", name, result);
+    if (result && name && strstr(name, "SteamClient")) {{
+        hook_steamclient_vtable(result);
+    }}
+    HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
+    if (sa) hook_steam_api(sa);
+    return result;
+}}
+
+static void hook_steamclient_ci(HMODULE sc) {{
+    if (InterlockedCompareExchange(&g_ci_hooked, 1, 0) != 0) return;
+    BYTE* fn = (BYTE*)GetProcAddress(sc, "CreateInterface");
+    if (fn) {{
+        ihook(fn, hk_real_CreateInterface, g_ci_orig, &g_ci_func);
+        dlog("Hooked steamclient64.dll CreateInterface at %p", fn);
+    }}
+    // Block Steam_TerminateGameConnection (crashes in gethostbyname->strncpy on shutdown)
+    fn = (BYTE*)GetProcAddress(sc, "Steam_TerminateGameConnection");
+    if (fn) {{
+        ihook(fn, hk_Steam_TerminateGameConnection, g_tgc_orig, &g_tgc_func);
+        dlog("Hooked steamclient64.dll Steam_TerminateGameConnection at %p (crash prevention)", fn);
+    }}
+    // Also store for lazy loading
+    g_real_sc = sc;
+}}
+
+// LoadLibrary hooks
+static HINSTANCE g_our_hmodule = NULL;
+
+static const char* basename_a(const char* path) {{
+    if (!path) return NULL;
+    const char* n = strrchr(path, '\\\\');
+    if (!n) n = strrchr(path, '/');
+    return n ? n + 1 : path;
+}}
+
+static const wchar_t* basename_w(const wchar_t* path) {{
+    if (!path) return NULL;
+    const wchar_t* n = wcsrchr(path, L'\\\\');
+    if (!n) n = wcsrchr(path, L'/');
+    return n ? n + 1 : path;
+}}
+
+static int is_steamclient(const char* path) {{
+    return path && _stricmp(basename_a(path), STEAMCLIENT_DLL) == 0;
+}}
+static int is_steamclient_w(const wchar_t* path) {{
+    return path && _wcsicmp(basename_w(path), L"" STEAMCLIENT_DLL) == 0;
+}}
+static int is_steam_api(const char* path) {{
+    return path && _stricmp(basename_a(path), STEAMAPI_DLL) == 0;
+}}
+static int is_steam_api_w(const wchar_t* path) {{
+    return path && _wcsicmp(basename_w(path), L"" STEAMAPI_DLL) == 0;
+}}
+
+static void hook_steamclient_ci(HMODULE sc);
+
+static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
+    // Log steam-related loads
+    if (lpFileName && (strstr(lpFileName, "steam") || strstr(lpFileName, "Steam")))
+        dlog("LoadLibraryA: '%s'", lpFileName);
+    if (g_loadA_func) pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE);
+    HMODULE r = LoadLibraryA(lpFileName);
+    if (g_loadA_func) ihook(g_loadA_func, hk_LoadLibraryA, g_loadA_orig, &g_loadA_func);
+    if (r && is_steam_api(lpFileName)) hook_steam_api(r);
+    // Check if steam_api loaded as an import dependency of whatever we just loaded
+    if (r && !g_steam_api_hooked) {{
+        HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
+        if (sa) {{ dlog("LoadLibraryA: %s pulled in %s", lpFileName, STEAMAPI_DLL); hook_steam_api(sa); }}
+    }}
+    if (r && is_steamclient(lpFileName)) {{
+        dlog("steamclient64.dll loaded at %p (passthrough)", r);
+        g_real_sc = r;
+        hook_steamclient_ci(r);
+    }}
+    return r;
+}}
+
+static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
+    if (lpFileName) {{
+        char narrow[512];
+        WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, narrow, sizeof(narrow), NULL, NULL);
+        if (strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot"))
+            dlog("LoadLibraryW: '%s'", narrow);
+    }}
+    if (g_loadW_func) pmem(g_loadW_func, g_loadW_orig, HOOK_SIZE);
+    HMODULE r = LoadLibraryW(lpFileName);
+    if (g_loadW_func) ihook(g_loadW_func, hk_LoadLibraryW, g_loadW_orig, &g_loadW_func);
+    if (r && is_steam_api_w(lpFileName)) hook_steam_api(r);
+    if (r && !g_steam_api_hooked) {{
+        HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
+        if (sa) {{ dlog("LoadLibraryW: dep-check found %s!", STEAMAPI_DLL); hook_steam_api(sa); }}
+    }}
+    if (!r && lpFileName) {{
+        char narrow[512];
+        WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, narrow, sizeof(narrow), NULL, NULL);
+        if (strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot"))
+            dlog("LoadLibraryW FAILED: '%s' err=%lu", narrow, GetLastError());
+    }}
+    if (r && is_steamclient_w(lpFileName)) {{
+        dlog("steamclient64.dll loaded at %p (passthrough W)", r);
+        g_real_sc = r;
+        hook_steamclient_ci(r);
+    }}
+    return r;
+}}
+
+static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD dwFlags) {{
+    if (lpFileName && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {{
+        char narrow[512];
+        WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, narrow, sizeof(narrow), NULL, NULL);
+        if (strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot"))
+            dlog("LoadLibraryExW: '%s' flags=0x%lx", narrow, dwFlags);
+    }}
+    if (g_loadExW_func) pmem(g_loadExW_func, g_loadExW_orig, HOOK_SIZE);
+    HMODULE r = LoadLibraryExW(lpFileName, hFile, dwFlags);
+    if (g_loadExW_func) ihook(g_loadExW_func, hk_LoadLibraryExW, g_loadExW_orig, &g_loadExW_func);
+    if (r && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {{
+        if (is_steam_api_w(lpFileName)) hook_steam_api(r);
+        if (!g_steam_api_hooked) {{
+            HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
+            if (sa) hook_steam_api(sa);
+        }}
+        if (is_steamclient_w(lpFileName)) {{
+            dlog("steamclient64.dll loaded at %p (passthrough ExW)", r);
+            g_real_sc = r;
+            hook_steamclient_ci(r);
+        }}
+    }}
+    return r;
+}}
+
+void OnlineFix(void) {{ }}
+
+// ShellExecuteA/W forwards - reference OnlineFix64.dll exports these
+typedef HINSTANCE (WINAPI *ShellExecuteA_t)(HWND, LPCSTR, LPCSTR, LPCSTR, LPCSTR, INT);
+typedef HINSTANCE (WINAPI *ShellExecuteW_t)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
+static ShellExecuteA_t g_real_ShellExecuteA = NULL;
+static ShellExecuteW_t g_real_ShellExecuteW = NULL;
+
+static void resolve_shell32(void) {{
+    HMODULE shell32 = LoadLibraryA("shell32.dll");
+    if (shell32) {{
+        g_real_ShellExecuteA = (ShellExecuteA_t)GetProcAddress(shell32, "ShellExecuteA");
+        g_real_ShellExecuteW = (ShellExecuteW_t)GetProcAddress(shell32, "ShellExecuteW");
+    }}
+}}
+
+HINSTANCE WINAPI fwd_ShellExecuteA(HWND hwnd, LPCSTR op, LPCSTR file, LPCSTR params, LPCSTR dir, INT show) {{
+    if (!g_real_ShellExecuteA) resolve_shell32();
+    if (g_real_ShellExecuteA) return g_real_ShellExecuteA(hwnd, op, file, params, dir, show);
+    return (HINSTANCE)32;
+}}
+
+HINSTANCE WINAPI fwd_ShellExecuteW(HWND hwnd, LPCWSTR op, LPCWSTR file, LPCWSTR params, LPCWSTR dir, INT show) {{
+    if (!g_real_ShellExecuteW) resolve_shell32();
+    if (g_real_ShellExecuteW) return g_real_ShellExecuteW(hwnd, op, file, params, dir, show);
+    return (HINSTANCE)32;
+}}
+
+static DWORD WINAPI steam_api_watcher_thread(LPVOID param) {{
+    for (int i = 0; i < 1200; i++) {{
+        HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
+        if (sa) {{
+            dlog("Watcher: %s found at %p after %dms", STEAMAPI_DLL, sa, i * 100);
+            hook_steam_api(sa);
+            return 0;
+        }}
+        Sleep(100);
+    }}
+    dlog("Watcher: %s not found after 120s", STEAMAPI_DLL);
+    return 0;
+}}
+
+BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
+    if (reason == DLL_PROCESS_ATTACH) {{
+        DisableThreadLibraryCalls(hInst);
+
+        // Pin ourselves in memory so hooks survive FreeLibrary
+        HMODULE pinned = NULL;
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN, ONLINEFIX_DLL, &pinned);
+
+        // Get our DLL path
+        g_our_hmodule = hInst;
+        GetModuleFileNameA(hInst, g_our_path, MAX_PATH);
+
+        char dir[MAX_PATH];
+        strcpy(dir, g_our_path);
+        char* slash = strrchr(dir, '\\\\');
+        if (slash) *slash = 0;
+
+        char logpath[MAX_PATH];
+        snprintf(logpath, MAX_PATH, "%s\\\\onlinefix.log", dir);
+        g_log = fopen(logpath, "w");
+        dlog(ONLINEFIX_DLL " loaded (proxy + registry redirect)");
+        dlog("Our path: %s", g_our_path);
+
+        // Load config
+        char ini_path[MAX_PATH];
+        snprintf(ini_path, MAX_PATH, "%s\\\\OnlineFix.ini", dir);
+        g_real_appid = GetPrivateProfileIntA("Main", "RealAppId", 4001890, ini_path);
+        g_fake_appid = GetPrivateProfileIntA("Main", "FakeAppId", 480, ini_path);
+        dlog("Config: RealAppId=%u, FakeAppId=%u", g_real_appid, g_fake_appid);
+
+        // Set environment for Steam
+        char appid_str[32];
+        snprintf(appid_str, sizeof(appid_str), "%u", g_fake_appid);
+        SetEnvironmentVariableA("SteamAppId", appid_str);
+        SetEnvironmentVariableA("SteamGameId", appid_str);
+        SetEnvironmentVariableA("SteamOverlayGameId", appid_str);
+        dlog("Set SteamAppId=%s", appid_str);
+
+        // Find real steamclient path BEFORE hooking registry
+        find_real_steamclient_path();
+
+        // Hook LoadLibrary in kernelbase.dll (where the real implementation lives)
+        HMODULE kbase = GetModuleHandleA("kernelbase.dll");
+        if (kbase) {{
+            BYTE* llA = (BYTE*)GetProcAddress(kbase, "LoadLibraryA");
+            BYTE* llW = (BYTE*)GetProcAddress(kbase, "LoadLibraryW");
+            BYTE* llExW = (BYTE*)GetProcAddress(kbase, "LoadLibraryExW");
+            if (llA) {{ ihook(llA, hk_LoadLibraryA, g_loadA_orig, &g_loadA_func); dlog("Hooked LoadLibraryA (kernelbase)"); }}
+            if (llW) {{ ihook(llW, hk_LoadLibraryW, g_loadW_orig, &g_loadW_func); dlog("Hooked LoadLibraryW (kernelbase)"); }}
+            if (llExW) {{ ihook(llExW, hk_LoadLibraryExW, g_loadExW_orig, &g_loadExW_func); dlog("Hooked LoadLibraryExW (kernelbase)"); }}
+        }}
+
+        HMODULE steam_api = GetModuleHandleA(STEAMAPI_DLL);
+        if (steam_api) {{
+            dlog("%s already loaded!", STEAMAPI_DLL);
+            hook_steam_api(steam_api);
+        }} else {{
+            dlog("Starting watcher thread for %s", STEAMAPI_DLL);
+            CreateThread(NULL, 0, steam_api_watcher_thread, NULL, 0, NULL);
+        }}
+
+        dlog("Init complete");
+    }}
+    return TRUE;
+}}
+"""), "\n".join(f"    {name}=fwd_{name}" for name in STEAMCLIENT_EXPORTS)
+
+
+def build(arch="x64"):
+    src, def_content = generate_c_source()
+    suffix = "64" if arch == "x64" else ""
+    src_path = BUILD_DIR / f"onlinefix{suffix}.c"
+    src_path.write_text(src, encoding='utf-8')
+    print(f"[+] Generated {src_path} ({len(src):,} bytes)")
+
+    def_path = BUILD_DIR / f"onlinefix{suffix}.def"
+    def_text = "EXPORTS\n" + def_content + "\n    OnlineFix\n    ShellExecuteA=fwd_ShellExecuteA\n    ShellExecuteW=fwd_ShellExecuteW\n"
+    def_path.write_text(def_text, encoding='utf-8')
+    print(f"[+] Generated {def_path}")
+
+    vcvars_name = "vcvars64.bat" if arch == "x64" else "vcvars32.bat"
+    vcvars = rf"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\{vcvars_name}"
+    obj_path = BUILD_DIR / f"onlinefix{suffix}.obj"
+    dll_name = f"OnlineFix{suffix}.dll"
+    dll_path = BUILD_DIR / dll_name
+
+    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo /O2 /LD /GS- /Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib advapi32.lib'
+    print(f"[*] Compiling {dll_name} ({arch})...")
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=str(BUILD_DIR))
+    if r.returncode != 0:
+        print(f"[-] Compile failed:\n{r.stdout}\n{r.stderr}")
+        return False
+
+    if dll_path.exists():
+        print(f"[+] Built {dll_path} ({dll_path.stat().st_size:,} bytes)")
+        return True
+    else:
+        print(f"[-] DLL not found after build")
+        return False
+
+if __name__ == "__main__":
+    arch = "x86" if "--x86" in sys.argv else "x64"
+    build(arch)

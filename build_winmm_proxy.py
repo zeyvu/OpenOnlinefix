@@ -1,0 +1,166 @@
+"""
+build_winmm_proxy.py - Genera winmm.dll proxy (DLL loader from dlllist.txt)
+
+Replica del winmm.dll de OnlineFix:
+  - Proxea todas las funciones de winmm.dll al original
+  - Lee dlllist.txt y carga cada DLL listada
+  - Lee AppID de steam_appid.txt
+
+Supports --x86 for 32-bit games
+"""
+import subprocess, pathlib, pefile, textwrap, sys
+
+BUILD_DIR = pathlib.Path(__file__).parent / "build"
+BUILD_DIR.mkdir(exist_ok=True)
+FORWARDED_DLL = "winmm_o"
+
+def get_winmm_exports(arch="x64"):
+    dll_path = r"C:\Windows\System32\winmm.dll" if arch == "x64" else r"C:\Windows\SysWOW64\winmm.dll"
+    pe = pefile.PE(dll_path)
+    exports = []
+    for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols:
+        if exp.name:
+            exports.append(exp.name.decode())
+    pe.close()
+    return sorted(exports)
+
+def generate_c_source(arch="x64"):
+    exports = get_winmm_exports(arch)
+    pragmas = []
+    for name in exports:
+        pragmas.append(f'#pragma comment(linker, "/export:{name}={FORWARDED_DLL}.{name}")')
+
+    return textwrap.dedent(f"""\
+// winmm.dll proxy - DLL loader from dlllist.txt
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+
+{chr(10).join(pragmas)}
+
+static FILE* g_log = NULL;
+static HMODULE g_loaded_dlls[32];
+static int g_loaded_count = 0;
+
+static void dlog(const char* fmt, ...) {{
+    if (!g_log) return;
+    va_list args;
+    va_start(args, fmt);
+    fprintf(g_log, "[WINMM] ");
+    vfprintf(g_log, fmt, args);
+    fprintf(g_log, "\\n");
+    fflush(g_log);
+    va_end(args);
+}}
+
+static void load_dll_list(const char* dir) {{
+    char path[MAX_PATH];
+    snprintf(path, MAX_PATH, "%s\\\\dlllist.txt", dir);
+
+    FILE* f = fopen(path, "r");
+    if (!f) {{
+        dlog("dlllist.txt not found at %s", path);
+        return;
+    }}
+
+    dlog("Reading dlllist.txt from %s", path);
+
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {{
+        // Trim whitespace and newlines
+        int len = (int)strlen(line);
+        while (len > 0 && (line[len-1] == '\\n' || line[len-1] == '\\r' || line[len-1] == ' '))
+            line[--len] = 0;
+        if (len == 0) continue;
+
+        char dll_path[MAX_PATH];
+        snprintf(dll_path, MAX_PATH, "%s\\\\%s", dir, line);
+
+        dlog("Loading: %s", line);
+        HMODULE hMod = LoadLibraryA(dll_path);
+        if (hMod) {{
+            dlog("  Loaded at %p", hMod);
+            if (g_loaded_count < 32)
+                g_loaded_dlls[g_loaded_count++] = hMod;
+        }} else {{
+            dlog("  FAILED to load: error %d", GetLastError());
+        }}
+    }}
+    fclose(f);
+    dlog("Loaded %d DLLs from dlllist.txt", g_loaded_count);
+}}
+
+__declspec(dllexport) void OnlineFix(void) {{ }}
+
+BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
+    if (reason == DLL_PROCESS_ATTACH) {{
+        DisableThreadLibraryCalls(hInst);
+
+        // Get our directory
+        char dir[MAX_PATH];
+        GetModuleFileNameA(hInst, dir, MAX_PATH);
+        char* slash = strrchr(dir, '\\\\');
+        if (slash) *slash = 0;
+
+        // Open log
+        char logpath[MAX_PATH];
+        snprintf(logpath, MAX_PATH, "%s\\\\winmm_proxy.log", dir);
+        g_log = fopen(logpath, "w");
+        dlog("winmm.dll proxy loaded from %s", dir);
+
+        // Set SteamAppId - read from steam_appid.txt if present, else default 480
+        char appid[32] = "480";
+        char appid_path[MAX_PATH];
+        snprintf(appid_path, MAX_PATH, "%s\\\\steam_appid.txt", dir);
+        FILE* af = fopen(appid_path, "r");
+        if (af) {{
+            if (fgets(appid, sizeof(appid), af)) {{
+                // trim newline
+                char* nl = strchr(appid, '\\n'); if (nl) *nl = 0;
+                nl = strchr(appid, '\\r'); if (nl) *nl = 0;
+            }}
+            fclose(af);
+        }}
+        SetEnvironmentVariableA("SteamAppId", appid);
+        SetEnvironmentVariableA("SteamGameId", appid);
+        dlog("Set SteamAppId=%s", appid);
+
+        // Load DLLs from dlllist.txt
+        load_dll_list(dir);
+
+        dlog("winmm proxy init complete");
+    }}
+    return TRUE;
+}}
+""")
+
+def build(arch="x64"):
+    src = generate_c_source(arch)
+    suffix = "_x86" if arch == "x86" else "_x64"
+    src_path = BUILD_DIR / f"winmm_proxy{suffix}.c"
+    src_path.write_text(src, encoding='utf-8')
+    print(f"[+] Generated {src_path} ({len(src)} bytes)")
+
+    vcvars_name = "vcvars64.bat" if arch == "x64" else "vcvars32.bat"
+    vcvars = rf"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\{vcvars_name}"
+    obj_path = BUILD_DIR / f"winmm_proxy{suffix}.obj"
+    dll_name = f"winmm{suffix}.dll"
+    dll_path = BUILD_DIR / dll_name
+
+    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo /O2 /LD /GS- /Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib'
+    print(f"[*] Compiling {dll_name} ({arch})...")
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=str(BUILD_DIR))
+    if r.returncode != 0:
+        print(f"[-] Compile failed:\n{r.stdout}\n{r.stderr}")
+        return False
+
+    if dll_path.exists():
+        print(f"[+] Built {dll_path} ({dll_path.stat().st_size:,} bytes)")
+        return True
+    else:
+        print(f"[-] DLL not found after build")
+        return False
+
+if __name__ == "__main__":
+    arch = "x86" if "--x86" in sys.argv else "x64"
+    build(arch)

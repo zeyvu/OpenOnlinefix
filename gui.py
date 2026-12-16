@@ -1,0 +1,1798 @@
+"""
+OnlineFix Patch Builder - GUI
+Builds and deploys the Steam patch system for games.
+Supports two modes:
+  - Hook Mode: hooks real Steam API (needs Steam running)
+  - Emulator Mode: full Steam emulation via GBE (no Steam needed, LAN multiplayer)
+Auto-detects game architecture, injection method, DRM, and AppID.
+"""
+import configparser
+import json
+import os
+import struct
+import subprocess
+import sys
+import threading
+import tkinter as tk
+import urllib.request
+import urllib.parse
+from tkinter import ttk, filedialog, messagebox
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).parent
+BUILD_DIR = SCRIPT_DIR / "build"
+
+STEAMLESS_CLI = SCRIPT_DIR / "tools" / "Steamless" / "Steamless.CLI.exe"
+
+
+def detect_pe_arch(filepath):
+    """Detect PE architecture. Returns 'x86', 'x64', or None."""
+    try:
+        with open(filepath, 'rb') as f:
+            if f.read(2) != b'MZ':
+                return None
+            f.seek(0x3C)
+            pe_offset = struct.unpack('<I', f.read(4))[0]
+            f.seek(pe_offset)
+            if f.read(4) != b'PE\x00\x00':
+                return None
+            machine = struct.unpack('<H', f.read(2))[0]
+            if machine == 0x14C:
+                return "x86"
+            elif machine == 0x8664:
+                return "x64"
+            return None
+    except Exception:
+        return None
+
+
+def detect_arch(exe_path):
+    return detect_pe_arch(exe_path) or "x64"
+
+
+def detect_pe_imports(filepath):
+    """Get list of DLL imports from a PE file. Returns list of lowercase DLL names."""
+    try:
+        with open(filepath, 'rb') as f:
+            if f.read(2) != b'MZ':
+                return []
+            f.seek(0x3C)
+            pe_offset = struct.unpack('<I', f.read(4))[0]
+            f.seek(pe_offset)
+            if f.read(4) != b'PE\x00\x00':
+                return []
+        import pefile
+        pe = pefile.PE(filepath, fast_load=True)
+        pe.parse_data_directories(directories=[1])  # IMAGE_DIRECTORY_ENTRY_IMPORT
+        imports = []
+        if hasattr(pe, 'DIRECTORY_ENTRY_IMPORT'):
+            for entry in pe.DIRECTORY_ENTRY_IMPORT:
+                imports.append(entry.dll.decode().lower())
+        pe.close()
+        return imports
+    except Exception:
+        return []
+
+
+def detect_has_bind_section(filepath):
+    """Check if PE has .bind section (Steamstub DRM). Returns (has_bind, entry_in_bind, oep_guess)."""
+    try:
+        with open(filepath, 'rb') as f:
+            if f.read(2) != b'MZ':
+                return False, False, 0
+            f.seek(0x3C)
+            pe_off = struct.unpack('<I', f.read(4))[0]
+            f.seek(pe_off)
+            if f.read(4) != b'PE\x00\x00':
+                return False, False, 0
+            machine = struct.unpack('<H', f.read(2))[0]
+            num_sections = struct.unpack('<H', f.read(2))[0]
+            f.seek(pe_off + 24 + 16)  # AddressOfEntryPoint at offset 16 in optional header
+            entry_rva = struct.unpack('<I', f.read(4))[0]
+            f.seek(pe_off + 20)
+            opt_size = struct.unpack('<H', f.read(2))[0]
+            sec_start = pe_off + 24 + opt_size
+            bind_va = 0
+            bind_size = 0
+            has_bind = False
+            for i in range(num_sections):
+                f.seek(sec_start + i * 40)
+                name = f.read(8).rstrip(b'\x00').decode('ascii', errors='replace')
+                vsize = struct.unpack('<I', f.read(4))[0]
+                va = struct.unpack('<I', f.read(4))[0]
+                if name == '.bind':
+                    has_bind = True
+                    bind_va = va
+                    bind_size = vsize
+            entry_in_bind = has_bind and bind_va <= entry_rva < bind_va + bind_size
+            return has_bind, entry_in_bind, entry_rva
+    except Exception:
+        return False, False, 0
+
+
+def run_steamless(exe_path):
+    """Run Steamless CLI to unpack a Steamstub-protected EXE.
+    Returns path to unpacked EXE, or None on failure."""
+    if not STEAMLESS_CLI.exists():
+        return None
+    exe_path = Path(exe_path)
+    unpacked = exe_path.parent / f"{exe_path.name}.unpacked.exe"
+    if unpacked.exists():
+        return str(unpacked)
+    try:
+        subprocess.run([str(STEAMLESS_CLI), str(exe_path)],
+                       capture_output=True, text=True, timeout=120)
+        if unpacked.exists():
+            return str(unpacked)
+    except Exception:
+        pass
+    return None
+
+
+def get_oep_from_unpacked(unpacked_path):
+    """Read AddressOfEntryPoint from an unpacked EXE (this is the real OEP)."""
+    try:
+        with open(unpacked_path, 'rb') as f:
+            if f.read(2) != b'MZ':
+                return None
+            f.seek(0x3C)
+            pe_off = struct.unpack('<I', f.read(4))[0]
+            f.seek(pe_off + 24 + 16)  # OptionalHeader.AddressOfEntryPoint
+            oep = struct.unpack('<I', f.read(4))[0]
+            return oep
+    except Exception:
+        return None
+
+
+def detect_injection_method(exe_path, game_dir):
+    """Determine best injection method. Returns dict with method info."""
+    imports = detect_pe_imports(exe_path)
+    arch = detect_pe_arch(exe_path) or "x64"
+    has_bind, entry_in_bind, entry_rva = detect_has_bind_section(exe_path)
+    steamapi_dll = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+
+    imports_lower = [i.lower() for i in imports]
+    is_dotnet = "mscoree.dll" in imports_lower
+
+    result = {
+        "arch": arch,
+        "imports": imports,
+        "has_steamstub": has_bind and entry_in_bind,
+        "has_bind": has_bind,
+        "entry_rva": entry_rva,
+        "imports_winmm": "winmm.dll" in imports_lower,
+        "imports_version": "version.dll" in imports_lower,
+        "imports_steamapi": steamapi_dll.lower() in imports_lower,
+        "steamapi_exists": (Path(game_dir) / steamapi_dll).exists(),
+        "is_dotnet": is_dotnet,
+    }
+
+    has_steam = result["imports_steamapi"] or result["steamapi_exists"]
+
+    if is_dotnet:
+        result["method"] = "proxy"
+        result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
+        result["reason"] = f".NET game — winmm.dll won't load via PE imports, proxy mode required"
+    elif has_steam and result["has_steamstub"]:
+        result["method"] = "proxy"
+        result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
+        result["reason"] = f"Game has Steamstub DRM — proxy needed for DRM bypass imports"
+    elif result["imports_winmm"]:
+        result["method"] = "hook"
+        result["method_desc"] = "Hook Mode (winmm.dll proxy)"
+        result["reason"] = "Game imports winmm.dll — hook mode via DLL search order"
+    elif has_steam:
+        result["method"] = "hook"
+        result["method_desc"] = "Hook Mode (winmm.dll proxy)"
+        result["reason"] = "Hook mode — winmm.dll loaded indirectly by most games"
+    else:
+        result["method"] = "hook"
+        result["method_desc"] = "Hook Mode (winmm.dll proxy)"
+        result["reason"] = "Hook mode default"
+
+    return result
+
+
+def search_steam_appid(query):
+    """Search Steam store for a game name, return list of (appid, name) tuples."""
+    try:
+        encoded = urllib.parse.quote(query)
+        url = f"https://store.steampowered.com/api/storesearch/?term={encoded}&l=english&cc=US"
+        req = urllib.request.Request(url, headers={"User-Agent": "SteamPatchBuilder/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read())
+        items = data.get("items", [])
+        matches = []
+        for item in items:
+            if item.get("type") == "app":
+                matches.append((item["id"], item["name"]))
+        return matches[:20]
+    except Exception:
+        return []
+
+
+def validate_deployed_dlls(game_dir, expected_arch):
+    """Check all deployed patch DLLs match expected architecture.
+    Returns list of (filename, actual_arch) mismatches."""
+    patch_dlls = [
+        "winmm.dll", "winmm_o.dll",
+        "OnlineFix64.dll", "OnlineFix.dll",
+        "StubDRM64.dll", "StubDRM.dll",
+        "SteamOverlay64.dll", "SteamOverlay.dll",
+        "steam_api.dll", "steam_api_o.dll",
+        "steam_api64.dll", "steam_api64_o.dll",
+    ]
+    mismatches = []
+    for name in patch_dlls:
+        path = Path(game_dir) / name
+        if not path.exists():
+            continue
+        actual = detect_pe_arch(path)
+        if actual and actual != expected_arch:
+            mismatches.append((name, actual))
+    return mismatches
+
+
+def get_hook_dlls(arch="x64"):
+    s = "64" if arch == "x64" else ""
+    return [
+        ("winmm.dll", "build_winmm_proxy.py", "DLL Injector — loads other DLLs via dlllist.txt", True),
+        (f"SteamOverlay{s}.dll", "build_overlay.py", "Overlay placeholder marker", True),
+        (f"OnlineFix{s}.dll", "build_onlinefix.py", "Steam API interceptor (AppID, ownership hooks)", True),
+        (f"StubDRM{s}.dll", "build_stubdrm.py", "Steamstub DRM bypass (only for protected games)", False),
+    ]
+
+
+class PatchBuilderApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("OnlineFix Patch Builder")
+        self.root.geometry("780x820")
+        self.root.minsize(700, 700)
+        self.root.configure(bg="#1e1e2e")
+        self.building = False
+        self._detect_gen = 0
+        self._unpacked_exe_path = None
+
+        self._setup_styles()
+
+        main = ttk.Frame(root, padding=12)
+        main.pack(fill="both", expand=True)
+
+        # === Mode Selector ===
+        mode_frame = ttk.Frame(main)
+        mode_frame.pack(fill="x", pady=(0, 8))
+
+        self.mode_var = tk.StringVar(value="hook")
+        ttk.Label(mode_frame, text="Mode:", font=("Segoe UI", 11, "bold")).pack(side="left")
+
+        self.hook_rb = tk.Radiobutton(mode_frame, text="Hook Mode (real Steam)",
+                                       variable=self.mode_var, value="hook",
+                                       bg="#1e1e2e", fg="#f9e2af", activebackground="#1e1e2e",
+                                       activeforeground="#f9e2af", selectcolor="#313244",
+                                       font=("Segoe UI", 10), command=self._on_mode_change)
+        self.hook_rb.pack(side="left", padx=(12, 8))
+
+        self.emu_rb = tk.Radiobutton(mode_frame, text="Emulator Mode (no Steam, LAN)",
+                                      variable=self.mode_var, value="emulator",
+                                      bg="#1e1e2e", fg="#a6e3a1", activebackground="#1e1e2e",
+                                      activeforeground="#a6e3a1", selectcolor="#313244",
+                                      font=("Segoe UI", 10, "bold"), command=self._on_mode_change)
+        self.emu_rb.pack(side="left", padx=(0, 8))
+
+        # === Config Section ===
+        self.cfg_frame = cfg_frame = ttk.LabelFrame(main, text=" Game Configuration ", padding=10)
+        cfg_frame.pack(fill="x", pady=(0, 8))
+
+        row0 = ttk.Frame(cfg_frame)
+        row0.pack(fill="x", pady=2)
+        ttk.Label(row0, text="Game Name:").pack(side="left")
+        self.game_name = tk.StringVar(value="")
+        ttk.Entry(row0, textvariable=self.game_name, width=40).pack(side="left", padx=(8, 0))
+
+        row1 = ttk.Frame(cfg_frame)
+        row1.pack(fill="x", pady=2)
+        ttk.Label(row1, text="Game Directory:").pack(side="left")
+        self.game_dir = tk.StringVar()
+        ttk.Entry(row1, textvariable=self.game_dir, width=55).pack(side="left", padx=(8, 4), fill="x", expand=True)
+        ttk.Button(row1, text="Browse", command=self.browse_dir).pack(side="left")
+
+        row2 = ttk.Frame(cfg_frame)
+        row2.pack(fill="x", pady=2)
+        ttk.Label(row2, text="Real AppID:").pack(side="left")
+        self.real_appid = tk.StringVar(value="")
+        ttk.Entry(row2, textvariable=self.real_appid, width=12).pack(side="left", padx=(8, 8))
+        ttk.Button(row2, text="Search", command=self._search_appid).pack(side="left", padx=(0, 20))
+        ttk.Label(row2, text="Fake AppID:").pack(side="left")
+        self.fake_appid = tk.StringVar(value="480")
+        ttk.Entry(row2, textvariable=self.fake_appid, width=12).pack(side="left", padx=(8, 20))
+
+        row2b = ttk.Frame(cfg_frame)
+        row2b.pack(fill="x", pady=2)
+        ttk.Label(row2b, text="Game EXE:").pack(side="left")
+        self.exe_name = tk.StringVar(value="")
+        ttk.Entry(row2b, textvariable=self.exe_name, width=30).pack(side="left", padx=(8, 12))
+        ttk.Label(row2b, text="Arch:").pack(side="left")
+        self.arch_var = tk.StringVar(value="x64")
+        self.arch_label = ttk.Label(row2b, text="x64", foreground="#89b4fa",
+                                     font=("Segoe UI", 10, "bold"))
+        self.arch_label.pack(side="left", padx=(4, 12))
+        ttk.Button(row2b, text="Detect", command=self._full_detect).pack(side="left")
+
+        # Injection method indicator
+        row2c = ttk.Frame(cfg_frame)
+        row2c.pack(fill="x", pady=2)
+        ttk.Label(row2c, text="Injection:").pack(side="left")
+        self.injection_var = tk.StringVar(value="hook")
+        self.injection_label = ttk.Label(row2c, text="Hook Mode (winmm.dll)", foreground="#a6e3a1",
+                                          font=("Segoe UI", 9, "bold"))
+        self.injection_label.pack(side="left", padx=(8, 12))
+
+        row3 = ttk.Frame(cfg_frame)
+        row3.pack(fill="x", pady=2)
+        ttk.Label(row3, text="OEP RVA (hex):").pack(side="left")
+        self.oep_rva = tk.StringVar(value="")
+        ttk.Entry(row3, textvariable=self.oep_rva, width=12).pack(side="left", padx=(8, 20))
+        self.unlock_dlc = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row3, text="Unlock All DLC", variable=self.unlock_dlc).pack(side="left", padx=(20, 0))
+        self.needs_stubdrm = tk.BooleanVar(value=False)
+        ttk.Checkbutton(row3, text="Needs StubDRM", variable=self.needs_stubdrm).pack(side="left", padx=(20, 0))
+
+        # === Emulator Settings (shown only in emu mode) ===
+        self.emu_frame = ttk.LabelFrame(main, text=" Emulator Settings ", padding=10)
+        self.emu_frame.pack(fill="x", pady=(0, 8))
+
+        erow0 = ttk.Frame(self.emu_frame)
+        erow0.pack(fill="x", pady=2)
+        ttk.Label(erow0, text="Persona Name:").pack(side="left")
+        self.persona_name = tk.StringVar(value="Player")
+        ttk.Entry(erow0, textvariable=self.persona_name, width=24).pack(side="left", padx=(8, 20))
+        ttk.Label(erow0, text="Language:").pack(side="left")
+        self.language = tk.StringVar(value="english")
+        ttk.Entry(erow0, textvariable=self.language, width=14).pack(side="left", padx=(8, 0))
+
+        erow1 = ttk.Frame(self.emu_frame)
+        erow1.pack(fill="x", pady=2)
+        ttk.Label(erow1, text="SteamID:").pack(side="left")
+        self.steam_id = tk.StringVar(value="76561198000000001")
+        ttk.Entry(erow1, textvariable=self.steam_id, width=24).pack(side="left", padx=(8, 20))
+        ttk.Label(erow1, text="Listen Port:").pack(side="left")
+        self.listen_port = tk.StringVar(value="47584")
+        ttk.Entry(erow1, textvariable=self.listen_port, width=10).pack(side="left", padx=(8, 0))
+
+        erow2 = ttk.Frame(self.emu_frame)
+        erow2.pack(fill="x", pady=2)
+        ttk.Label(erow2, text="Custom Broadcasts (IPs):").pack(side="left")
+        self.custom_broadcasts = tk.StringVar(value="")
+        ttk.Entry(erow2, textvariable=self.custom_broadcasts, width=40).pack(side="left", padx=(8, 0))
+
+        erow3 = ttk.Frame(self.emu_frame)
+        erow3.pack(fill="x", pady=2)
+        self.disable_overlay = tk.BooleanVar(value=False)
+        ttk.Checkbutton(erow3, text="Disable Overlay", variable=self.disable_overlay).pack(side="left")
+        self.offline_mode = tk.BooleanVar(value=False)
+        ttk.Checkbutton(erow3, text="Offline Mode", variable=self.offline_mode).pack(side="left", padx=(20, 0))
+        self.disable_networking = tk.BooleanVar(value=False)
+        ttk.Checkbutton(erow3, text="Disable Networking", variable=self.disable_networking).pack(side="left", padx=(20, 0))
+
+        # === DLL Selector (hook mode only) ===
+        self.dll_frame = ttk.LabelFrame(main, text=" Files to Build ", padding=10)
+        self.dll_frame.pack(fill="x", pady=(0, 8))
+        self._rebuild_dll_list()
+
+        # === Buttons ===
+        btn_frame = ttk.Frame(main)
+        btn_frame.pack(fill="x", pady=(0, 8))
+
+        self.build_btn = ttk.Button(btn_frame, text="Build", style="Build.TButton",
+                                     command=self.start_build)
+        self.build_btn.pack(side="left", padx=(0, 8))
+
+        self.deploy_btn = ttk.Button(btn_frame, text="Deploy to Game",
+                                      style="Deploy.TButton", command=self.start_deploy)
+        self.deploy_btn.pack(side="left", padx=(0, 8))
+
+        self.restore_btn = ttk.Button(btn_frame, text="Restore Original",
+                                       style="Restore.TButton", command=self.restore)
+        self.restore_btn.pack(side="left", padx=(0, 8))
+
+        self.scan_btn = ttk.Button(btn_frame, text="Scan DLLs",
+                                    command=self.scan_dlls)
+        self.scan_btn.pack(side="left")
+
+        cfg_btns = ttk.Frame(btn_frame)
+        cfg_btns.pack(side="right")
+        ttk.Button(cfg_btns, text="Save Config", command=self.save_config).pack(side="left", padx=2)
+        ttk.Button(cfg_btns, text="Load Config", command=self.load_config).pack(side="left", padx=2)
+
+        # === Progress ===
+        prog_frame = ttk.Frame(main)
+        prog_frame.pack(fill="x", pady=(0, 4))
+        self.status_label = ttk.Label(prog_frame, text="Ready", foreground="#a6e3a1",
+                                       font=("Segoe UI", 9, "bold"))
+        self.status_label.pack(side="left")
+        self.progress = ttk.Progressbar(prog_frame, style="green.Horizontal.TProgressbar",
+                                         length=200, mode="determinate")
+        self.progress.pack(side="right", fill="x", expand=True, padx=(12, 0))
+
+        # === Log ===
+        log_frame = ttk.LabelFrame(main, text=" Build Log ", padding=4)
+        log_frame.pack(fill="both", expand=True)
+
+        self.log_text = tk.Text(log_frame, bg="#181825", fg="#cdd6f4",
+                                 font=("Cascadia Code", 9), insertbackground="#cdd6f4",
+                                 relief="flat", wrap="word", state="disabled",
+                                 selectbackground="#45475a")
+        scrollbar = ttk.Scrollbar(log_frame, command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.log_text.pack(fill="both", expand=True)
+
+        self.log_text.tag_configure("ok", foreground="#a6e3a1")
+        self.log_text.tag_configure("err", foreground="#f38ba8")
+        self.log_text.tag_configure("info", foreground="#89b4fa")
+        self.log_text.tag_configure("warn", foreground="#fab387")
+        self.log_text.tag_configure("dim", foreground="#6c7086")
+
+        self._on_mode_change()
+        self.try_load_default_config()
+
+    def _setup_styles(self):
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure(".", background="#1e1e2e", foreground="#cdd6f4",
+                         fieldbackground="#313244", borderwidth=0)
+        style.configure("TFrame", background="#1e1e2e")
+        style.configure("TLabelframe", background="#1e1e2e", foreground="#89b4fa",
+                         borderwidth=1, relief="groove")
+        style.configure("TLabelframe.Label", background="#1e1e2e", foreground="#89b4fa",
+                         font=("Segoe UI", 10, "bold"))
+        style.configure("TLabel", background="#1e1e2e", foreground="#cdd6f4",
+                         font=("Segoe UI", 9))
+        style.configure("TCheckbutton", background="#1e1e2e", foreground="#cdd6f4",
+                         font=("Segoe UI", 9))
+        style.configure("TEntry", fieldbackground="#313244", foreground="#cdd6f4",
+                         insertcolor="#cdd6f4")
+        style.configure("Build.TButton", background="#89b4fa", foreground="#1e1e2e",
+                         font=("Segoe UI", 11, "bold"), padding=(20, 8))
+        style.map("Build.TButton",
+                   background=[("active", "#74c7ec"), ("disabled", "#45475a")],
+                   foreground=[("disabled", "#6c7086")])
+        style.configure("Deploy.TButton", background="#a6e3a1", foreground="#1e1e2e",
+                         font=("Segoe UI", 10, "bold"), padding=(16, 6))
+        style.map("Deploy.TButton",
+                   background=[("active", "#94e2d5"), ("disabled", "#45475a")],
+                   foreground=[("disabled", "#6c7086")])
+        style.configure("Restore.TButton", background="#f38ba8", foreground="#1e1e2e",
+                         font=("Segoe UI", 10, "bold"), padding=(16, 6))
+        style.map("Restore.TButton",
+                   background=[("active", "#eba0ac"), ("disabled", "#45475a")],
+                   foreground=[("disabled", "#6c7086")])
+        style.configure("green.Horizontal.TProgressbar",
+                         troughcolor="#313244", background="#a6e3a1")
+
+    def _on_mode_change(self):
+        mode = self.mode_var.get()
+        self.emu_frame.pack_forget()
+        self.dll_frame.pack_forget()
+        if mode == "emulator":
+            self.emu_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
+            self.dll_frame.pack(fill="x", pady=(0, 8), after=self.emu_frame)
+            self.build_btn.configure(text="Build + Deploy EMU")
+            self.root.title("Steam Patch Builder — Emulator Mode")
+        else:
+            self.dll_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
+            self.build_btn.configure(text="Build")
+            self.root.title("Steam Patch Builder — Hook Mode")
+        self._rebuild_dll_list()
+
+    def _auto_find_exe(self, game_dir):
+        """Auto-find the main game EXE in a directory and set game name."""
+        gd = Path(game_dir)
+        exes = list(gd.glob("*.exe"))
+        skip = {"unins000.exe", "UnityCrashHandler64.exe", "UnityCrashHandler32.exe",
+                "crashpad_handler.exe", "dxwebsetup.exe", "vcredist_x64.exe", "vcredist_x86.exe",
+                "dotNetFx40_Full_setup.exe", "dotNetFx40_Full_x86_x64.exe"}
+        skip_prefixes = ("vc_", "vcredist", "dotnetfx", "dxsetup", "ndp", "windowsdesktop")
+        skip_suffixes = ("_setup.exe", "_install.exe", "_redist.exe")
+        candidates = [e for e in exes
+                      if e.name.lower() not in {s.lower() for s in skip}
+                      and not any(e.name.lower().startswith(p) for p in skip_prefixes)
+                      and not any(e.name.lower().endswith(s) for s in skip_suffixes)]
+        if not candidates:
+            return
+        candidates.sort(key=lambda e: e.stat().st_size, reverse=True)
+        best = candidates[0]
+        self.exe_name.set(best.name)
+        folder_name = gd.name
+        self.game_name.set(folder_name)
+        self.real_appid.set("")
+        self._unpacked_exe_path = None
+        self.oep_rva.set("")
+        # Clear stale build artifacts from previous game
+        stale_bin = BUILD_DIR / "text_section.bin"
+        if stale_bin.exists():
+            try:
+                stale_bin.unlink()
+            except OSError:
+                pass
+        self._full_detect(game_dir=game_dir)
+
+    def _full_detect(self, game_dir=None):
+        """Full auto-detection: arch, injection method, DRM, imports."""
+        if game_dir is None:
+            game_dir = self.game_dir.get().strip()
+        exe_name = self.exe_name.get().strip()
+        if not game_dir or not exe_name:
+            messagebox.showinfo("Detect", "Set Game Directory and Game EXE first.")
+            return
+        exe_path = Path(game_dir) / exe_name
+        if not exe_path.exists():
+            messagebox.showinfo("Detect", f"EXE not found: {exe_path}")
+            return
+
+        self._detect_gen += 1
+        gen = self._detect_gen
+
+        self.clear_log()
+        self.log(f"Auto-detecting: {exe_name}\n", "info")
+        self.log(f"{'=' * 60}\n", "dim")
+
+        info = detect_injection_method(str(exe_path), game_dir)
+
+        arch = info["arch"]
+        self.arch_var.set(arch)
+        self.arch_label.configure(text=arch,
+                                   foreground="#f38ba8" if arch == "x86" else "#89b4fa")
+        self.log(f"  Architecture: {arch}\n", "ok")
+        if info.get("is_dotnet"):
+            self.log(f"  Runtime: .NET (managed game)\n", "dim")
+
+        self.injection_var.set(info["method"])
+        if info["method"] == "hook":
+            self.injection_label.configure(text="Hook Mode (winmm.dll)", foreground="#a6e3a1")
+        elif info["method"] == "proxy":
+            steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+            self.injection_label.configure(text=f"Steam API Proxy ({steamapi})", foreground="#f9e2af")
+        elif info["method"] == "hook_version":
+            self.injection_label.configure(text="Hook Mode (version.dll)", foreground="#89b4fa")
+        self.log(f"  Method: {info['method_desc']}\n", "ok")
+        self.log(f"  Reason: {info['reason']}\n", "dim")
+
+        if info["has_steamstub"]:
+            self.needs_stubdrm.set(True)
+            self.log(f"  Steamstub DRM: YES (.bind section found, entry in .bind)\n", "warn")
+            threading.Thread(target=self._auto_steamless_unpack,
+                             args=(str(exe_path), gen), daemon=True).start()
+        elif info["has_bind"]:
+            self.log(f"  .bind section: present but entry not in .bind\n", "dim")
+            self.needs_stubdrm.set(False)
+            self.oep_rva.set("")
+        else:
+            self.needs_stubdrm.set(False)
+            self.oep_rva.set("")
+            self.log(f"  Steamstub DRM: NO\n", "ok")
+
+        self._rebuild_dll_list()
+
+        key_dlls = [d for d in info["imports"] if d.lower() in ("winmm.dll", "version.dll", "steam_api.dll",
+                    "steam_api64.dll", "dinput8.dll", "xinput1_3.dll")]
+        if key_dlls:
+            self.log(f"  Key imports: {', '.join(key_dlls)}\n", "dim")
+
+        self.log(f"  Total imports: {len(info['imports'])} DLLs\n", "dim")
+
+        game_name = self.game_name.get().strip()
+        if game_name:
+            self.log(f"  Searching Steam for \"{game_name}\"...\n", "dim")
+            threading.Thread(target=self._auto_appid_search, args=(game_name, gen), daemon=True).start()
+
+        self.log(f"{'=' * 60}\n", "dim")
+
+    def _auto_appid_search(self, game_name, gen=0):
+        """Background: auto-search Steam for AppID by game name."""
+        results = search_steam_appid(game_name)
+        if gen != self._detect_gen:
+            return
+        if results:
+            best = None
+            for appid, name in results:
+                if name.lower() == game_name.lower():
+                    best = (appid, name)
+                    break
+            if not best:
+                best = results[0]
+            appid, name = best
+            self.root.after(0, lambda a=appid, n=name: (
+                self.real_appid.set(str(a)),
+                self.log(f"  AppID: {a} ({n})\n", "ok"),
+            ) if gen == self._detect_gen else None)
+        else:
+            self.root.after(0, lambda: self.log(f"  AppID: not found on Steam\n", "warn") if gen == self._detect_gen else None)
+
+    def _auto_steamless_unpack(self, exe_path, gen=0):
+        """Background: auto-unpack EXE with Steamless and detect OEP."""
+        if not STEAMLESS_CLI.exists():
+            self.root.after(0, lambda: self.log(
+                "  Steamless: NOT FOUND (OEP must be set manually)\n", "warn") if gen == self._detect_gen else None)
+            return
+
+        self.root.after(0, lambda: self.log(
+            f"  Steamless: unpacking {Path(exe_path).name}...\n", "dim") if gen == self._detect_gen else None)
+
+        unpacked = run_steamless(exe_path)
+        if gen != self._detect_gen:
+            return
+        if not unpacked:
+            self.root.after(0, lambda: self.log(
+                "  Steamless: FAILED to unpack (OEP must be set manually)\n", "warn"))
+            return
+
+        oep = get_oep_from_unpacked(unpacked)
+        if oep is None:
+            self.root.after(0, lambda: self.log(
+                "  Steamless: unpacked but could not read OEP\n", "warn"))
+            return
+
+        if gen == self._detect_gen:
+            self.root.after(0, lambda o=oep, u=unpacked: self._apply_steamless_result(o, u))
+
+    def _apply_steamless_result(self, oep, unpacked_path):
+        """Apply Steamless unpack results to GUI state."""
+        self.oep_rva.set(f"0x{oep:X}")
+        self._unpacked_exe_path = unpacked_path
+        self.log(f"  Steamless: OK! OEP = 0x{oep:X}\n", "ok")
+        self.log(f"  Unpacked: {unpacked_path}\n", "dim")
+
+    def _search_appid(self):
+        """Open AppID search dialog."""
+        query = self.game_name.get().strip()
+        if not query:
+            messagebox.showinfo("Search AppID", "Enter a game name first.")
+            return
+
+        # Create search dialog
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Search Steam AppID")
+        dlg.geometry("500x400")
+        dlg.configure(bg="#1e1e2e")
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        # Search bar
+        top = ttk.Frame(dlg)
+        top.pack(fill="x", padx=10, pady=8)
+        ttk.Label(top, text="Search:").pack(side="left")
+        search_var = tk.StringVar(value=query)
+        search_entry = ttk.Entry(top, textvariable=search_var, width=30)
+        search_entry.pack(side="left", padx=(8, 8))
+
+        status = ttk.Label(dlg, text="Searching...", foreground="#89b4fa")
+        status.pack(padx=10, anchor="w")
+
+        # Results list
+        list_frame = ttk.Frame(dlg)
+        list_frame.pack(fill="both", expand=True, padx=10, pady=4)
+        listbox = tk.Listbox(list_frame, bg="#313244", fg="#cdd6f4",
+                              font=("Cascadia Code", 9), selectbackground="#45475a",
+                              relief="flat")
+        scrollbar = ttk.Scrollbar(list_frame, command=listbox.yview)
+        listbox.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        listbox.pack(fill="both", expand=True)
+
+        results = []
+
+        def do_search():
+            nonlocal results
+            q = search_var.get().strip()
+            if not q:
+                return
+            status.configure(text="Searching...")
+            listbox.delete(0, "end")
+
+            def _search():
+                nonlocal results
+                results = search_steam_appid(q)
+                dlg.after(0, _update)
+
+            def _update():
+                listbox.delete(0, "end")
+                if results:
+                    for appid, name in results:
+                        listbox.insert("end", f"{appid:>10}  {name}")
+                    status.configure(text=f"Found {len(results)} results")
+                else:
+                    status.configure(text="No results found")
+
+            threading.Thread(target=_search, daemon=True).start()
+
+        def select_result(event=None):
+            sel = listbox.curselection()
+            if sel and results:
+                appid, name = results[sel[0]]
+                self.real_appid.set(str(appid))
+                self.game_name.set(name)
+                self.log(f"Selected AppID: {appid} ({name})\n", "ok")
+                dlg.destroy()
+
+        search_btn = ttk.Button(top, text="Search", command=do_search)
+        search_btn.pack(side="left")
+        listbox.bind("<Double-1>", select_result)
+
+        btn_frame = ttk.Frame(dlg)
+        btn_frame.pack(fill="x", padx=10, pady=8)
+        ttk.Button(btn_frame, text="Select", command=select_result).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_frame, text="Cancel", command=dlg.destroy).pack(side="left")
+
+        # Auto-search on open
+        do_search()
+
+    def _rebuild_dll_list(self):
+        for w in self.dll_frame.winfo_children():
+            w.destroy()
+        arch = self.arch_var.get()
+        method = self.injection_var.get()
+        has_drm = self.needs_stubdrm.get()
+        gui_mode = self.mode_var.get()
+        self.dll_vars = {}
+
+        suffix = "64" if arch == "x64" else ""
+        steamapi = f"steam_api{suffix}.dll"
+
+        # All DLLs always shown, with mode tag and auto-check based on detection
+        # (name, script, description, mode_tag, checked)
+        items = [
+            # Hook mode DLLs
+            ("winmm.dll", "build_winmm_proxy.py",
+             "DLL Injector — loads other DLLs via dlllist.txt",
+             "HOOK", method == "hook"),
+            # Proxy mode DLL
+            (steamapi, "build_steamapi_proxy.py",
+             f"Steam API proxy (replaces {steamapi})",
+             "PROXY", method == "proxy"),
+            # Shared DLLs (used by both modes)
+            (f"SteamOverlay{suffix}.dll", "build_overlay.py",
+             "Overlay placeholder marker",
+             "BOTH", gui_mode != "emulator"),
+            (f"OnlineFix{suffix}.dll", "build_onlinefix.py",
+             "Steam API interceptor (AppID, ownership hooks)",
+             "BOTH", gui_mode != "emulator"),
+            (f"StubDRM{suffix}.dll", "build_stubdrm.py",
+             "Steamstub DRM bypass (only for protected games)",
+             "BOTH", has_drm),
+        ]
+
+        if gui_mode == "emulator":
+            mode_label = f"Emulator — {arch}"
+        elif method == "proxy":
+            mode_label = f"Proxy — {arch}"
+        else:
+            mode_label = f"Hook — {arch}"
+        self.dll_frame.configure(text=f" Files to Build — {mode_label} ")
+
+        # Mode tag colors
+        tag_colors = {"HOOK": "#89b4fa", "PROXY": "#f9e2af", "BOTH": "#a6adc8"}
+
+        for name, script, desc, mode_tag, checked in items:
+            row = ttk.Frame(self.dll_frame)
+            row.pack(fill="x", pady=1)
+            var = tk.BooleanVar(value=checked)
+            self.dll_vars[name] = (var, script)
+            ttk.Checkbutton(row, text=name, variable=var, width=22).pack(side="left")
+            tag_col = tag_colors.get(mode_tag, "#a6adc8")
+            tk.Label(row, text=f"[{mode_tag}]", fg=tag_col, bg="#1e1e2e",
+                     font=("Segoe UI", 7, "bold"), width=6).pack(side="left", padx=(2, 4))
+            ttk.Label(row, text=desc, foreground="#a6adc8", font=("Segoe UI", 8)).pack(side="left")
+
+    def try_load_default_config(self):
+        ini = SCRIPT_DIR / "game.ini"
+        if ini.exists():
+            self._load_config_file(ini)
+            self.log(f"Loaded config: {ini.name}\n", "dim")
+
+    def browse_dir(self):
+        d = filedialog.askdirectory(title="Select Game Directory")
+        if d:
+            self.game_dir.set(d)
+            self.root.update_idletasks()
+            self._auto_find_exe(d)
+
+    def log(self, text, tag=None):
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", text, tag)
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    def clear_log(self):
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.configure(state="disabled")
+
+    def set_status(self, text, color="#a6e3a1"):
+        self.status_label.configure(text=text, foreground=color)
+
+    def set_buttons(self, enabled):
+        state = "normal" if enabled else "disabled"
+        self.build_btn.configure(state=state)
+        self.deploy_btn.configure(state=state)
+        self.restore_btn.configure(state=state)
+
+    def _save_config_to_file(self, path):
+        cfg = configparser.ConfigParser()
+        cfg["Game"] = {
+            "Name": self.game_name.get(),
+            "GameDir": self.game_dir.get(),
+            "ExeName": self.exe_name.get(),
+            "Arch": self.arch_var.get(),
+            "InjectionMethod": self.injection_var.get(),
+            "RealAppId": self.real_appid.get(),
+            "FakeAppId": self.fake_appid.get(),
+            "NeedsStubDRM": str(self.needs_stubdrm.get()).lower(),
+            "OEP_RVA": self.oep_rva.get(),
+            "TextSectionBin": "",
+        }
+        cfg["Patch"] = {
+            "UnlockAllDLC": str(self.unlock_dlc.get()).lower(),
+            "ExtraProtection": "false",
+            "EmulateTicket": "false",
+        }
+        cfg["Emulator"] = {
+            "PersonaName": self.persona_name.get(),
+            "SteamID": self.steam_id.get(),
+            "Language": self.language.get(),
+            "ListenPort": self.listen_port.get(),
+            "CustomBroadcasts": self.custom_broadcasts.get(),
+            "DisableOverlay": str(self.disable_overlay.get()).lower(),
+            "OfflineMode": str(self.offline_mode.get()).lower(),
+            "DisableNetworking": str(self.disable_networking.get()).lower(),
+        }
+        with open(path, "w", encoding="ascii") as f:
+            cfg.write(f)
+
+    def save_config(self):
+        path = filedialog.asksaveasfilename(
+            title="Save Config", defaultextension=".ini",
+            filetypes=[("INI files", "*.ini")],
+            initialdir=str(SCRIPT_DIR), initialfile="game.ini")
+        if not path:
+            return
+        self._save_config_to_file(path)
+        self.log(f"Config saved: {path}\n", "ok")
+
+    def load_config(self):
+        path = filedialog.askopenfilename(
+            title="Load Config", filetypes=[("INI files", "*.ini")],
+            initialdir=str(SCRIPT_DIR))
+        if not path:
+            return
+        self._load_config_file(Path(path))
+        self.log(f"Config loaded: {path}\n", "ok")
+
+    def _load_config_file(self, path):
+        cfg = configparser.ConfigParser()
+        cfg.read(path, encoding="ascii")
+        if cfg.has_section("Game"):
+            g = cfg["Game"]
+            self.game_name.set(g.get("Name", ""))
+            self.game_dir.set(g.get("GameDir", ""))
+            self.exe_name.set(g.get("ExeName", ""))
+            arch = g.get("Arch", "x64")
+            self.arch_var.set(arch)
+            self.arch_label.configure(text=arch,
+                                       foreground="#f38ba8" if arch == "x86" else "#89b4fa")
+            self.real_appid.set(g.get("RealAppId", "480"))
+            self.fake_appid.set(g.get("FakeAppId", "480"))
+            self.oep_rva.set(g.get("OEP_RVA", "0x1000"))
+            self.needs_stubdrm.set(g.getboolean("NeedsStubDRM", False))
+            inj = g.get("InjectionMethod", "hook")
+            self.injection_var.set(inj)
+            if inj == "proxy":
+                steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+                self.injection_label.configure(text=f"Steam API Proxy ({steamapi})", foreground="#f9e2af")
+            else:
+                self.injection_label.configure(text="Hook Mode (winmm.dll)", foreground="#a6e3a1")
+            self._rebuild_dll_list()
+        if cfg.has_section("Patch"):
+            p = cfg["Patch"]
+            self.unlock_dlc.set(p.getboolean("UnlockAllDLC", False))
+        if cfg.has_section("Emulator"):
+            e = cfg["Emulator"]
+            self.persona_name.set(e.get("PersonaName", "Player"))
+            self.steam_id.set(e.get("SteamID", "76561198000000001"))
+            self.language.set(e.get("Language", "english"))
+            self.listen_port.set(e.get("ListenPort", "47584"))
+            self.custom_broadcasts.set(e.get("CustomBroadcasts", ""))
+            self.disable_overlay.set(e.getboolean("DisableOverlay", False))
+            self.offline_mode.set(e.getboolean("OfflineMode", False))
+            self.disable_networking.set(e.getboolean("DisableNetworking", False))
+
+    # ===================== BUILD =====================
+
+    def start_build(self):
+        if self.building:
+            return
+        mode = self.mode_var.get()
+        if mode == "emulator":
+            self._start_emu_build()
+        elif self.injection_var.get() == "proxy":
+            self._start_proxy_build()
+        else:
+            self._start_hook_build()
+
+    def _start_proxy_build(self):
+        """Build all checked DLLs for proxy mode."""
+        game_dir = self.game_dir.get().strip()
+        if not game_dir:
+            messagebox.showerror("No Game Dir", "Set the game directory first.")
+            return
+        arch = self.arch_var.get()
+        steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+        original_name = steamapi.replace(".dll", "_o.dll")
+        original = Path(game_dir) / original_name
+        if not original.exists():
+            main_dll = Path(game_dir) / steamapi
+            if main_dll.exists():
+                original = main_dll
+            else:
+                messagebox.showerror("Missing DLL",
+                    f"Cannot find {steamapi} or {original_name} in {game_dir}.\n"
+                    f"The game must have {steamapi} to use proxy mode.")
+                return
+
+        # Collect checked DLLs: shared ones first, proxy last
+        selected_shared = []
+        proxy_checked = False
+        for name, (var, script) in self.dll_vars.items():
+            if not var.get():
+                continue
+            if script == "build_steamapi_proxy.py":
+                proxy_checked = True
+            else:
+                selected_shared.append((name, script))
+        if not proxy_checked and not selected_shared:
+            messagebox.showwarning("No DLLs Selected", "Select at least one file to build.")
+            return
+
+        self.building = True
+        self.clear_log()
+        self.set_buttons(False)
+        self.progress["value"] = 0
+        steps = len(selected_shared) + (2 if proxy_checked else 0)
+        self.progress["maximum"] = steps
+        self.set_status("Building proxy...", "#89b4fa")
+        self.log(f"[PROXY MODE] Building files for {self.game_name.get()}\n", "info")
+        self.log(f"  Original DLL: {original}\n", "dim")
+        self.log("=" * 60 + "\n", "dim")
+        threading.Thread(target=self._proxy_build_thread,
+                         args=(str(original), selected_shared, proxy_checked),
+                         daemon=True).start()
+
+    def _proxy_build_thread(self, original_dll, shared_dlls, build_proxy):
+        step = 0
+        try:
+            arch = self.arch_var.get()
+            suffix = "64" if arch == "x64" else ""
+            has_stubdrm = any("StubDRM" in name for name, _ in shared_dlls)
+
+            # Build shared DLLs first
+            for name, script in shared_dlls:
+                step += 1
+                self.root.after(0, lambda s=step, n=name: (
+                    self.log(f"\n[{s}] Building {n}...\n", "info"),
+                    self.set_status(f"Building {n}...", "#89b4fa"),
+                    self.progress.configure(value=s),
+                ))
+                cmd = [sys.executable, str(SCRIPT_DIR / script)]
+                if arch == "x86":
+                    cmd.append("--x86")
+                if script == "build_stubdrm.py":
+                    oep = self.oep_rva.get().strip()
+                    if oep:
+                        cmd.append(f"--oep={oep}")
+                    if self._unpacked_exe_path:
+                        cmd.append(f"--unpacked={self._unpacked_exe_path}")
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+                self._log_output(r)
+
+            # Build steam_api proxy last (with import patching)
+            if build_proxy:
+                step += 1
+                steamapi = f"steam_api{suffix}.dll"
+                self.root.after(0, lambda s=step, sa=steamapi: (
+                    self.log(f"\n[{s}] Building {sa} proxy...\n", "info"),
+                    self.set_status(f"Building {sa} proxy...", "#89b4fa"),
+                    self.progress.configure(value=s),
+                ))
+
+                cmd = [sys.executable, str(SCRIPT_DIR / "build_steamapi_proxy.py"),
+                       "--steamapi", original_dll]
+                if arch == "x86":
+                    cmd.append("--x86")
+                if has_stubdrm:
+                    cmd.append("--stubdrm")
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+                self._log_output(r)
+
+                step += 1
+                self.root.after(0, lambda s=step: self.progress.configure(value=s))
+
+                if r.returncode == 0:
+                    self.root.after(0, lambda sa=steamapi: (
+                        self.set_status("All files built!", "#a6e3a1"),
+                        self.log(f"\n{'=' * 60}\n", "dim"),
+                        self.log(f"All proxy mode files built successfully!\n", "ok"),
+                    ))
+                else:
+                    self.root.after(0, lambda: (
+                        self.set_status("Build FAILED", "#f38ba8"),
+                        self.log(f"\n{'=' * 60}\n", "dim"),
+                        self.log("Build failed! Check log above.\n", "err"),
+                    ))
+            else:
+                self.root.after(0, lambda: (
+                    self.set_status("Shared DLLs built!", "#a6e3a1"),
+                    self.log(f"\n{'=' * 60}\n", "dim"),
+                    self.log("Shared DLLs built successfully!\n", "ok"),
+                ))
+        except Exception as e:
+            self.root.after(0, lambda e=e: (
+                self.log(f"\nError: {e}\n", "err"),
+                self.set_status("Error", "#f38ba8"),
+            ))
+        self.root.after(0, lambda: self.set_buttons(True))
+        self.building = False
+
+    def _start_hook_build(self):
+        selected = [(name, script) for name, (var, script) in self.dll_vars.items() if var.get()]
+        if not selected:
+            messagebox.showwarning("No DLLs Selected", "Select at least one DLL to build.")
+            return
+        self.building = True
+        self.clear_log()
+        self.set_buttons(False)
+        self.progress["value"] = 0
+        self.progress["maximum"] = len(selected)
+        self.set_status("Building...", "#89b4fa")
+        self.log(f"[HOOK MODE] Building {len(selected)} DLL(s) for {self.game_name.get()}\n", "info")
+        self.log("=" * 60 + "\n", "dim")
+        threading.Thread(target=self._hook_build_thread, args=(selected,), daemon=True).start()
+
+    def _hook_build_thread(self, selected):
+        BUILD_DIR.mkdir(exist_ok=True)
+        arch = self.arch_var.get()
+        ok_count = 0
+        for i, (name, script) in enumerate(selected):
+            self.root.after(0, lambda n=name, idx=i: (
+                self.log(f"\n[{idx+1}/{len(selected)}] Building {n}...\n", "info"),
+                self.set_status(f"Building {n}...", "#89b4fa")
+            ))
+            script_path = SCRIPT_DIR / script
+            if not script_path.exists():
+                self.root.after(0, lambda s=script: self.log(f"  ERROR: {s} not found!\n", "err"))
+                continue
+            try:
+                cmd = [sys.executable, str(script_path)]
+                if arch == "x86":
+                    cmd.append("--x86")
+                if script == "build_stubdrm.py":
+                    oep = self.oep_rva.get().strip()
+                    if oep:
+                        cmd.append(f"--oep={oep}")
+                    if self._unpacked_exe_path:
+                        cmd.append(f"--unpacked={self._unpacked_exe_path}")
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True, text=True, timeout=120)
+                output = (result.stdout or "") + (result.stderr or "")
+                for line in output.strip().split("\n"):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    tag = "dim"
+                    if line.startswith("[+]"):
+                        tag = "ok"
+                    elif line.startswith("[*]"):
+                        tag = "info"
+                    elif "error" in line.lower():
+                        tag = "err"
+                    elif "warning" in line.lower():
+                        tag = "warn"
+                    self.root.after(0, lambda l=line, t=tag: self.log(f"  {l}\n", t))
+                if result.returncode == 0:
+                    ok_count += 1
+                    self.root.after(0, lambda n=name: self.log(f"  {n} OK\n", "ok"))
+                else:
+                    self.root.after(0, lambda n=name: self.log(f"  {n} FAILED\n", "err"))
+            except subprocess.TimeoutExpired:
+                self.root.after(0, lambda n=name: self.log(f"  {n} TIMEOUT\n", "err"))
+            except Exception as e:
+                self.root.after(0, lambda e=e: self.log(f"  Error: {e}\n", "err"))
+            self.root.after(0, lambda idx=i: self.progress.configure(value=idx + 1))
+
+        total = len(selected)
+        if ok_count == total:
+            self.root.after(0, lambda: (
+                self.set_status(f"Build complete: {ok_count}/{total} OK", "#a6e3a1"),
+                self.log(f"\n{'=' * 60}\n", "dim"),
+                self.log(f"All {ok_count} DLLs built successfully!\n", "ok"),
+            ))
+        else:
+            self.root.after(0, lambda: (
+                self.set_status(f"Build: {ok_count}/{total} OK, {total-ok_count} failed", "#f38ba8"),
+                self.log(f"\n{'=' * 60}\n", "dim"),
+                self.log(f"{ok_count}/{total} succeeded, {total-ok_count} failed\n", "err"),
+            ))
+        self.root.after(0, lambda: self.set_buttons(True))
+        self.building = False
+
+    def _start_emu_build(self):
+        game_dir = self.game_dir.get().strip()
+        if not game_dir or not Path(game_dir).exists():
+            messagebox.showerror("Invalid Directory", "Set a valid game directory first.")
+            return
+        self.building = True
+        self.clear_log()
+        self.set_buttons(False)
+        self.progress["value"] = 0
+        steps = 3
+        if self.needs_stubdrm.get():
+            steps += 1
+        self.progress["maximum"] = steps
+        self.set_status("Building Emulator...", "#89b4fa")
+        arch = self.arch_var.get()
+        method = self.injection_var.get()
+        self.log(f"[EMULATOR MODE] Setting up GBE for {self.game_name.get()}\n", "info")
+        self.log(f"  Arch: {arch}  |  Injection: {method}\n", "dim")
+        self.log(f"  Persona: {self.persona_name.get()}\n", "dim")
+        self.log(f"  AppID: {self.real_appid.get()}\n", "dim")
+        self.log(f"  LAN Networking: {'Disabled' if self.disable_networking.get() else 'Enabled'}\n", "dim")
+        self.log("=" * 60 + "\n", "dim")
+        threading.Thread(target=self._emu_build_thread, daemon=True).start()
+
+    def _emu_build_thread(self):
+        step = 0
+        try:
+            # Save config first
+            temp_ini = BUILD_DIR / "emu_temp.ini"
+            BUILD_DIR.mkdir(exist_ok=True)
+            self._save_config_to_file_safe(temp_ini)
+
+            arch = self.arch_var.get()
+            suffix = "64" if arch == "x64" else ""
+            arch_flag = ["--x86"] if arch == "x86" else []
+
+            # Build StubDRM if needed
+            if self.needs_stubdrm.get():
+                step += 1
+                stubdrm_name = f"StubDRM{suffix}.dll"
+                self.root.after(0, lambda s=step, n=stubdrm_name: (
+                    self.log(f"\n[{s}] Building {n}...\n", "info"),
+                    self.set_status(f"Building {n}...", "#89b4fa"),
+                    self.progress.configure(value=s),
+                ))
+                stubdrm_cmd = [sys.executable, str(SCRIPT_DIR / "build_stubdrm.py")] + arch_flag
+                oep = self.oep_rva.get().strip()
+                if oep:
+                    stubdrm_cmd.append(f"--oep={oep}")
+                if self._unpacked_exe_path:
+                    stubdrm_cmd.append(f"--unpacked={self._unpacked_exe_path}")
+                r = subprocess.run(stubdrm_cmd,
+                                   capture_output=True, text=True, timeout=120)
+                self._log_output(r)
+
+            # Deploy GBE emulator
+            step += 1
+            self.root.after(0, lambda s=step: (
+                self.log(f"\n[{s}] Deploying GBE Steam Emulator...\n", "info"),
+                self.set_status("Deploying GBE...", "#89b4fa"),
+                self.progress.configure(value=s),
+            ))
+
+            r = subprocess.run(
+                [sys.executable, str(SCRIPT_DIR / "build_emu_mode.py"),
+                 "--config", str(temp_ini), "--deploy"],
+                capture_output=True, text=True, timeout=120)
+            self._log_output(r)
+
+            step += 1
+            self.root.after(0, lambda s=step: self.progress.configure(value=s))
+
+            if r.returncode == 0:
+                self.root.after(0, lambda: (
+                    self.set_status("Emulator deployed!", "#a6e3a1"),
+                    self.log(f"\n{'=' * 60}\n", "dim"),
+                    self.log("GBE Emulator deployed successfully!\n", "ok"),
+                    self.log("Steam is NOT needed. LAN multiplayer enabled.\n", "ok"),
+                    self.log(f"Persona: {self.persona_name.get()}\n", "dim"),
+                ))
+            else:
+                self.root.after(0, lambda: (
+                    self.set_status("Deploy FAILED", "#f38ba8"),
+                    self.log(f"\n{'=' * 60}\n", "dim"),
+                    self.log("Emulator deploy failed! Check log above.\n", "err"),
+                ))
+        except Exception as e:
+            self.root.after(0, lambda e=e: (
+                self.log(f"\nError: {e}\n", "err"),
+                self.set_status("Error", "#f38ba8"),
+            ))
+
+        self.root.after(0, lambda: self.set_buttons(True))
+        self.building = False
+
+    def _save_config_to_file_safe(self, path):
+        """Save config from background thread (reads tk vars via after)."""
+        import queue
+        q = queue.Queue()
+        def grab():
+            self._save_config_to_file(str(path))
+            q.put(True)
+        self.root.after(0, grab)
+        q.get(timeout=5)
+
+    def _log_output(self, result):
+        output = (result.stdout or "") + (result.stderr or "")
+        for line in output.strip().split("\n"):
+            line = line.strip()
+            if not line:
+                continue
+            tag = "dim"
+            if line.startswith("[+]") or line.startswith("[OK]"):
+                tag = "ok"
+            elif line.startswith("[*]"):
+                tag = "info"
+            elif line.startswith("[-]") or "error" in line.lower() or "FAILED" in line:
+                tag = "err"
+            elif line.startswith("[!]") or "warning" in line.lower():
+                tag = "warn"
+            self.root.after(0, lambda l=line, t=tag: self.log(f"  {l}\n", t))
+
+    # ===================== DEPLOY =====================
+
+    def _pre_deploy_cleanup(self, game_dir):
+        """Kill game process and remove old patch files before deploying."""
+        import subprocess
+        gd = Path(game_dir)
+        exe_name = self.exe_name.get().strip()
+
+        # Kill game process if running
+        if exe_name:
+            try:
+                result = subprocess.run(
+                    ["tasklist", "/FI", f"IMAGENAME eq {exe_name}"],
+                    capture_output=True, text=True, timeout=5)
+                if exe_name.lower() in result.stdout.lower():
+                    subprocess.run(["taskkill", "/F", "/IM", exe_name],
+                                   capture_output=True, timeout=5)
+                    self.log(f"  Terminated {exe_name}\n", "warn")
+            except Exception:
+                pass
+            # Also kill crashpad
+            try:
+                subprocess.run(["taskkill", "/F", "/IM", "crashpad_handler.exe"],
+                               capture_output=True, timeout=5)
+            except Exception:
+                pass
+
+        # Restore EXE from DRM backup if it exists
+        if exe_name:
+            drm_backup = gd / (exe_name + ".drm_backup")
+            game_exe = gd / exe_name
+            if drm_backup.exists():
+                try:
+                    if game_exe.exists():
+                        game_exe.unlink()
+                    import os
+                    os.rename(str(drm_backup), str(game_exe))
+                    self.log(f"  Restored original {exe_name} from DRM backup\n", "ok")
+                except OSError:
+                    self.log(f"  Could not restore {exe_name} from backup\n", "warn")
+
+        # Remove old patch files
+        arch = self.arch_var.get()
+        suffix = "64" if arch == "x64" else ""
+        old_files = [
+            "winmm.dll", "winmm_o.dll", "winmm_proxy.log",
+            f"SteamOverlay{suffix}.dll", f"OnlineFix{suffix}.dll", f"StubDRM{suffix}.dll",
+            "OnlineFix.ini", "dlllist.txt", "steam_appid.txt", "text_section.bin",
+            "onlinefix.log", "stubdrm.log", "steamoverlay.log",
+        ]
+        removed = 0
+        for f in old_files:
+            p = gd / f
+            if p.exists():
+                try:
+                    p.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        if removed:
+            self.log(f"  Cleaned {removed} old patch files\n", "dim")
+
+    def start_deploy(self):
+        game_dir = self.game_dir.get().strip()
+        if not game_dir or not Path(game_dir).exists():
+            messagebox.showerror("Invalid Directory", "Set a valid game directory first.")
+            return
+        if self.building:
+            return
+        mode = self.mode_var.get()
+        if mode == "emulator":
+            self._start_emu_build()
+            return
+        if self.injection_var.get() == "proxy":
+            self._start_proxy_deploy(Path(game_dir))
+            return
+        self.building = True
+        self.set_buttons(False)
+        self.set_status("Deploying...", "#89b4fa")
+        self.log(f"\nDeploying to {game_dir}\n", "info")
+        self.log("=" * 60 + "\n", "dim")
+        threading.Thread(target=self._deploy_thread, args=(Path(game_dir),), daemon=True).start()
+
+    def _start_proxy_deploy(self, game_dir):
+        """Deploy steam_api proxy to game directory."""
+        self.building = True
+        self.set_buttons(False)
+        self.set_status("Deploying proxy...", "#89b4fa")
+        self.log(f"\n[PROXY MODE] Deploying to {game_dir}\n", "info")
+        self.log("=" * 60 + "\n", "dim")
+        # Check if game is Steam-managed (has appmanifest)
+        gd = Path(game_dir)
+        steamapps = None
+        for parent in [gd.parent, gd.parent.parent]:
+            if parent.name.lower() == "common":
+                steamapps = parent.parent
+                break
+        if steamapps and any(steamapps.glob("appmanifest_*.acf")):
+            self.log("  NOTE: Game is Steam-managed. If Steam re-downloads files,\n", "warn")
+            self.log("  set 'Updates > Only update when I launch it' in Steam\n", "warn")
+            self.log("  or launch the game EXE directly.\n", "warn")
+        threading.Thread(target=self._proxy_deploy_thread, args=(game_dir,), daemon=True).start()
+
+    def _proxy_deploy_thread(self, game_dir):
+        import shutil
+        arch = self.arch_var.get()
+        steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+        original_name = steamapi.replace(".dll", "_o.dll")
+        build_suffix = "_x64" if arch == "x64" else "_x86"
+        proxy_built = BUILD_DIR / f"steamapi_proxy{build_suffix}.dll"
+
+        try:
+            if not proxy_built.exists():
+                self.root.after(0, lambda: (
+                    self.log(f"  ERROR: Proxy DLL not built! Run Build first.\n", "err"),
+                    self.set_status("Deploy failed — build first", "#f38ba8"),
+                ))
+                self.root.after(0, lambda: self.set_buttons(True))
+                self.building = False
+                return
+
+            original = game_dir / original_name
+            main_dll = game_dir / steamapi
+
+            # Auto-cleanup: kill game + remove old patch files
+            import time, os
+            self._pre_deploy_cleanup(str(game_dir))
+            time.sleep(0.5)
+
+            # EXE-swap for Steamstub DRM in proxy mode
+            suffix = "64" if arch == "x64" else ""
+            exe_swapped = False
+            if self.needs_stubdrm.get() and self._unpacked_exe_path and Path(self._unpacked_exe_path).exists():
+                exe_name = self.exe_name.get().strip()
+                if exe_name:
+                    game_exe = game_dir / exe_name
+                    drm_backup = game_dir / (exe_name + ".drm_backup")
+                    if game_exe.exists() and not drm_backup.exists():
+                        for attempt in range(4):
+                            try:
+                                os.rename(str(game_exe), str(drm_backup))
+                                break
+                            except (PermissionError, OSError):
+                                if attempt < 3:
+                                    self.root.after(0, lambda a=attempt: self.log(
+                                        f"  EXE locked, retrying in 2s... ({a+1}/4)\n", "warn"))
+                                    time.sleep(2)
+                                else:
+                                    raise
+                        shutil.copy2(self._unpacked_exe_path, game_exe)
+                        exe_swapped = True
+                        self.root.after(0, lambda n=exe_name: self.log(
+                            f"  Swapped {n} with unpacked (DRM-free) version\n", "ok"))
+                        self.root.after(0, lambda n=exe_name: self.log(
+                            f"  Original backed up as {n}.drm_backup\n", "dim"))
+                    elif drm_backup.exists():
+                        shutil.copy2(self._unpacked_exe_path, game_exe)
+                        exe_swapped = True
+                        self.root.after(0, lambda n=exe_name: self.log(
+                            f"  Updated {n} with unpacked version (backup exists)\n", "ok"))
+
+            # Check if _o.dll is actually the original (not our proxy)
+            proxy_size = proxy_built.stat().st_size
+            need_backup = True
+            if original.exists():
+                orig_size = original.stat().st_size
+                if orig_size == proxy_size:
+                    # _o.dll is our proxy, not the original — delete it
+                    self.root.after(0, lambda n=original_name: self.log(
+                        f"  WARNING: {n} is our proxy (same size), removing corrupt backup\n", "warn"))
+                    try:
+                        original.unlink()
+                    except OSError:
+                        pass
+                else:
+                    need_backup = False
+                    self.root.after(0, lambda n=original_name, s=orig_size: self.log(
+                        f"  Backup {n} exists ({s:,} bytes)\n", "ok"))
+
+            if need_backup:
+                if main_dll.exists():
+                    main_size = main_dll.stat().st_size
+                    if main_size == proxy_size:
+                        # main dll is already our proxy and no valid backup exists
+                        self.root.after(0, lambda sa=steamapi: self.log(
+                            f"  ERROR: {sa} is already our proxy and original backup is lost!\n"
+                            f"  Use Steam 'Verify integrity of game files' to restore, then redeploy.\n", "err"))
+                        self.root.after(0, lambda: self.set_status("Deploy failed — original DLL lost", "#f38ba8"))
+                        self.root.after(0, lambda: self.set_buttons(True))
+                        self.building = False
+                        return
+                    for attempt in range(4):
+                        try:
+                            os.rename(str(main_dll), str(original))
+                            break
+                        except (PermissionError, OSError):
+                            if attempt < 3:
+                                self.root.after(0, lambda sa=steamapi, a=attempt: self.log(
+                                    f"  {sa} is locked, retrying in 2s... ({a+1}/4)\n", "warn"))
+                                time.sleep(2)
+                            else:
+                                self.root.after(0, lambda sa=steamapi: self.log(
+                                    f"  ERROR: Cannot move {sa} — close the game and Steam first.\n", "err"))
+                                raise
+                    sz = original.stat().st_size
+                    self.root.after(0, lambda n=original_name, s=sz: self.log(f"  Backed up {n} ({s:,} bytes)\n", "ok"))
+                else:
+                    self.root.after(0, lambda sa=steamapi: self.log(f"  WARNING: {sa} not found in game dir\n", "warn"))
+
+            # Deploy proxy as main steam_api DLL (retry if locked)
+            for attempt in range(4):
+                try:
+                    shutil.copy2(proxy_built, main_dll)
+                    break
+                except (PermissionError, OSError):
+                    if attempt < 3:
+                        self.root.after(0, lambda sa=steamapi, a=attempt: self.log(
+                            f"  {sa} is locked, retrying in 2s... ({a+1}/4)\n", "warn"))
+                        time.sleep(2)
+                    else:
+                        self.root.after(0, lambda sa=steamapi: self.log(
+                            f"  ERROR: {sa} is locked — close the game and Steam first.\n", "err"))
+                        raise
+            sz = proxy_built.stat().st_size
+            self.root.after(0, lambda sa=steamapi, s=sz: self.log(f"  Deployed {sa} proxy ({s:,} bytes)\n", "ok"))
+
+            # Write steam_appid.txt
+            fake_id = self.fake_appid.get()
+            (game_dir / "steam_appid.txt").write_text(fake_id, encoding="ascii")
+            self.root.after(0, lambda fid=fake_id: self.log(f"  steam_appid.txt = {fid}\n", "ok"))
+
+            # Deploy StubDRM + OnlineFix (loaded via PE imports in the proxy DLL)
+            if self.needs_stubdrm.get() and not exe_swapped:
+                stubdrm_name = f"StubDRM{suffix}.dll"
+                stubdrm_src = BUILD_DIR / stubdrm_name
+                if stubdrm_src.exists():
+                    shutil.copy2(stubdrm_src, game_dir / stubdrm_name)
+                    self.root.after(0, lambda n=stubdrm_name: self.log(f"  Deployed {n} (loaded via proxy import)\n", "ok"))
+
+                # text_section.bin
+                tb = BUILD_DIR / "text_section.bin"
+                if tb.exists():
+                    shutil.copy2(tb, game_dir / "text_section.bin")
+            elif exe_swapped:
+                self.root.after(0, lambda: self.log(f"  Skipping StubDRM (EXE already DRM-free)\n", "dim"))
+
+            # Deploy OnlineFix DLL (always needed, loaded via proxy import)
+            onlinefix_name = f"OnlineFix{suffix}.dll"
+            onlinefix_src = BUILD_DIR / onlinefix_name
+            if onlinefix_src.exists():
+                shutil.copy2(onlinefix_src, game_dir / onlinefix_name)
+                self.root.after(0, lambda n=onlinefix_name: self.log(f"  Deployed {n} (loaded via proxy import)\n", "ok"))
+
+            # Deploy SteamOverlay DLL
+            overlay_name = f"SteamOverlay{suffix}.dll"
+            overlay_src = BUILD_DIR / overlay_name
+            if overlay_src.exists():
+                shutil.copy2(overlay_src, game_dir / overlay_name)
+                self.root.after(0, lambda n=overlay_name: self.log(f"  Deployed {n}\n", "ok"))
+
+            # dlllist.txt for DLLs loaded by OnlineFix from DllMain
+            dll_list = [overlay_name]
+            (game_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
+
+            # Write OnlineFix.ini
+            real_id = self.real_appid.get()
+            unlock = "true" if self.unlock_dlc.get() else "false"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n"
+            (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
+            self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
+
+            self.root.after(0, lambda sa=steamapi: (
+                self.set_status("Proxy deployed!", "#a6e3a1"),
+                self.log(f"\n{'=' * 60}\n", "dim"),
+                self.log(f"{sa} proxy deployed successfully!\n", "ok"),
+                self.log(f"  Original DLL backed up as {sa.replace('.dll', '_o.dll')}\n", "dim"),
+                self.log(f"  Launch game through Steam for multiplayer.\n", "ok"),
+            ))
+        except Exception as e:
+            self.root.after(0, lambda e=e: (
+                self.log(f"\nDeploy error: {e}\n", "err"),
+                self.set_status("Deploy failed", "#f38ba8"),
+            ))
+        self.root.after(0, lambda: self.set_buttons(True))
+        self.building = False
+
+    def _deploy_thread(self, game_dir):
+        import shutil
+        arch = self.arch_var.get()
+        suffix = "64" if arch == "x64" else ""
+        build_suffix = "_x64" if arch == "x64" else "_x86"
+        try:
+            # Auto-cleanup: kill game + remove old patch files
+            self._pre_deploy_cleanup(str(game_dir))
+            import time
+            time.sleep(0.5)
+
+            # EXE-swap for Steamstub DRM: replace EXE with unpacked version
+            exe_swapped = False
+            stubdrm_name = f"StubDRM{suffix}.dll"
+            has_stubdrm = stubdrm_name in self.dll_vars and self.dll_vars[stubdrm_name][0].get()
+            if has_stubdrm and self._unpacked_exe_path and Path(self._unpacked_exe_path).exists():
+                exe_name = self.exe_name.get().strip()
+                if exe_name:
+                    game_exe = game_dir / exe_name
+                    drm_backup = game_dir / (exe_name + ".drm_backup")
+                    if game_exe.exists() and not drm_backup.exists():
+                        import os
+                        for attempt in range(4):
+                            try:
+                                os.rename(str(game_exe), str(drm_backup))
+                                break
+                            except (PermissionError, OSError):
+                                if attempt < 3:
+                                    self.root.after(0, lambda a=attempt: self.log(
+                                        f"  EXE locked, retrying in 2s... ({a+1}/4)\n", "warn"))
+                                    time.sleep(2)
+                                else:
+                                    raise
+                        shutil.copy2(self._unpacked_exe_path, game_exe)
+                        exe_swapped = True
+                        self.root.after(0, lambda n=exe_name: self.log(
+                            f"  Swapped {n} with unpacked (DRM-free) version\n", "ok"))
+                        self.root.after(0, lambda n=exe_name: self.log(
+                            f"  Original backed up as {n}.drm_backup\n", "dim"))
+                    elif drm_backup.exists():
+                        # Already swapped in a previous deploy
+                        shutil.copy2(self._unpacked_exe_path, game_exe)
+                        exe_swapped = True
+                        self.root.after(0, lambda n=exe_name: self.log(
+                            f"  Updated {n} with unpacked version (backup exists)\n", "ok"))
+
+            backup = game_dir / "winmm_o.dll"
+            sys_winmm = Path(r"C:\Windows\System32\winmm.dll") if arch == "x64" else Path(r"C:\Windows\SysWOW64\winmm.dll")
+            if not backup.exists():
+                if sys_winmm.exists():
+                    shutil.copy2(sys_winmm, backup)
+                    self.root.after(0, lambda: self.log(f"  Backed up system winmm.dll ({arch})\n", "dim"))
+            else:
+                backup_arch = detect_pe_arch(backup)
+                if backup_arch and backup_arch != arch:
+                    shutil.copy2(sys_winmm, backup)
+                    self.root.after(0, lambda ba=backup_arch: self.log(f"  Fixed winmm_o.dll: was {ba}, replaced with {arch}\n", "warn"))
+
+            deployed = 0
+            for name, (var, _) in self.dll_vars.items():
+                if not var.get():
+                    continue
+                # Skip StubDRM DLL if we swapped the EXE (no runtime DRM to bypass)
+                if name == stubdrm_name and exe_swapped:
+                    self.root.after(0, lambda n=name: self.log(f"  Skipping {n} (EXE already DRM-free)\n", "dim"))
+                    continue
+                if name == "winmm.dll":
+                    src = BUILD_DIR / f"winmm{build_suffix}.dll"
+                else:
+                    src = BUILD_DIR / name
+                if not src.exists():
+                    self.root.after(0, lambda n=name: self.log(f"  WARNING: {n} not in build/\n", "warn"))
+                    continue
+                shutil.copy2(src, game_dir / name)
+                sz = src.stat().st_size
+                deployed += 1
+                self.root.after(0, lambda n=name, s=sz: self.log(f"  {n} ({s:,} bytes)\n", "ok"))
+
+            # Deploy text_section.bin only if NOT swapping EXE
+            if has_stubdrm and not exe_swapped:
+                tb = BUILD_DIR / "text_section.bin"
+                if tb.exists():
+                    shutil.copy2(tb, game_dir / "text_section.bin")
+
+            dll_list = [f"SteamOverlay{suffix}.dll", f"OnlineFix{suffix}.dll"]
+            if has_stubdrm and not exe_swapped:
+                dll_list.append(stubdrm_name)
+            (game_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
+
+            real_id = self.real_appid.get()
+            fake_id = self.fake_appid.get()
+            unlock = "true" if self.unlock_dlc.get() else "false"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n"
+            (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
+            (game_dir / "steam_appid.txt").write_text(fake_id, encoding="ascii")
+
+            mismatches = validate_deployed_dlls(game_dir, arch)
+            if mismatches:
+                mm_text = ", ".join(f"{n}={a}" for n, a in mismatches)
+                self.root.after(0, lambda d=deployed, mm=mm_text: (
+                    self.log(f"\nDeploy complete: {d} DLLs + config\n", "ok"),
+                    self.log(f"  WARNING: Arch mismatches: {mm} (expected {arch})\n", "warn"),
+                    self.set_status(f"Deployed (arch warnings!)", "#fab387"),
+                ))
+            else:
+                self.root.after(0, lambda d=deployed: (
+                    self.log(f"\nDeploy complete: {d} DLLs + config\n", "ok"),
+                    self.log(f"  All DLLs verified as {arch}\n", "ok"),
+                    self.set_status("Deployed!", "#a6e3a1"),
+                ))
+        except Exception as e:
+            self.root.after(0, lambda e=e: (
+                self.log(f"\nDeploy error: {e}\n", "err"),
+                self.set_status("Deploy failed", "#f38ba8"),
+            ))
+        self.root.after(0, lambda: self.set_buttons(True))
+        self.building = False
+
+    # ===================== SCAN DLLs =====================
+
+    def scan_dlls(self):
+        game_dir = self.game_dir.get().strip()
+        if not game_dir or not Path(game_dir).exists():
+            messagebox.showerror("Invalid Directory", "Set a valid game directory first.")
+            return
+        arch = self.arch_var.get()
+        gd = Path(game_dir)
+        self.log(f"\nScanning DLLs in {game_dir} (expected: {arch})\n", "info")
+        self.log("=" * 60 + "\n", "dim")
+
+        found = 0
+        issues = 0
+        for f in sorted(gd.glob("*.dll")):
+            dll_arch = detect_pe_arch(f)
+            if dll_arch is None:
+                continue
+            found += 1
+            size_kb = f.stat().st_size / 1024
+            if dll_arch != arch:
+                self.log(f"  MISMATCH  {f.name:<40} {dll_arch} ({size_kb:.0f} KB)\n", "err")
+                issues += 1
+            else:
+                self.log(f"  OK        {f.name:<40} {dll_arch} ({size_kb:.0f} KB)\n", "dim")
+
+        self.log(f"\n  Scanned {found} DLLs: ", "info")
+        if issues:
+            self.log(f"{issues} architecture mismatch(es)!\n", "err")
+            self.set_status(f"Scan: {issues} mismatches", "#f38ba8")
+        else:
+            self.log(f"all match {arch}\n", "ok")
+            self.set_status(f"Scan: all OK ({arch})", "#a6e3a1")
+
+    # ===================== RESTORE =====================
+
+    def restore(self):
+        game_dir = self.game_dir.get().strip()
+        if not game_dir or not Path(game_dir).exists():
+            messagebox.showerror("Invalid Directory", "Set a valid game directory first.")
+            return
+        if not messagebox.askyesno("Restore", f"Remove all patch files from:\n{game_dir}\n\nRestore game to original state?"):
+            return
+
+        mode = self.mode_var.get()
+        if mode == "emulator":
+            self._restore_emu(game_dir)
+        elif self.injection_var.get() == "proxy":
+            self._restore_proxy(game_dir)
+        else:
+            self._restore_hook(game_dir)
+
+    def _restore_proxy(self, game_dir):
+        import shutil
+        gd = Path(game_dir)
+        arch = self.arch_var.get()
+        steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+        original_name = steamapi.replace(".dll", "_o.dll")
+        self.log(f"\n[PROXY MODE] Restoring {game_dir}\n", "info")
+
+        restored_dll = False
+        original = gd / original_name
+        main_dll = gd / steamapi
+        if original.exists():
+            shutil.copy2(original, main_dll)
+            original.unlink()
+            self.log(f"  Restored {steamapi} from {original_name}\n", "ok")
+            restored_dll = True
+
+        removed = 0
+        patch_files = [
+            "OnlineFix.ini", "dlllist.txt", "steam_appid.txt", "text_section.bin",
+            "winmm.dll", "winmm_o.dll",
+            "OnlineFix64.dll", "OnlineFix.dll",
+            "StubDRM64.dll", "StubDRM.dll",
+            "SteamOverlay64.dll", "SteamOverlay.dll",
+            "winmm_proxy.log", "onlinefix.log", "stubdrm.log", "steamoverlay.log",
+            "steamapi_proxy.log",
+        ]
+        for f in patch_files:
+            p = gd / f
+            if p.exists():
+                p.unlink()
+                removed += 1
+                self.log(f"  Removed {f}\n", "warn")
+
+        status = "Restored" if restored_dll else f"Removed {removed} files"
+        self.log(f"\n{status}. Game restored.\n", "ok")
+        self.set_status("Restored", "#a6e3a1")
+
+    def _restore_hook(self, game_dir):
+        gd = Path(game_dir)
+        removed = 0
+        patch_files = [
+            "winmm.dll", "winmm_o.dll",
+            "OnlineFix64.dll", "OnlineFix.dll",
+            "StubDRM64.dll", "StubDRM.dll",
+            "SteamOverlay64.dll", "SteamOverlay.dll",
+            "OnlineFix.ini", "dlllist.txt",
+            "text_section.bin", "steam_appid.txt",
+            "winmm_proxy.log", "onlinefix.log", "stubdrm.log", "steamoverlay.log",
+        ]
+        self.log(f"\nRestoring {game_dir}\n", "info")
+        for f in patch_files:
+            p = gd / f
+            if p.exists():
+                p.unlink()
+                removed += 1
+                self.log(f"  Removed {f}\n", "warn")
+        self.log(f"\nRemoved {removed} files. Game restored.\n", "ok")
+        self.set_status("Restored", "#a6e3a1")
+
+    def _restore_emu(self, game_dir):
+        self.clear_log()
+        self.log(f"[EMULATOR MODE] Restoring {game_dir}\n", "info")
+        self.log("=" * 60 + "\n", "dim")
+
+        temp_ini = BUILD_DIR / "emu_temp.ini"
+        BUILD_DIR.mkdir(exist_ok=True)
+        self._save_config_to_file(str(temp_ini))
+
+        try:
+            r = subprocess.run(
+                [sys.executable, str(SCRIPT_DIR / "build_emu_mode.py"),
+                 "--config", str(temp_ini), "--restore"],
+                capture_output=True, text=True, timeout=60)
+            self._log_output(r)
+            if r.returncode == 0:
+                self.set_status("Restored", "#a6e3a1")
+            else:
+                self.set_status("Restore failed", "#f38ba8")
+        except Exception as e:
+            self.log(f"\nError: {e}\n", "err")
+            self.set_status("Error", "#f38ba8")
+
+
+def main():
+    root = tk.Tk()
+    app = PatchBuilderApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

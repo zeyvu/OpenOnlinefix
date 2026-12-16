@@ -1,0 +1,11 @@
+build/
+__pycache__/
+*.pyc
+*.obj
+*.exp
+*.lib
+*.pdb
+*.ilk
+*.exe.unpacked.exe
+*.drm_backup
+*.log
