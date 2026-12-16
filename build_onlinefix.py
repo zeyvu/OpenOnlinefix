@@ -102,6 +102,7 @@ void* __cdecl fwd_{name}(
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tlhelp32.h>
 
 #pragma comment(lib, "advapi32.lib")
 
@@ -598,11 +599,27 @@ static const char* hooked_GetAchievementDisplayAttribute(void* iface,
     return "";
 }}
 
+// Hook SteamAPI_RestartAppIfNecessary - block it
+static BYTE g_restart_orig[HOOK_SIZE]; static BYTE* g_restart_func = NULL;
+static int __cdecl hooked_RestartAppIfNecessary(unsigned int appId) {{
+    dlog("SteamAPI_RestartAppIfNecessary(%u) - blocked", appId);
+    return 0;
+}}
+
+// Note: Steam Relay requires either a valid game license on Valve's network
+// or a custom relay server (like online-fix.me:1337). Calling InitRelayNetworkAccess
+// with Spacewar (480) crashes because Valve doesn't serve relay for Spacewar.
+// TODO: Implement custom relay server support.
+
 static void hook_steam_api(HMODULE steam_api) {{
     if (InterlockedCompareExchange(&g_steam_api_hooked, 1, 0) != 0) return;
     dlog("Hooking steam_api at %p", steam_api);
-
     BYTE* fn;
+
+    // Block RestartAppIfNecessary
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RestartAppIfNecessary");
+    if (fn) {{ ihook(fn, hooked_RestartAppIfNecessary, g_restart_orig, &g_restart_func); dlog("Hooked RestartAppIfNecessary"); }}
+
     // AppID spoofing
     fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUtils_GetAppID");
     if (fn) {{ ihook(fn, hooked_GetAppID, g_getappid_orig, &g_getappid_func); dlog("Hooked GetAppID"); }}
@@ -723,12 +740,50 @@ static int is_steam_api_w(const wchar_t* path) {{
 
 static void hook_steamclient_ci(HMODULE sc);
 
+// Try to find steam_api DLL in common Unity plugin paths
+static HMODULE try_load_steam_api_fallback(void) {{
+    char dir[MAX_PATH];
+    GetModuleFileNameA(NULL, dir, MAX_PATH);
+    char* sl = strrchr(dir, '\\\\');
+    if (sl) *sl = 0;
+
+    // Try game root first
+    char path[MAX_PATH];
+    snprintf(path, MAX_PATH, "%s\\\\" STEAMAPI_DLL, dir);
+    HMODULE r = LoadLibraryA(path);
+    if (r) {{ dlog("Fallback loaded %s from game root", STEAMAPI_DLL); return r; }}
+
+    // Try Unity Plugins/x86_64 (x64) or Plugins/x86 (x86)
+    // Find *_Data directory
+    WIN32_FIND_DATAA fd;
+    char pattern[MAX_PATH];
+    snprintf(pattern, MAX_PATH, "%s\\\\*_Data", dir);
+    HANDLE hFind = FindFirstFileA(pattern, &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {{
+#ifdef _WIN64
+        snprintf(path, MAX_PATH, "%s\\\\%s\\\\Plugins\\\\x86_64\\\\" STEAMAPI_DLL, dir, fd.cFileName);
+#else
+        snprintf(path, MAX_PATH, "%s\\\\%s\\\\Plugins\\\\x86\\\\" STEAMAPI_DLL, dir, fd.cFileName);
+#endif
+        FindClose(hFind);
+        r = LoadLibraryA(path);
+        if (r) {{ dlog("Fallback loaded %s from Unity Plugins", STEAMAPI_DLL); return r; }}
+    }}
+
+    return NULL;
+}}
+
 static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
     // Log steam-related loads
     if (lpFileName && (strstr(lpFileName, "steam") || strstr(lpFileName, "Steam")))
         dlog("LoadLibraryA: '%s'", lpFileName);
     if (g_loadA_func) pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE);
     HMODULE r = LoadLibraryA(lpFileName);
+    // Fallback: if steam_api DLL not found, search common paths
+    if (!r && lpFileName && is_steam_api(lpFileName)) {{
+        dlog("LoadLibraryA: %s not found, trying fallback paths", lpFileName);
+        r = try_load_steam_api_fallback();
+    }}
     if (g_loadA_func) ihook(g_loadA_func, hk_LoadLibraryA, g_loadA_orig, &g_loadA_func);
     if (r && is_steam_api(lpFileName)) hook_steam_api(r);
     // Check if steam_api loaded as an import dependency of whatever we just loaded
@@ -753,6 +808,11 @@ static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
     }}
     if (g_loadW_func) pmem(g_loadW_func, g_loadW_orig, HOOK_SIZE);
     HMODULE r = LoadLibraryW(lpFileName);
+    // Fallback: if steam_api DLL not found, search common paths
+    if (!r && lpFileName && is_steam_api_w(lpFileName)) {{
+        dlog("LoadLibraryW: %S not found, trying fallback paths", lpFileName);
+        r = try_load_steam_api_fallback();
+    }}
     if (g_loadW_func) ihook(g_loadW_func, hk_LoadLibraryW, g_loadW_orig, &g_loadW_func);
     if (r && is_steam_api_w(lpFileName)) hook_steam_api(r);
     if (r && !g_steam_api_hooked) {{
@@ -782,6 +842,12 @@ static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD 
     }}
     if (g_loadExW_func) pmem(g_loadExW_func, g_loadExW_orig, HOOK_SIZE);
     HMODULE r = LoadLibraryExW(lpFileName, hFile, dwFlags);
+    // Fallback: if steam_api DLL not found and normal load (not datafile/resource), search common paths
+    if (!r && lpFileName && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))
+        && is_steam_api_w(lpFileName)) {{
+        dlog("LoadLibraryExW: %S not found, trying fallback paths", lpFileName);
+        r = try_load_steam_api_fallback();
+    }}
     if (g_loadExW_func) ihook(g_loadExW_func, hk_LoadLibraryExW, g_loadExW_orig, &g_loadExW_func);
     if (r && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {{
         if (is_steam_api_w(lpFileName)) hook_steam_api(r);
@@ -826,13 +892,51 @@ HINSTANCE WINAPI fwd_ShellExecuteW(HWND hwnd, LPCWSTR op, LPCWSTR file, LPCWSTR 
     return (HINSTANCE)32;
 }}
 
+// Search for a module by name, trying multiple approaches
+static HMODULE find_steam_api_module(void) {{
+    // 1. Standard GetModuleHandle
+    HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
+    if (sa) return sa;
+
+    // 2. Enumerate all modules and check filenames (handles Unity Plugins subdir loading)
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (snap != INVALID_HANDLE_VALUE) {{
+        MODULEENTRY32 me;
+        me.dwSize = sizeof(me);
+        if (Module32First(snap, &me)) {{
+            do {{
+                if (_stricmp(me.szModule, STEAMAPI_DLL) == 0) {{
+                    CloseHandle(snap);
+                    dlog("Found %s via snapshot at %p (%s)", STEAMAPI_DLL, me.hModule, me.szExePath);
+                    return me.hModule;
+                }}
+            }} while (Module32Next(snap, &me));
+        }}
+        CloseHandle(snap);
+    }}
+
+    // 3. Try loading from common paths (Unity Plugins, game root)
+    // This is for games where DLL isn't loaded yet
+    return NULL;
+}}
+
 static DWORD WINAPI steam_api_watcher_thread(LPVOID param) {{
     for (int i = 0; i < 1200; i++) {{
-        HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
+        HMODULE sa = find_steam_api_module();
         if (sa) {{
             dlog("Watcher: %s found at %p after %dms", STEAMAPI_DLL, sa, i * 100);
             hook_steam_api(sa);
             return 0;
+        }}
+        // Every 5 seconds, also try loading it ourselves from known paths
+        if (i > 0 && (i % 50) == 0 && !g_steam_api_hooked) {{
+            dlog("Watcher: trying fallback load at %dms", i * 100);
+            sa = try_load_steam_api_fallback();
+            if (sa) {{
+                dlog("Watcher: fallback loaded %s at %p", STEAMAPI_DLL, sa);
+                hook_steam_api(sa);
+                return 0;
+            }}
         }}
         Sleep(100);
     }}
@@ -892,9 +996,49 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
             if (llExW) {{ ihook(llExW, hk_LoadLibraryExW, g_loadExW_orig, &g_loadExW_func); dlog("Hooked LoadLibraryExW (kernelbase)"); }}
         }}
 
+        // Add Unity Plugins dir to DLL search path so Mono P/Invoke finds steam_api
+        {{
+            char exe_dir[MAX_PATH];
+            GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+            char* esl = strrchr(exe_dir, '\\\\');
+            if (esl) *esl = 0;
+            WIN32_FIND_DATAA fd2;
+            char pat2[MAX_PATH];
+            snprintf(pat2, MAX_PATH, "%s\\\\*_Data", exe_dir);
+            HANDLE hf2 = FindFirstFileA(pat2, &fd2);
+            if (hf2 != INVALID_HANDLE_VALUE) {{
+                char plugdir[MAX_PATH];
+#ifdef _WIN64
+                snprintf(plugdir, MAX_PATH, "%s\\\\%s\\\\Plugins\\\\x86_64", exe_dir, fd2.cFileName);
+#else
+                snprintf(plugdir, MAX_PATH, "%s\\\\%s\\\\Plugins\\\\x86", exe_dir, fd2.cFileName);
+#endif
+                FindClose(hf2);
+                SetDllDirectoryA(plugdir);
+                dlog("Added DLL search path: %s", plugdir);
+            }}
+        }}
+
+        // Try multiple ways to find steam_api DLL
+        // Hook steamclient if already loaded (e.g. by SteamOverlay64.dll)
+        HMODULE sc = GetModuleHandleA(STEAMCLIENT_DLL);
+        if (sc) {{
+            dlog("%s already loaded at %p", STEAMCLIENT_DLL, sc);
+            g_real_sc = sc;
+            hook_steamclient_ci(sc);
+        }}
+
+        // Try multiple ways to find steam_api DLL
         HMODULE steam_api = GetModuleHandleA(STEAMAPI_DLL);
+        if (!steam_api) {{
+            dlog("GetModuleHandle: %s not found, trying direct load from Plugins...", STEAMAPI_DLL);
+            // Unhook LoadLibrary briefly so we don't recurse
+            if (g_loadA_func) pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE);
+            steam_api = try_load_steam_api_fallback();
+            if (g_loadA_func) ihook(g_loadA_func, hk_LoadLibraryA, g_loadA_orig, &g_loadA_func);
+        }}
         if (steam_api) {{
-            dlog("%s already loaded!", STEAMAPI_DLL);
+            dlog("%s found at %p!", STEAMAPI_DLL, steam_api);
             hook_steam_api(steam_api);
         }} else {{
             dlog("Starting watcher thread for %s", STEAMAPI_DLL);
