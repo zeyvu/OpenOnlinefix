@@ -139,11 +139,15 @@ Always `VirtualProtect` to `PAGE_EXECUTE_READWRITE` before patching, restore aft
 
 ### Unsolved Problems
 
-1. **Steam Relay**: Real OnlineFix connects to `online-fix.me:1337` for multiplayer relay. This server is VMProtect-protected and cannot be decompiled. We don't have our own relay server. Games show "Steam Relay Status: Not Connected" without it.
+1. **Steam Relay**: Real OnlineFix connects to `online-fix.me:1337` for multiplayer relay. This server is VMProtect-protected and cannot be decompiled. We need our own relay server. Games show "Steam Relay Status: Not Connected" without it. **Critical finding**: calling `SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess()` with Spacewar (480) causes an ACCESS_VIOLATION crash — Valve's relay network does not support Spacewar. The fix is a custom relay server (see RELAY_SERVER.md for design).
 
-2. **Spacewar + Steam + Unity**: Some Unity games crash when running as Spacewar (480) with Steam open. The crash is caused by Steam's overlay injection conflicting with the unpacked EXE. Workaround: use real AppID (no Spacewar multiplayer).
+2. **Spacewar + Steam + Unity**: Some Unity games crash intermittently when running as Spacewar (480) with Steam open. The crash is in UnityPlayer.dll's initialization, likely caused by Steam's overlay injection + AppID mismatch. The crash is **intermittent** (~50% of launches). Root cause unknown — timing/race condition. Workaround: retry launch, or use proxy mode.
 
-3. **SteamOverlay x86**: The overlay builder has hardcoded "SteamOverlay64" strings — x86 overlay tries to load 64-bit renderer.
+3. **Unity DLL loading**: Unity loads native plugins from `*_Data/Plugins/x86_64/` BEFORE `winmm.dll` proxy loads OnlineFix64.dll. `GetModuleHandleA("steam_api64.dll")` returns NULL during DllMain (loader lock). **Fix implemented**: `try_load_steam_api_fallback()` searches Unity Plugins paths directly via `LoadLibraryA` with full path. Also `SetDllDirectoryA` adds Plugins dir so Mono P/Invoke can find the DLL.
+
+4. **DllMain loader lock**: Threads created during `DLL_PROCESS_ATTACH` (DllMain) are deadlocked — they can't execute until ALL DllMain calls complete. The watcher thread never ran. **Fix**: do critical work directly in DllMain (unhook LoadLibrary, call fallback load, re-hook) instead of relying on background threads.
+
+5. **SteamOverlay x86**: The overlay builder has hardcoded "SteamOverlay64" strings — x86 overlay tries to load 64-bit renderer.
 
 ---
 
@@ -203,7 +207,18 @@ Key files:
 - build_stubdrm.py: Steamstub DRM bypass
 - build_winmm_proxy.py: winmm.dll proxy loader
 
-Current status: Terraria works (proxy), Teardown works (hook), How to Fish partially works (EXE-swap needed, Spacewar+Steam crashes). Need to fix Steam relay for multiplayer.
+Current status:
+- Terraria: WORKS (proxy mode, x86, ManualDispatch patching, Spacewar 480)
+- Teardown: WORKS (hook mode, x64, EXE-swap DRM bypass, stable)
+- How to Fish: PARTIALLY WORKS (hook mode, x64, Unity game, EXE-swap, intermittent crash ~50%)
+  - Root cause: Steam+Spacewar+Unity race condition in UnityPlayer.dll init
+  - All hooks install correctly, game runs when it doesn't crash
+  - Shift+Tab overlay loads but may not respond
+  - Steam Relay shows "Not Connected" (needs custom relay server)
+- Bread & Fred: WORKS but error 7000 on multiplayer (needs relay server)
+
+PRIORITY: Build custom relay server to replace online-fix.me:1337.
+See docs/RELAY_SERVER.md for the full relay server design and implementation plan.
 
 Please read the full CONTINUATION_GUIDE.md before making changes.
 ```
