@@ -144,6 +144,51 @@ def get_oep_from_unpacked(unpacked_path):
         return None
 
 
+def find_steamapi_dll(game_dir, arch):
+    """Find steam_api64.dll (or steam_api.dll for x86) in game directory or Unity subdirs.
+    Returns the path if found, or None. Checks:
+      - game_dir/steam_api64.dll
+      - game_dir/*_Data/Plugins/x86_64/steam_api64.dll (Unity IL2CPP/Mono)
+    """
+    steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+    gd = Path(game_dir)
+    if not gd.exists():
+        return None
+
+    # Direct in game dir
+    direct = gd / steamapi
+    if direct.exists():
+        return direct
+
+    # Unity: *_Data/Plugins/x86_64/ (or x86/)
+    plugin_subdir = "x86_64" if arch == "x64" else "x86"
+    for d in gd.iterdir():
+        if d.is_dir() and d.name.endswith("_Data"):
+            unity_path = d / "Plugins" / plugin_subdir / steamapi
+            if unity_path.exists():
+                return unity_path
+
+    return None
+
+
+def find_reference_patch(game_dir):
+    """Find reference OnlineFix patch files for a game.
+    Looks in other-ofme-games/<foldername>/ relative to this script.
+    Returns the reference directory path if found, or None.
+    """
+    gd = Path(game_dir)
+    folder_name = gd.name.lower().replace(" ", "").replace("_", "")
+    ref_base = SCRIPT_DIR / "other-ofme-games"
+    if not ref_base.exists():
+        return None
+    for ref_dir in ref_base.iterdir():
+        if ref_dir.is_dir():
+            normalized = ref_dir.name.lower().replace(" ", "").replace("_", "")
+            if normalized == folder_name:
+                return ref_dir
+    return None
+
+
 def detect_injection_method(exe_path, game_dir):
     """Determine best injection method. Returns dict with method info."""
     imports = detect_pe_imports(exe_path)
@@ -153,6 +198,10 @@ def detect_injection_method(exe_path, game_dir):
 
     imports_lower = [i.lower() for i in imports]
     is_dotnet = "mscoree.dll" in imports_lower
+    is_selfcontained_dotnet = detect_dotnet_selfcontained(exe_path)
+
+    steamapi_path = find_steamapi_dll(game_dir, arch)
+    steamapi_in_subdir = steamapi_path is not None and steamapi_path.parent != Path(game_dir)
 
     result = {
         "arch": arch,
@@ -163,20 +212,34 @@ def detect_injection_method(exe_path, game_dir):
         "imports_winmm": "winmm.dll" in imports_lower,
         "imports_version": "version.dll" in imports_lower,
         "imports_steamapi": steamapi_dll.lower() in imports_lower,
-        "steamapi_exists": (Path(game_dir) / steamapi_dll).exists(),
+        "steamapi_exists": steamapi_path is not None,
+        "steamapi_path": str(steamapi_path) if steamapi_path else None,
+        "steamapi_in_subdir": steamapi_in_subdir,
         "is_dotnet": is_dotnet,
+        "is_selfcontained_dotnet": is_selfcontained_dotnet,
     }
 
     has_steam = result["imports_steamapi"] or result["steamapi_exists"]
 
-    if is_dotnet:
+    # Check for existing original DLL backup (indicates proxy mode was used before)
+    original_suffixes = ["_o.dll", ".of"]
+    steamapi_base = steamapi_dll.replace(".dll", "")
+    has_original_backup = any(
+        (Path(game_dir) / f"{steamapi_base}{s}").exists() for s in original_suffixes
+    )
+
+    if is_dotnet and not is_selfcontained_dotnet:
         result["method"] = "proxy"
         result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
-        result["reason"] = f".NET game — winmm.dll won't load via PE imports, proxy mode required"
+        result["reason"] = f".NET game (mscoree.dll) — proxy mode required"
     elif has_steam and result["has_steamstub"]:
         result["method"] = "proxy"
         result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
-        result["reason"] = f"Game has Steamstub DRM — proxy needed for DRM bypass imports"
+        result["reason"] = f"Game has Steamstub DRM — proxy needed for DRM bypass"
+    elif is_selfcontained_dotnet:
+        result["method"] = "hook"
+        result["method_desc"] = "Hook Mode (winmm.dll proxy)"
+        result["reason"] = "Self-contained .NET app — hook mode works (no mscoree.dll)"
     elif result["imports_winmm"]:
         result["method"] = "hook"
         result["method_desc"] = "Hook Mode (winmm.dll proxy)"
@@ -233,12 +296,26 @@ def validate_deployed_dlls(game_dir, expected_arch):
     return mismatches
 
 
+def detect_dotnet_selfcontained(exe_path):
+    """Check if EXE is a self-contained .NET app (no mscoree.dll import but has .NET markers)."""
+    try:
+        gd = Path(exe_path).parent
+        if any(gd.glob("*.runtimeconfig.json")):
+            return True
+        if (gd / "coreclr.dll").exists() or (gd / "hostfxr.dll").exists():
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def get_hook_dlls(arch="x64"):
     s = "64" if arch == "x64" else ""
     return [
         ("winmm.dll", "build_winmm_proxy.py", "DLL Injector — loads other DLLs via dlllist.txt", True),
         (f"SteamOverlay{s}.dll", "build_overlay.py", "Overlay placeholder marker", True),
         (f"OnlineFix{s}.dll", "build_onlinefix.py", "Steam API interceptor (AppID, ownership hooks)", True),
+        (f"RelayClient{s}.dll", "build_relay_client.py", "Relay server client (multiplayer connectivity)", True),
         (f"StubDRM{s}.dll", "build_stubdrm.py", "Steamstub DRM bypass (only for protected games)", False),
     ]
 
@@ -253,6 +330,8 @@ class PatchBuilderApp:
         self.building = False
         self._detect_gen = 0
         self._unpacked_exe_path = None
+        self._steamapi_path = None
+        self._reference_patch_dir = None
 
         self._setup_styles()
 
@@ -338,6 +417,20 @@ class PatchBuilderApp:
         self.needs_stubdrm = tk.BooleanVar(value=False)
         ttk.Checkbutton(row3, text="Needs StubDRM", variable=self.needs_stubdrm).pack(side="left", padx=(20, 0))
 
+        # === Relay Settings ===
+        relay_frame = ttk.LabelFrame(main, text=" Relay Server ", padding=6)
+        relay_frame.pack(fill="x", pady=(0, 8))
+        rrow = ttk.Frame(relay_frame)
+        rrow.pack(fill="x", pady=2)
+        ttk.Label(rrow, text="Server:").pack(side="left")
+        self.relay_server = tk.StringVar(value="127.0.0.1")
+        ttk.Entry(rrow, textvariable=self.relay_server, width=20).pack(side="left", padx=(8, 12))
+        ttk.Label(rrow, text="Port:").pack(side="left")
+        self.relay_port = tk.StringVar(value="1337")
+        ttk.Entry(rrow, textvariable=self.relay_port, width=8).pack(side="left", padx=(8, 12))
+        self.relay_enabled = tk.BooleanVar(value=True)
+        ttk.Checkbutton(rrow, text="Enabled", variable=self.relay_enabled).pack(side="left", padx=(12, 0))
+
         # === Emulator Settings (shown only in emu mode) ===
         self.emu_frame = ttk.LabelFrame(main, text=" Emulator Settings ", padding=10)
         self.emu_frame.pack(fill="x", pady=(0, 8))
@@ -384,8 +477,11 @@ class PatchBuilderApp:
         btn_frame = ttk.Frame(main)
         btn_frame.pack(fill="x", pady=(0, 8))
 
-        self.build_btn = ttk.Button(btn_frame, text="Build", style="Build.TButton",
-                                     command=self.start_build)
+        self.auto_btn = ttk.Button(btn_frame, text="Auto Patch", style="Build.TButton",
+                                    command=self.start_auto_patch)
+        self.auto_btn.pack(side="left", padx=(0, 8))
+
+        self.build_btn = ttk.Button(btn_frame, text="Build", command=self.start_build)
         self.build_btn.pack(side="left", padx=(0, 8))
 
         self.deploy_btn = ttk.Button(btn_frame, text="Deploy to Game",
@@ -573,6 +669,37 @@ class PatchBuilderApp:
             self.oep_rva.set("")
             self.log(f"  Steamstub DRM: NO\n", "ok")
 
+        # Store steamapi path for proxy build
+        self._steamapi_path = info.get("steamapi_path")
+        if info.get("steamapi_in_subdir") and self._steamapi_path:
+            self.log(f"  steam_api DLL: {self._steamapi_path} (Unity subdirectory)\n", "info")
+        elif self._steamapi_path:
+            self.log(f"  steam_api DLL: {Path(self._steamapi_path).name}\n", "dim")
+
+        # Check for reference OnlineFix patch
+        ref_dir = find_reference_patch(game_dir)
+        self._reference_patch_dir = ref_dir
+        if ref_dir:
+            ref_files = [f.name for f in ref_dir.iterdir() if f.is_file()]
+            ref_dirs = [f.name for f in ref_dir.iterdir() if f.is_dir()]
+            self.log(f"  Reference patch: {ref_dir.name}/ ({len(ref_files)} files", "info")
+            if ref_dirs:
+                self.log(f", dirs: {', '.join(ref_dirs)}", "info")
+            self.log(f")\n", "info")
+
+            # Check reference dlllist.txt for extra DLLs
+            ref_dlllist = ref_dir / "dlllist.txt"
+            if ref_dlllist.exists():
+                ref_dlls = [l.strip() for l in ref_dlllist.read_text().splitlines() if l.strip()]
+                extra = [d for d in ref_dlls if d not in (
+                    "SteamOverlay64.dll", "SteamOverlay.dll",
+                    "OnlineFix64.dll", "OnlineFix.dll",
+                    "StubDRM64.dll", "StubDRM.dll")]
+                if extra:
+                    self.log(f"  Extra DLLs needed: {', '.join(extra)}\n", "warn")
+        else:
+            self._reference_patch_dir = None
+
         self._rebuild_dll_list()
 
         key_dlls = [d for d in info["imports"] if d.lower() in ("winmm.dll", "version.dll", "steam_api.dll",
@@ -758,6 +885,9 @@ class PatchBuilderApp:
             (f"OnlineFix{suffix}.dll", "build_onlinefix.py",
              "Steam API interceptor (AppID, ownership hooks)",
              "BOTH", gui_mode != "emulator"),
+            (f"RelayClient{suffix}.dll", "build_relay_client.py",
+             "Relay server client (multiplayer connectivity)",
+             "BOTH", gui_mode != "emulator"),
             (f"StubDRM{suffix}.dll", "build_stubdrm.py",
              "Steamstub DRM bypass (only for protected games)",
              "BOTH", has_drm),
@@ -814,6 +944,7 @@ class PatchBuilderApp:
 
     def set_buttons(self, enabled):
         state = "normal" if enabled else "disabled"
+        self.auto_btn.configure(state=state)
         self.build_btn.configure(state=state)
         self.deploy_btn.configure(state=state)
         self.restore_btn.configure(state=state)
@@ -836,6 +967,11 @@ class PatchBuilderApp:
             "UnlockAllDLC": str(self.unlock_dlc.get()).lower(),
             "ExtraProtection": "false",
             "EmulateTicket": "false",
+        }
+        cfg["Relay"] = {
+            "Server": self.relay_server.get(),
+            "Port": self.relay_port.get(),
+            "Enabled": "1" if self.relay_enabled.get() else "0",
         }
         cfg["Emulator"] = {
             "PersonaName": self.persona_name.get(),
@@ -896,6 +1032,11 @@ class PatchBuilderApp:
         if cfg.has_section("Patch"):
             p = cfg["Patch"]
             self.unlock_dlc.set(p.getboolean("UnlockAllDLC", False))
+        if cfg.has_section("Relay"):
+            r = cfg["Relay"]
+            self.relay_server.set(r.get("Server", "127.0.0.1"))
+            self.relay_port.set(r.get("Port", "1337"))
+            self.relay_enabled.set(r.get("Enabled", "1") == "1")
         if cfg.has_section("Emulator"):
             e = cfg["Emulator"]
             self.persona_name.set(e.get("PersonaName", "Player"))
@@ -908,6 +1049,182 @@ class PatchBuilderApp:
             self.disable_networking.set(e.getboolean("DisableNetworking", False))
 
     # ===================== BUILD =====================
+
+    def start_auto_patch(self):
+        """One-click: detect, build all needed DLLs, deploy to game."""
+        game_dir = self.game_dir.get().strip()
+        if not game_dir or not Path(game_dir).exists():
+            d = filedialog.askdirectory(title="Select Game Directory")
+            if not d:
+                return
+            self.game_dir.set(d)
+            self.root.update_idletasks()
+            self._auto_find_exe(d)
+            game_dir = d
+
+        exe_name = self.exe_name.get().strip()
+        if not exe_name:
+            messagebox.showerror("No EXE", "Could not find game EXE. Set it manually.")
+            return
+
+        if self.building:
+            return
+
+        self.building = True
+        self.clear_log()
+        self.set_buttons(False)
+        self.set_status("Auto-patching...", "#89b4fa")
+        self.log("AUTO PATCH\n", "info")
+        self.log("=" * 60 + "\n", "dim")
+
+        arch = self.arch_var.get()
+        method = self.injection_var.get()
+        self.log(f"  Game: {self.game_name.get()}\n", "ok")
+        self.log(f"  Arch: {arch}  |  Method: {method}\n", "ok")
+        self.log(f"  AppID: {self.real_appid.get()} -> {self.fake_appid.get()}\n", "dim")
+
+        # Select all required DLLs based on detected method
+        for name, (var, script) in self.dll_vars.items():
+            if method == "hook" and script == "build_steamapi_proxy.py":
+                var.set(False)
+            elif method == "proxy" and script == "build_winmm_proxy.py":
+                var.set(False)
+            elif "StubDRM" in name:
+                var.set(self.needs_stubdrm.get())
+            else:
+                var.set(True)
+
+        self.log(f"  Building and deploying...\n", "dim")
+        self.log("=" * 60 + "\n", "dim")
+
+        threading.Thread(target=self._auto_patch_thread, daemon=True).start()
+
+    def _auto_patch_thread(self):
+        """Background: build all, then deploy."""
+        import time
+        try:
+            arch = self.arch_var.get()
+            method = self.injection_var.get()
+            suffix = "64" if arch == "x64" else ""
+            arch_flag = ["--x86"] if arch == "x86" else []
+
+            BUILD_DIR.mkdir(exist_ok=True)
+
+            # Determine which scripts to build
+            to_build = []
+            for name, (var, script) in self.dll_vars.items():
+                if var.get():
+                    to_build.append((name, script))
+            # Also always build relay client
+            relay_name = f"RelayClient{suffix}.dll"
+            if not any(n == relay_name for n, _ in to_build):
+                to_build.append((relay_name, "build_relay_client.py"))
+
+            total = len(to_build) + 1  # +1 for deploy step
+            self.root.after(0, lambda t=total: (
+                self.progress.configure(maximum=t, value=0),
+            ))
+
+            ok = 0
+            for i, (name, script) in enumerate(to_build):
+                self.root.after(0, lambda n=name, idx=i: (
+                    self.log(f"\n[{idx+1}/{len(to_build)}] Building {n}...\n", "info"),
+                    self.set_status(f"Building {n}...", "#89b4fa"),
+                    self.progress.configure(value=idx),
+                ))
+
+                script_path = SCRIPT_DIR / script
+                if not script_path.exists():
+                    self.root.after(0, lambda s=script: self.log(f"  SKIP: {s} not found\n", "warn"))
+                    continue
+
+                cmd = [sys.executable, str(script_path)]
+
+                # Arch flag varies by script
+                if script == "build_relay_client.py":
+                    cmd.extend(["--arch", arch])
+                elif arch == "x86":
+                    cmd.append("--x86")
+
+                if script == "build_steamapi_proxy.py":
+                    # Find original DLL for proxy — check stored path, backups, then direct
+                    game_dir = self.game_dir.get().strip()
+                    steamapi = f"steam_api{suffix}.dll"
+                    orig = None
+                    # Check for backup copies first (original before our proxy replaced it)
+                    for backup_suffix in ["_o.dll", ".of"]:
+                        backup_name = steamapi.replace(".dll", backup_suffix)
+                        candidate = Path(game_dir) / backup_name
+                        if candidate.exists():
+                            orig = candidate
+                            break
+                    # Use detected path (handles Unity subdirectory)
+                    if not orig and getattr(self, '_steamapi_path', None):
+                        p = Path(self._steamapi_path)
+                        if p.exists():
+                            orig = p
+                    # Fallback to game dir
+                    if not orig:
+                        candidate = Path(game_dir) / steamapi
+                        if candidate.exists():
+                            orig = candidate
+                    if orig:
+                        cmd.extend(["--steamapi", str(orig)])
+                    if self.needs_stubdrm.get():
+                        cmd.append("--stubdrm")
+
+                if script == "build_stubdrm.py":
+                    oep = self.oep_rva.get().strip()
+                    if oep:
+                        cmd.append(f"--oep={oep}")
+                    if self._unpacked_exe_path:
+                        cmd.append(f"--unpacked={self._unpacked_exe_path}")
+
+                try:
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+                    self._log_output(r)
+                    if r.returncode == 0:
+                        ok += 1
+                except Exception as e:
+                    self.root.after(0, lambda e=e: self.log(f"  Error: {e}\n", "err"))
+
+            self.root.after(0, lambda: (
+                self.log(f"\nBuild: {ok}/{len(to_build)} OK\n", "ok" if ok == len(to_build) else "warn"),
+            ))
+
+            # Deploy
+            self.root.after(0, lambda: (
+                self.log(f"\nDeploying to game...\n", "info"),
+                self.set_status("Deploying...", "#89b4fa"),
+                self.progress.configure(value=len(to_build)),
+            ))
+
+            # Use existing deploy logic via root.after
+            import queue
+            q = queue.Queue()
+
+            def deploy_and_signal():
+                if method == "proxy":
+                    self._proxy_deploy_thread(Path(self.game_dir.get().strip()))
+                else:
+                    self._deploy_thread(Path(self.game_dir.get().strip()))
+                q.put(True)
+
+            deploy_and_signal()
+
+            self.root.after(0, lambda t=total: (
+                self.progress.configure(value=t),
+                self.set_status("Auto Patch complete!", "#a6e3a1"),
+                self.log(f"\n{'=' * 60}\n", "dim"),
+                self.log("Auto Patch complete! Launch the game.\n", "ok"),
+            ))
+        except Exception as e:
+            self.root.after(0, lambda e=e: (
+                self.log(f"\nAuto Patch error: {e}\n", "err"),
+                self.set_status("Auto Patch failed", "#f38ba8"),
+            ))
+        self.root.after(0, lambda: self.set_buttons(True))
+        self.building = False
 
     def start_build(self):
         if self.building:
@@ -1295,8 +1612,9 @@ class PatchBuilderApp:
         old_files = [
             "winmm.dll", "winmm_o.dll", "winmm_proxy.log",
             f"SteamOverlay{suffix}.dll", f"OnlineFix{suffix}.dll", f"StubDRM{suffix}.dll",
+            f"RelayClient{suffix}.dll",
             "OnlineFix.ini", "dlllist.txt", "steam_appid.txt", "text_section.bin",
-            "onlinefix.log", "stubdrm.log", "steamoverlay.log",
+            "onlinefix.log", "stubdrm.log", "steamoverlay.log", "relayclient.log",
         ]
         removed = 0
         for f in old_files:
@@ -1515,9 +1833,52 @@ class PatchBuilderApp:
             # Write OnlineFix.ini
             real_id = self.real_appid.get()
             unlock = "true" if self.unlock_dlc.get() else "false"
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n"
+            relay_server = self.relay_server.get() if hasattr(self, 'relay_server') else "127.0.0.1"
+            relay_port = self.relay_port.get() if hasattr(self, 'relay_port') else "1337"
+            relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
             self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
+
+            # Deploy RelayClient DLL (loaded via proxy import)
+            relay_name = f"RelayClient{suffix}.dll"
+            relay_src = BUILD_DIR / relay_name
+            if relay_src.exists():
+                shutil.copy2(relay_src, game_dir / relay_name)
+                self.root.after(0, lambda n=relay_name: self.log(f"  Deployed {n}\n", "ok"))
+
+            # Deploy extra files from reference OnlineFix patch if available
+            ref_dir = getattr(self, '_reference_patch_dir', None)
+            if ref_dir and ref_dir.exists():
+                our_files = {
+                    "winmm.dll", "onlinefix64.dll", "onlinefix.dll",
+                    "steamoverlay64.dll", "steamoverlay.dll",
+                    "relayclient64.dll", "relayclient.dll",
+                    "stubdrm64.dll", "stubdrm.dll",
+                    "onlinefix.ini", "dlllist.txt", "steam_appid.txt",
+                    "onlinefix.url", "steam_api64.dll", "steam_api.dll",
+                    "steam_api64_o.dll", "steam_api_o.dll",
+                }
+                extra_count = 0
+                for item in ref_dir.iterdir():
+                    if item.name.lower() in our_files:
+                        continue
+                    dst = game_dir / item.name
+                    if item.is_file():
+                        if not dst.exists():
+                            shutil.copy2(item, dst)
+                            extra_count += 1
+                            self.root.after(0, lambda n=item.name: self.log(f"  {n} (from reference patch)\n", "ok"))
+                    elif item.is_dir():
+                        if dst.exists():
+                            shutil.copytree(item, dst, dirs_exist_ok=True)
+                        else:
+                            shutil.copytree(item, dst)
+                        extra_count += 1
+                        self.root.after(0, lambda n=item.name: self.log(f"  {n}/ (dir from reference patch)\n", "ok"))
+                if extra_count > 0:
+                    self.root.after(0, lambda c=extra_count: self.log(
+                        f"  Deployed {c} extra files from reference patch\n", "info"))
 
             self.root.after(0, lambda sa=steamapi: (
                 self.set_status("Proxy deployed!", "#a6e3a1"),
@@ -1580,17 +1941,14 @@ class PatchBuilderApp:
                         self.root.after(0, lambda n=exe_name: self.log(
                             f"  Updated {n} with unpacked version (backup exists)\n", "ok"))
 
-            backup = game_dir / "winmm_o.dll"
-            sys_winmm = Path(r"C:\Windows\System32\winmm.dll") if arch == "x64" else Path(r"C:\Windows\SysWOW64\winmm.dll")
-            if not backup.exists():
-                if sys_winmm.exists():
-                    shutil.copy2(sys_winmm, backup)
-                    self.root.after(0, lambda: self.log(f"  Backed up system winmm.dll ({arch})\n", "dim"))
-            else:
-                backup_arch = detect_pe_arch(backup)
-                if backup_arch and backup_arch != arch:
-                    shutil.copy2(sys_winmm, backup)
-                    self.root.after(0, lambda ba=backup_arch: self.log(f"  Fixed winmm_o.dll: was {ba}, replaced with {arch}\n", "warn"))
+            # Remove leftover winmm_o.dll from old approach (new winmm loads from System32 directly)
+            old_winmm_o = game_dir / "winmm_o.dll"
+            if old_winmm_o.exists():
+                try:
+                    old_winmm_o.unlink()
+                    self.root.after(0, lambda: self.log(f"  Removed old winmm_o.dll (no longer needed)\n", "dim"))
+                except OSError:
+                    pass
 
             deployed = 0
             for name, (var, _) in self.dll_vars.items():
@@ -1621,12 +1979,67 @@ class PatchBuilderApp:
             dll_list = [f"SteamOverlay{suffix}.dll", f"OnlineFix{suffix}.dll"]
             if has_stubdrm and not exe_swapped:
                 dll_list.append(stubdrm_name)
+
+            # Deploy RelayClient DLL (loaded by OnlineFix via LoadLibrary, not dlllist)
+            relay_name = f"RelayClient{suffix}.dll"
+            relay_src = BUILD_DIR / relay_name
+            if relay_src.exists():
+                shutil.copy2(relay_src, game_dir / relay_name)
+                self.root.after(0, lambda n=relay_name: self.log(f"  {n} (loaded by OnlineFix)\n", "ok"))
+
+            # Deploy extra files from reference OnlineFix patch if available
+            ref_dir = getattr(self, '_reference_patch_dir', None)
+            if ref_dir and ref_dir.exists():
+                our_files = {
+                    "winmm.dll", "onlinefix64.dll", "onlinefix.dll",
+                    "steamoverlay64.dll", "steamoverlay.dll",
+                    "relayclient64.dll", "relayclient.dll",
+                    "stubdrm64.dll", "stubdrm.dll",
+                    "onlinefix.ini", "dlllist.txt", "steam_appid.txt",
+                    "onlinefix.url",
+                }
+                ref_dlllist = ref_dir / "dlllist.txt"
+                ref_dll_entries = []
+                if ref_dlllist.exists():
+                    ref_dll_entries = [l.strip() for l in ref_dlllist.read_text().splitlines() if l.strip()]
+
+                extra_count = 0
+                for item in ref_dir.iterdir():
+                    if item.name.lower() in our_files:
+                        continue
+                    dst = game_dir / item.name
+                    if item.is_file():
+                        if not dst.exists():
+                            shutil.copy2(item, dst)
+                            extra_count += 1
+                            self.root.after(0, lambda n=item.name: self.log(f"  {n} (from reference patch)\n", "ok"))
+                    elif item.is_dir():
+                        if dst.exists():
+                            shutil.copytree(item, dst, dirs_exist_ok=True)
+                        else:
+                            shutil.copytree(item, dst)
+                        extra_count += 1
+                        self.root.after(0, lambda n=item.name: self.log(f"  {n}/ (dir from reference patch)\n", "ok"))
+
+                # Merge reference dlllist entries (add extras not in our standard list)
+                standard_entries = {f"SteamOverlay{suffix}.dll", f"OnlineFix{suffix}.dll", stubdrm_name}
+                for entry in ref_dll_entries:
+                    if entry not in standard_entries and entry not in dll_list:
+                        dll_list.append(entry)
+
+                if extra_count > 0:
+                    self.root.after(0, lambda c=extra_count: self.log(
+                        f"  Deployed {c} extra files from reference patch\n", "info"))
+
             (game_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
 
             real_id = self.real_appid.get()
             fake_id = self.fake_appid.get()
             unlock = "true" if self.unlock_dlc.get() else "false"
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n"
+            relay_server = self.relay_server.get() if hasattr(self, 'relay_server') else "127.0.0.1"
+            relay_port = self.relay_port.get() if hasattr(self, 'relay_port') else "1337"
+            relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
             (game_dir / "steam_appid.txt").write_text(fake_id, encoding="ascii")
 
@@ -1726,10 +2139,11 @@ class PatchBuilderApp:
             "OnlineFix.ini", "dlllist.txt", "steam_appid.txt", "text_section.bin",
             "winmm.dll", "winmm_o.dll",
             "OnlineFix64.dll", "OnlineFix.dll",
+            "RelayClient64.dll", "RelayClient.dll",
             "StubDRM64.dll", "StubDRM.dll",
             "SteamOverlay64.dll", "SteamOverlay.dll",
             "winmm_proxy.log", "onlinefix.log", "stubdrm.log", "steamoverlay.log",
-            "steamapi_proxy.log",
+            "steamapi_proxy.log", "relay_client.log",
         ]
         for f in patch_files:
             p = gd / f
@@ -1748,11 +2162,13 @@ class PatchBuilderApp:
         patch_files = [
             "winmm.dll", "winmm_o.dll",
             "OnlineFix64.dll", "OnlineFix.dll",
+            "RelayClient64.dll", "RelayClient.dll",
             "StubDRM64.dll", "StubDRM.dll",
             "SteamOverlay64.dll", "SteamOverlay.dll",
             "OnlineFix.ini", "dlllist.txt",
             "text_section.bin", "steam_appid.txt",
             "winmm_proxy.log", "onlinefix.log", "stubdrm.log", "steamoverlay.log",
+            "relay_client.log",
         ]
         self.log(f"\nRestoring {game_dir}\n", "info")
         for f in patch_files:

@@ -702,7 +702,7 @@ def patch_imports_manual(dll_path, import_dlls):
     return True
 
 
-def build(arch="x64", steamapi_path=None, needs_stubdrm=False):
+def build(arch="x64", steamapi_path=None, needs_stubdrm=False, no_import_patch=False):
     if not steamapi_path:
         print("[-] ERROR: --steamapi <path> required (path to the game's real steam_api[64].dll)")
         return False
@@ -767,25 +767,32 @@ def build(arch="x64", steamapi_path=None, needs_stubdrm=False):
 
     # Patch DLL to add import dependencies for OnlineFix and StubDRM
     # This makes Windows loader auto-load them when steam_api is loaded
-    s = "64" if arch == "x64" else ""
-    import_dlls = [(f"OnlineFix{s}.dll", "ShellExecuteW")]
-    if needs_stubdrm:
-        import_dlls.append((f"StubDRM{s}.dll", "OnlineFix"))
-    print(f"[*] Patching imports: adding {[d[0] for d in import_dlls]}...")
-    if patch_imports_with_lief(str(dll_path), import_dlls):
-        print(f"[+] Import dependencies added to {dll_path.name}")
-        print(f"[+] Final size: {dll_path.stat().st_size:,} bytes")
+    # Skip when --no-import-patch is set (some games get 0xc000007b from patched PE)
+    if not no_import_patch:
+        s = "64" if arch == "x64" else ""
+        import_dlls = [(f"OnlineFix{s}.dll", "ShellExecuteW")]
+        import_dlls.append((f"RelayClient{s}.dll", "CreateThread"))
+        if needs_stubdrm:
+            import_dlls.append((f"StubDRM{s}.dll", "OnlineFix"))
+        print(f"[*] Patching imports: adding {[d[0] for d in import_dlls]}...")
+        if patch_imports_with_lief(str(dll_path), import_dlls):
+            print(f"[+] Import dependencies added to {dll_path.name}")
+            print(f"[+] Final size: {dll_path.stat().st_size:,} bytes")
+        else:
+            print(f"[!] Could not add import deps (DLLs will load via dlllist.txt instead)")
     else:
-        print(f"[!] Could not add import deps (DLLs will load via dlllist.txt instead)")
+        print(f"[*] Skipping import patching (--no-import-patch). DLLs load via dlllist.txt")
 
     return True
 
 
 if __name__ == "__main__":
-    arch = "x86" if "--x86" in sys.argv else "x64"
-    steamapi = None
-    needs_stubdrm = "--stubdrm" in sys.argv
-    for i, arg in enumerate(sys.argv):
-        if arg == "--steamapi" and i + 1 < len(sys.argv):
-            steamapi = sys.argv[i + 1]
-    build(arch, steamapi, needs_stubdrm)
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--arch", default="x64", choices=["x64", "x86"])
+    parser.add_argument("--steamapi", required=True)
+    parser.add_argument("--stubdrm", action="store_true")
+    parser.add_argument("--no-import-patch", action="store_true",
+                        help="Skip PE import patching (use dlllist.txt instead)")
+    args = parser.parse_args()
+    build(args.arch, args.steamapi, args.stubdrm, args.no_import_patch)

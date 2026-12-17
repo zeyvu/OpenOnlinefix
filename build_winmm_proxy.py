@@ -12,8 +12,6 @@ import subprocess, pathlib, pefile, textwrap, sys
 
 BUILD_DIR = pathlib.Path(__file__).parent / "build"
 BUILD_DIR.mkdir(exist_ok=True)
-FORWARDED_DLL = "winmm_o"
-
 def get_winmm_exports(arch="x64"):
     dll_path = r"C:\Windows\System32\winmm.dll" if arch == "x64" else r"C:\Windows\SysWOW64\winmm.dll"
     pe = pefile.PE(dll_path)
@@ -26,21 +24,38 @@ def get_winmm_exports(arch="x64"):
 
 def generate_c_source(arch="x64"):
     exports = get_winmm_exports(arch)
-    pragmas = []
+
+    # Generate function pointer declarations
+    fp_decls = "\n".join(f"static FARPROC p_{name} = NULL;" for name in exports)
+
+    # Generate resolver lines
+    resolve_lines = "\n".join(
+        f'    p_{name} = GetProcAddress(g_real_winmm, "{name}");'
+        for name in exports
+    )
+
+    # Generate naked forwarder stubs (just jump to the real function)
+    stubs = []
     for name in exports:
-        pragmas.append(f'#pragma comment(linker, "/export:{name}={FORWARDED_DLL}.{name}")')
+        stubs.append(f"""__declspec(dllexport) void __stdcall proxy_{name}(void) {{
+    if (p_{name}) ((void(*)(void))p_{name})();
+}}""")
+
+    # Generate .def file content for proper export names
+    def_exports = "\n".join(f"    {name}=proxy_{name}" for name in exports)
 
     return textwrap.dedent(f"""\
-// winmm.dll proxy - DLL loader from dlllist.txt
+// winmm.dll proxy - loads real winmm from System32, DLL loader from dlllist.txt
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
 
-{chr(10).join(pragmas)}
-
 static FILE* g_log = NULL;
+static HMODULE g_real_winmm = NULL;
 static HMODULE g_loaded_dlls[32];
 static int g_loaded_count = 0;
+
+{fp_decls}
 
 static void dlog(const char* fmt, ...) {{
     if (!g_log) return;
@@ -52,6 +67,21 @@ static void dlog(const char* fmt, ...) {{
     fflush(g_log);
     va_end(args);
 }}
+
+static void load_real_winmm(void) {{
+    char sys_path[MAX_PATH];
+    GetSystemDirectoryA(sys_path, MAX_PATH);
+    strcat(sys_path, "\\\\winmm.dll");
+    g_real_winmm = LoadLibraryA(sys_path);
+    if (!g_real_winmm) {{
+        dlog("FATAL: Cannot load real winmm.dll from %s", sys_path);
+        return;
+    }}
+    dlog("Loaded real winmm.dll from %s", sys_path);
+{resolve_lines}
+}}
+
+{chr(10).join(stubs)}
 
 static void load_dll_list(const char* dir) {{
     char path[MAX_PATH];
@@ -108,6 +138,9 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         g_log = fopen(logpath, "w");
         dlog("winmm.dll proxy loaded from %s", dir);
 
+        // Load real winmm.dll from System32
+        load_real_winmm();
+
         // Set SteamAppId - read from steam_appid.txt if present, else default 480
         char appid[32] = "480";
         char appid_path[MAX_PATH];
@@ -132,14 +165,20 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
     }}
     return TRUE;
 }}
-""")
+"""), def_exports
 
 def build(arch="x64"):
-    src = generate_c_source(arch)
+    src, def_exports = generate_c_source(arch)
     suffix = "_x86" if arch == "x86" else "_x64"
     src_path = BUILD_DIR / f"winmm_proxy{suffix}.c"
     src_path.write_text(src, encoding='utf-8')
     print(f"[+] Generated {src_path} ({len(src)} bytes)")
+
+    # Write .def file for proper export names
+    def_path = BUILD_DIR / f"winmm_proxy{suffix}.def"
+    def_content = f"LIBRARY winmm{suffix}\nEXPORTS\n{def_exports}\n    OnlineFix\n"
+    def_path.write_text(def_content, encoding='utf-8')
+    print(f"[+] Generated {def_path}")
 
     vcvars_name = "vcvars64.bat" if arch == "x64" else "vcvars32.bat"
     vcvars = rf"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\{vcvars_name}"
@@ -147,7 +186,7 @@ def build(arch="x64"):
     dll_name = f"winmm{suffix}.dll"
     dll_path = BUILD_DIR / dll_name
 
-    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo /O2 /LD /GS- /Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib'
+    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo /O2 /LD /GS- /Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib'
     print(f"[*] Compiling {dll_name} ({arch})...")
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=str(BUILD_DIR))
     if r.returncode != 0:

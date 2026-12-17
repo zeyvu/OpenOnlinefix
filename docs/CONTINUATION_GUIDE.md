@@ -10,33 +10,44 @@ This guide explains the full architecture, known issues, relay server system, an
 Copy-paste this into a new Claude Code session to pick up where we left off:
 
 ```
-I have a Steam patch tool project at https://github.com/zeyvu/OpenOnlinefix
-Clone it and read docs/CONTINUATION_GUIDE.md — it has everything.
+I have an open-source Steam multiplayer compatibility layer project (like Goldberg Steam Emulator 
+but with relay support). It's a DLL proxy/hook toolchain that lets Steam games use Spacewar 
+(AppID 480) for multiplayer networking.
 
-The project is at D:\ooo\decompiled\python_reconstruction on this machine.
+Project: https://github.com/zeyvu/OpenOnlinefix
+Local path: D:\ooo\decompiled\python_reconstruction
 
-Key files:
-- gui.py: Tkinter GUI with auto-detection of games
-- build_onlinefix.py: Generates OnlineFix64.dll C source and compiles with MSVC
-- build_steamapi_proxy.py: Steam API proxy DLL for .NET games
-- build_stubdrm.py: Steamstub DRM bypass
-- build_winmm_proxy.py: winmm.dll proxy loader
-- build_overlay.py: Steam overlay loader
-- relay_server.py: Custom relay server (replaces online-fix.me:1337)
+Read docs/PROJECT_BRIEF.md first — it has the full architecture, current state, 
+what works, what's broken, and all technical rules.
 
-CURRENT PRIORITY: Fix the relay client integration into OnlineFix64.dll.
-The relay server works (relay_server.py). The client code needs to be added
-to OnlineFix64.dll WITHOUT crashing games. See the "Relay Client Integration"
-section in docs/CONTINUATION_GUIDE.md for the full crash history and what
-approaches have been tried and failed.
+Then read docs/CONTINUATION_GUIDE.md for detailed crash history and protocol specs.
 
-Game status:
-- Teardown: WORKS (hook mode, x64, EXE-swap DRM)
-- Terraria: WORKS (proxy mode, x86, ManualDispatch patching, Spacewar 480)
-- How to Fish: BROKEN — was stable, now crashes. See crash investigation below.
-- Bread & Fred: Hook mode works but error 7000 (needs relay server)
+Key build scripts (Python generates C, compiles with MSVC):
+- build_onlinefix.py: Core Steam API hooks DLL
+- build_relay_client.py: Separate relay client DLL (connects to custom relay server)
+- build_steamapi_proxy.py: Steam API proxy for .NET games
+- build_winmm_proxy.py: DLL loader (winmm.dll proxy)
+- relay_server.py: Custom TCP relay server on port 1337
 
-Read the FULL docs/CONTINUATION_GUIDE.md before making any changes.
+Reference files in other-ofme-games/ — original patches for 6 games to compare against.
+
+CURRENT PRIORITIES:
+1. Fix Teardown DRM bypass (Steamstub .bind section — try EXE-swap with Steamless)
+2. Test Bread & Fred multiplayer with relay (error 7000)
+3. Test Stardew Valley + Terraria with new separate RelayClient DLL
+4. How to Fish needs fresh game reinstall then clean patch deploy
+5. Phase 3: ISteamNetworkingSockets vtable hooks to route game traffic through relay
+
+Games to test:
+- Teardown: C:\Games\teardown\steamapps\common\Teardown (x64, Steamstub DRM)
+- Bread & Fred: C:\Games\breadandfred\steamapps\common\Bread__Fred (x64, hook mode)
+- Factorio: C:\Games\factorio\steamapps\common\Factorio\bin\x64 (x64, hook mode)
+- Stardew Valley: C:\Games\stardewvalley\steamapps\common\Stardew_Valley (x64, proxy mode)
+- Terraria: C:\Games\terraria\steamapps\common\Terraria (x86, proxy mode)
+- How to Fish: D:\howtoofish\steamapps\common\How to Fish\How to Fish (x64, hook mode)
+
+Read the docs before making changes. The build system, relay protocol, and all technical 
+constraints are documented there.
 ```
 
 ---
@@ -66,6 +77,9 @@ Game.exe
       -> hooks ISteamApps::BIsSubscribed to return true
       -> hooks ISteamApps::GetAppOwner to return current Steam user
       -> local achievement/stats storage in %PUBLIC%\Documents\OnlineFix\<AppID>\Stats\
+    -> LoadLibrary("RelayClient64.dll")
+      -> reads [Relay] from OnlineFix.ini
+      -> 10s timer -> worker thread -> connects to relay server
     -> LoadLibrary("StubDRM64.dll") [only if Steamstub detected]
       -> bypasses Steamstub DRM (see DRM section)
 ```
@@ -202,51 +216,30 @@ python relay_server.py --debug            # Debug logging
 - LAN: Any machine's IP
 - Internet: VPS ($5/month), Oracle Cloud free tier, Fly.io free tier, or home server with port forwarding
 
-### Relay Client Integration -- CRITICAL UNSOLVED PROBLEM
+### Relay Client — Separate DLL (2026-12-17)
 
-The relay client code needs to be in OnlineFix64.dll to:
-1. Connect to our relay server after the game is fully loaded
-2. Report "Connected" status when the game queries relay status
-3. Route game traffic through our relay
+The relay client is in a **separate DLL** (`RelayClient64.dll` / `RelayClient.dll`), built by `build_relay_client.py`. This isolates relay networking from the core Steam API hooks — if the relay crashes, it doesn't take down the game's Steam integration.
 
-**WHAT HAS BEEN TRIED AND FAILED:**
+**Why separate**: Earlier attempts to build relay code into OnlineFix64.dll caused crashes. Calling steamclient vtable functions (CreateSteamPipe, ConnectToGlobalUser, GetISteamUser) from the relay worker thread crashed games like Teardown. Separating the DLLs eliminates this class of bugs.
 
-#### Attempt 1: Static linking ws2_32.lib
-- Added `#include <winsock2.h>`, `#pragma comment(lib, "ws2_32.lib")`
-- **RESULT**: DLL now has ws2_32.dll as an import dependency. When Windows loads OnlineFix64.dll during DllMain, it also loads ws2_32.dll (loader lock). This conflicts with Unity's initialization. **Game crashes 100% of the time.**
+**Implementation** (`build_relay_client.py`):
+- Static link `ws2_32.lib` + `#include <winsock2.h>`
+- WSAStartup is **never** called in DllMain — only from worker thread
+- `CreateTimerQueueTimer` with 10s delay fires `relay_init_timer_callback`
+- Timer resolves SteamID via flat API (safe from any thread), then spawns worker thread
+- Worker thread: WSAStartup → connect (non-blocking, 5s timeout) → register → heartbeat loop (25s) → auto-reconnect (15s)
+- Config read from `OnlineFix.ini` [Main] (AppID) and [Relay] (server, port, enabled) sections
+- Logs to `relay_client.log` in game directory
+- DLL_PROCESS_DETACH cleans up (closesocket + WSACleanup)
 
-#### Attempt 2: Hooking InitRelayNetworkAccess + GetRelayNetworkStatus
-- Used ihook (14-byte x64 hook) on `SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess` and `SteamAPI_ISteamNetworkingUtils_GetRelayNetworkStatus`
-- **RESULT**: These Steam API functions are tiny stubs (< 14 bytes). The 14-byte hook overwrites adjacent code. **Game crashes 100% of the time.**
+**Loading**:
+- Hook mode: Listed in `dlllist.txt` after OnlineFix64.dll
+- Proxy mode: Added to proxy DLL's import table via PE import patching in `build_steamapi_proxy.py`
 
-#### Attempt 3: Timer-based relay connection (10s delay)
-- `CreateTimerQueueTimer` with 10-second delay to connect to relay after game loads
-- **RESULT**: Timer fires during Unity initialization, before the game is stable. **Game crashes.**
-
-#### Attempt 4: Timer with 30s delay + runtime-loaded winsock
-- Used `LoadLibraryA("ws2_32.dll")` + `GetProcAddress` for all winsock functions (no static link)
-- 30-second timer delay to avoid Unity init
-- **RESULT**: Compile error — used `WSAAPI` macro which requires winsock2.h header. After fixing to `__stdcall`, DLL compiles but game still crashes. The relay code exists as dead code but something about its presence still causes issues.
-
-#### Attempt 5: Remove ALL relay code, keep only function stubs
-- Removed ws2_32.lib link, removed all relay functions, kept only a comment
-- DLL is 199,168 bytes (same size as previously stable version)
-- **RESULT**: Game STILL crashes 3/3. This was previously 6/6 stable. Something changed.
-
-### RECOMMENDED APPROACH (NOT YET TRIED)
-
-**Build relay as a SEPARATE DLL** (`OnlineFixRelay64.dll`) instead of baking it into OnlineFix64.dll:
-
-1. Create `build_relay_client.py` that generates a standalone DLL
-2. This DLL links ws2_32.lib (doesn't matter — it loads after game is running)
-3. OnlineFix64.dll loads it via `LoadLibraryA("OnlineFixRelay64.dll")` from a timer (30s+ delay)
-4. Communication between the two DLLs via shared memory or exported functions
-5. Add `OnlineFixRelay64.dll` to `dlllist.txt` for hook mode (but it loads late, not at startup)
-
-**Alternative: Named pipe approach**
-- Separate process `relay_bridge.exe` handles the TCP connection
-- OnlineFix64.dll communicates with it via named pipe (no winsock in the game process at all)
-- The bridge process can crash without taking the game down
+**SteamID resolution** (in timer callback, before worker thread starts):
+- Tries flat API: `GetProcAddress(steam_api64.dll, "SteamAPI_ISteamUser_GetSteamID")` with SEH protection
+- Fallback: pseudo-unique ID from `GetCurrentProcessId() ^ (GetTickCount() << 32)`
+- Does NOT call steamclient vtable functions (those crash from background threads)
 
 ### ISteamNetworkingSockets Functions to Hook (Phase 3)
 
@@ -276,9 +269,9 @@ ISteamNetworkingUtils:
 | Issue | Cause | Solution |
 |-------|-------|----------|
 | Terraria hangs with Spacewar | ManualDispatch callbacks have wrong m_nGameID | Callback patching in proxy mode |
-| How to Fish crashes consistently | Was 6/6 stable, now 3/3 crash even with identical DLL size. Possibly game state corruption from repeated patching, or ws2_32.lib ghost dependency | Need fresh rebuild from clean state, see investigation below |
+| How to Fish crashes consistently | Was game environment corruption from repeated testing. Clean deploy with new relay-enabled DLL needed | Clean deploy done 2026-12-17, needs testing |
 | How to Fish "Application load error" | Steamstub DRM blocks direct launch | EXE-swap with Steamless-unpacked version |
-| Bread & Fred error 7000 | No relay server for multiplayer matchmaking | Needs relay server + client integration |
+| Bread & Fred error 7000 | No relay server for multiplayer matchmaking | Relay client now integrated, relay_server.py running on :1337, needs testing |
 | .NET games fail with hook mode | mscoree.dll-only imports, winmm not loaded | Auto-detect .NET -> force proxy mode |
 | Steam re-downloads patched files | Steam-managed game detects modified DLLs | Set "Only update when I launch it" in Steam |
 | crashpad_handler.exe freezes restart | Sentry crash reporter persists between runs | Kill in pre-deploy cleanup |
@@ -383,29 +376,30 @@ Key files:
 - build_winmm_proxy.py: winmm.dll proxy loader
 - relay_server.py: Custom relay server (replaces online-fix.me:1337) -- WORKING
 
-Current game status:
-- Terraria: WORKS (proxy mode, x86, ManualDispatch patching, Spacewar 480)
-- Teardown: WORKS (hook mode, x64, EXE-swap DRM bypass, stable)
-- How to Fish: BROKEN - crashes consistently, see CONTINUATION_GUIDE.md "How to Fish Crash Investigation"
-- Bread & Fred: Hook mode works but error 7000 on multiplayer (needs relay)
+Current game status (2026-12-17):
+- Terraria: WORKS (proxy mode, x86, ManualDispatch patching) — needs retest with RelayClient.dll
+- Stardew Valley: WORKS (proxy mode, x64) — needs retest with RelayClient64.dll
+- Teardown: BROKEN — Steamstub DRM blocking launch, needs EXE-swap or working StubDRM
+- How to Fish: BROKEN — crashes consistently, needs fresh game reinstall
+- Bread & Fred: Launches OK but error 7000 on multiplayer (needs relay)
+- Factorio: NOT YET TESTED with our patch
 
 PRIORITY TASKS (in order):
-1. Fix How to Fish crash: Clean deploy, rebuild DLL without any relay references,
-   check for ghost ws2_32.dll dependency with dumpbin
-2. Build relay client as SEPARATE DLL (OnlineFixRelay64.dll) - do NOT put relay
-   code inside OnlineFix64.dll (crashes). Use LoadLibraryA from a 30s timer.
-3. Hook ISteamNetworkingSockets via vtable patching (NOT ihook - functions too small)
-4. Fix SteamOverlay x86 hardcoded strings
-5. Test all games after each change (Teardown, Terraria, How to Fish, Bread & Fred)
+1. Fix Teardown DRM: Use Steamless to unpack EXE (EXE-swap approach)
+2. Test Bread & Fred multiplayer with RelayClient64.dll + relay_server.py running
+3. Test Terraria + Stardew Valley with new separate RelayClient DLL
+4. How to Fish: Fresh reinstall then clean deploy
+5. Phase 3: ISteamNetworkingSockets vtable hooks to route game traffic through relay
+6. Fix SteamOverlay x86 hardcoded strings
 
 CRITICAL RULES:
-- NEVER statically link ws2_32.lib in OnlineFix64.dll (causes loader lock crash)
+- Relay client is in SEPARATE DLL (RelayClient64.dll) — NOT inside OnlineFix64.dll
+- NEVER call WSAStartup/connect in DllMain — use CreateTimerQueueTimer for delayed init
 - NEVER use ihook on InitRelayNetworkAccess or GetRelayNetworkStatus (< 14 bytes, corrupts adjacent code)
-- NEVER create threads in DllMain (loader lock deadlock)
 - Always use __fastcall with dummy edx for x86 vtable hooks
 - INI files MUST be ASCII (no UTF-8 BOM)
-- Always test with Teardown + Terraria + How to Fish after every change
-- The user explicitly REJECTED the DisplayName feature
+- Always test with multiple games after every change
+- Prefer EXE-swap over runtime StubDRM for Steamstub DRM
 
 Please read the full CONTINUATION_GUIDE.md before making changes.
 ```
@@ -452,8 +446,8 @@ What I need help with: [describe your task]
 5. **Callback patching** -- any game using ManualDispatch needs m_nGameID patching in proxy mode
 6. **INI encoding** -- always ASCII, never UTF-8 (Windows API can't parse BOM)
 7. **Working directory** -- some games (Terraria) look for content relative to CWD, not EXE path
-8. **Relay code isolation** -- keep relay client in a SEPARATE DLL, not in OnlineFix64.dll
-9. **No static winsock** -- use LoadLibrary("ws2_32.dll") + GetProcAddress, never #pragma comment(lib, "ws2_32.lib")
+8. **Relay client is in a SEPARATE DLL** (`RelayClient64.dll` / `RelayClient.dll`) -- keeps relay crashes isolated from core Steam API hooks. Loaded via dlllist.txt (hook mode) or PE import patching (proxy mode).
+9. **No winsock calls during DLL init** -- WSAStartup, connect, etc. must run from a timer callback or worker thread, never from DllMain or DLL_PROCESS_ATTACH
 10. **Hook size matters** -- before hooking any function, verify it's >= 14 bytes (x64) or >= 6 bytes (x86)
 
 ---
@@ -488,12 +482,12 @@ The build scripts search common VS install paths automatically.
 winmm.dll           -- Our proxy (loads DLLs from dlllist.txt)
 winmm_o.dll         -- Backup of system winmm.dll
 OnlineFix64.dll     -- Steam API hooks + achievements
+RelayClient64.dll   -- Relay server client (separate DLL)
 SteamOverlay64.dll  -- Loads Steam's overlay renderer
 StubDRM64.dll       -- DRM bypass (only if Steamstub detected)
-text_section.bin    -- Raw .text bytes for StubDRM (only if Steamstub)
 dlllist.txt         -- DLLs to load (one per line)
 steam_appid.txt     -- "480" (Spacewar)
-OnlineFix.ini       -- Config (RealAppId, FakeAppId, interfaces)
+OnlineFix.ini       -- Config (RealAppId, FakeAppId, interfaces, relay)
 Game.exe.drm_backup -- Original DRM-protected EXE (if EXE-swapped)
 ```
 
@@ -502,6 +496,7 @@ Game.exe.drm_backup -- Original DRM-protected EXE (if EXE-swapped)
 steam_api64.dll     -- Our proxy (replaces original)
 steam_api64_o.dll   -- Original Valve DLL (backed up)
 OnlineFix64.dll     -- Steam API hooks (loaded via proxy import)
+RelayClient64.dll   -- Relay server client (loaded via proxy import)
 SteamOverlay64.dll  -- Overlay loader
 steam_appid.txt     -- "480"
 OnlineFix.ini       -- Config

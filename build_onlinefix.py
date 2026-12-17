@@ -94,7 +94,7 @@ void* __cdecl fwd_{name}(
     def_entries = "\n".join(f"    {name}=fwd_{name}" for name in STEAMCLIENT_EXPORTS)
 
     return textwrap.dedent(f"""\
-// OnlineFix64.dll - Steam API interceptor + steamclient64.dll proxy
+// OnlineFix64.dll - Steam API interceptor + steamclient64.dll proxy + relay client
 // Registry redirect makes Steamstub load us instead of real steamclient
 // We forward all 41 exports to the real steamclient64.dll transparently
 #define WIN32_LEAN_AND_MEAN
@@ -116,12 +116,14 @@ static char g_real_sc_path[MAX_PATH] = {{0}};
 #ifdef _WIN64
 #define STEAMCLIENT_DLL "steamclient64.dll"
 #define STEAMAPI_DLL "steam_api64.dll"
+#define STEAMAPI_DLL_BASE "steam_api64"
 #define REGKEY_STEAMCLIENT "SteamClientDll64"
 #define REGKEY_STEAMCLIENT_W L"SteamClientDll64"
 #define ONLINEFIX_DLL "OnlineFix64.dll"
 #else
 #define STEAMCLIENT_DLL "steamclient.dll"
 #define STEAMAPI_DLL "steam_api.dll"
+#define STEAMAPI_DLL_BASE "steam_api"
 #define REGKEY_STEAMCLIENT "SteamClientDll"
 #define REGKEY_STEAMCLIENT_W L"SteamClientDll"
 #define ONLINEFIX_DLL "OnlineFix.dll"
@@ -144,6 +146,14 @@ static int pmem(BYTE* addr, const BYTE* data, DWORD len) {{
     memcpy(addr, data, len);
     VirtualProtect(addr, len, old, &old);
     FlushInstructionCache(GetCurrentProcess(), addr, len);
+    return 1;
+}}
+
+// Check if function is large enough for inline hook (scan for CC padding = function end)
+static int fn_size_ok(BYTE* fn, int need) {{
+    for (int i = 0; i < need; i++) {{
+        if (fn[i] == 0xCC) return 0;  // hit int3 padding = function ended
+    }}
     return 1;
 }}
 
@@ -244,6 +254,8 @@ static void load_real_steamclient_lazy(void) {{
 static void* g_real_GetISteamApps = NULL;
 static void* g_real_BIsSubscribed = NULL;
 static void* g_real_BIsSubscribedApp = NULL;
+static void* g_real_GetISteamUtils = NULL;
+static void* g_real_Utils_GetAppID = NULL;
 
 #ifdef _WIN64
 static int wrapped_BIsSubscribed(void* self) {{
@@ -253,6 +265,10 @@ static int wrapped_BIsSubscribed(void* self) {{
 static int wrapped_BIsSubscribedApp(void* self, unsigned int appID) {{
     dlog("ISteamApps::BIsSubscribedApp(%u) -> true (vtable)", appID);
     return 1;
+}}
+static unsigned int wrapped_Utils_GetAppID(void* self) {{
+    dlog("ISteamUtils::GetAppID() -> %u (vtable)", g_real_appid);
+    return g_real_appid;
 }}
 static void* wrapped_GetISteamApps(void* self, int hUser, int hPipe, const char* ver) {{
     typedef void* (*fn_t)(void*, int, int, const char*);
@@ -269,6 +285,11 @@ static int __fastcall wrapped_BIsSubscribedApp(void* self, void* edx_unused, uns
     (void)edx_unused;
     dlog("ISteamApps::BIsSubscribedApp(%u) -> true (vtable)", appID);
     return 1;
+}}
+static unsigned int __fastcall wrapped_Utils_GetAppID(void* self, void* edx_unused) {{
+    (void)edx_unused;
+    dlog("ISteamUtils::GetAppID() -> %u (vtable)", g_real_appid);
+    return g_real_appid;
 }}
 static void* __fastcall wrapped_GetISteamApps(void* self, void* edx_unused, int hUser, int hPipe, const char* ver) {{
     (void)edx_unused;
@@ -292,12 +313,38 @@ static void* __fastcall wrapped_GetISteamApps(void* self, void* edx_unused, int 
     return apps;
 }}
 
+// ISteamClient vtable: slot 9 = GetISteamUtils
+// ISteamUtils vtable: slot 9 = GetAppID
+#ifdef _WIN64
+static void* wrapped_GetISteamUtils(void* self, int hPipe, const char* ver) {{
+    typedef void* (*fn_t)(void*, int, const char*);
+    void* utils = ((fn_t)g_real_GetISteamUtils)(self, hPipe, ver);
+#else
+static void* __fastcall wrapped_GetISteamUtils(void* self, void* edx_unused, int hPipe, const char* ver) {{
+    (void)edx_unused;
+    typedef void* (__fastcall *fn_t)(void*, void*, int, const char*);
+    void* utils = ((fn_t)g_real_GetISteamUtils)(self, NULL, hPipe, ver);
+#endif
+    if (utils) {{
+        dlog("GetISteamUtils(%s) = %p - patching vtable", ver, utils);
+        void** vtable = *(void***)utils;
+        DWORD old;
+        if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+            g_real_Utils_GetAppID = vtable[9];
+            vtable[9] = (void*)wrapped_Utils_GetAppID;
+            VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
+            dlog("ISteamUtils vtable patched: GetAppID=%p->%p", g_real_Utils_GetAppID, vtable[9]);
+        }}
+    }}
+    return utils;
+}}
+
 static void hook_steamclient_vtable(void* client) {{
     if (!client) return;
     void** vtable = *(void***)client;
     dlog("ISteamClient vtable at %p", vtable);
 
-    // Skip if this vtable slot is already our wrapper
+    // Skip if already hooked
     if (vtable[15] == (void*)wrapped_GetISteamApps) {{
         dlog("ISteamClient vtable already hooked, skipping");
         return;
@@ -305,10 +352,14 @@ static void hook_steamclient_vtable(void* client) {{
 
     DWORD old;
     if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+        // Hook GetISteamApps (slot 15)
         if (!g_real_GetISteamApps) g_real_GetISteamApps = vtable[15];
         vtable[15] = (void*)wrapped_GetISteamApps;
+        // Hook GetISteamUtils (slot 9)
+        if (!g_real_GetISteamUtils) g_real_GetISteamUtils = vtable[9];
+        vtable[9] = (void*)wrapped_GetISteamUtils;
         VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
-        dlog("Hooked ISteamClient::GetISteamApps (slot 15)");
+        dlog("Hooked ISteamClient::GetISteamApps (slot 15) + GetISteamUtils (slot 9)");
     }}
 }}
 
@@ -606,65 +657,71 @@ static int __cdecl hooked_RestartAppIfNecessary(unsigned int appId) {{
     return 0;
 }}
 
-// Relay client will be loaded as a separate DLL (OnlineFixRelay64.dll)
-// See relay_server.py and docs/RELAY_SERVER.md for the design.
+// ============ RELAY CLIENT ============
+
+
+static int is_proxy_mode(void) {{
+    char dir[MAX_PATH];
+    strcpy(dir, g_our_path);
+    char* sl = strrchr(dir, '\\\\');
+    if (sl) *sl = 0;
+    char path[MAX_PATH];
+    // Check for steam_api64_o.dll or steam_api64.of (proxy mode renames)
+    const char* suffixes[] = {{ "_o.dll", ".of" }};
+    for (int i = 0; i < 2; i++) {{
+        snprintf(path, MAX_PATH, "%s\\\\" STEAMAPI_DLL_BASE "%s", dir, suffixes[i]);
+        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return 1;
+    }}
+    return 0;
+}}
 
 static void hook_steam_api(HMODULE steam_api) {{
     if (InterlockedCompareExchange(&g_steam_api_hooked, 1, 0) != 0) return;
-    dlog("Hooking steam_api at %p", steam_api);
+
+    if (is_proxy_mode()) {{
+        dlog("Proxy mode detected - skipping steam_api inline hooks (proxy handles them)");
+        init_stats_paths();
+        dlog("Local achievement/stats hooks skipped in proxy mode (storage in %s)", g_stats_dir);
+        return;
+    }}
+
+    dlog("Hooking steam_api at %p (hook mode)", steam_api);
     BYTE* fn;
+    int hooked = 0, skipped = 0;
 
-    // Block RestartAppIfNecessary
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RestartAppIfNecessary");
-    if (fn) {{ ihook(fn, hooked_RestartAppIfNecessary, g_restart_orig, &g_restart_func); dlog("Hooked RestartAppIfNecessary"); }}
+#define TRY_HOOK(export_name, hook_fn, orig_buf, func_ptr, label) \\
+    fn = (BYTE*)GetProcAddress(steam_api, export_name); \\
+    if (fn) {{ \\
+        if (fn_size_ok(fn, HOOK_SIZE)) {{ \\
+            ihook(fn, hook_fn, orig_buf, &func_ptr); \\
+            dlog("Hooked %s", label); hooked++; \\
+        }} else {{ \\
+            dlog("SKIPPED %s (function too small for %d-byte hook)", label, HOOK_SIZE); skipped++; \\
+        }} \\
+    }}
 
-    // AppID spoofing
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUtils_GetAppID");
-    if (fn) {{ ihook(fn, hooked_GetAppID, g_getappid_orig, &g_getappid_func); dlog("Hooked GetAppID"); }}
+    TRY_HOOK("SteamAPI_RestartAppIfNecessary", hooked_RestartAppIfNecessary, g_restart_orig, g_restart_func, "RestartAppIfNecessary")
+    TRY_HOOK("SteamAPI_ISteamUtils_GetAppID", hooked_GetAppID, g_getappid_orig, g_getappid_func, "GetAppID")
+    TRY_HOOK("SteamAPI_ISteamApps_BIsSubscribed", hooked_BIsSubscribed, g_bissub_orig, g_bissub_func, "BIsSubscribed")
+    TRY_HOOK("SteamAPI_ISteamApps_BIsSubscribedApp", hooked_BIsSubscribedApp, g_bissubapp_orig, g_bissubapp_func, "BIsSubscribedApp")
+    TRY_HOOK("SteamAPI_ISteamFriends_GetPersonaName", hooked_GetPersonaName, g_getpname_orig, g_getpname_func, "GetPersonaName")
 
-    // Ownership bypass
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamApps_BIsSubscribed");
-    if (fn) {{ ihook(fn, hooked_BIsSubscribed, g_bissub_orig, &g_bissub_func); dlog("Hooked BIsSubscribed"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamApps_BIsSubscribedApp");
-    if (fn) {{ ihook(fn, hooked_BIsSubscribedApp, g_bissubapp_orig, &g_bissubapp_func); dlog("Hooked BIsSubscribedApp"); }}
-
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamFriends_GetPersonaName");
-    if (fn) {{ ihook(fn, hooked_GetPersonaName, g_getpname_orig, &g_getpname_func); dlog("Hooked GetPersonaName"); }}
-
-    // Local achievements/stats storage (replaces blocked calls)
     init_stats_paths();
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_SetAchievement");
-    if (fn) {{ ihook(fn, hooked_SetAchievement, g_setach_orig, &g_setach_func); dlog("Hooked SetAchievement (local)"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_ClearAchievement");
-    if (fn) {{ ihook(fn, hooked_ClearAchievement, g_clearach_orig, &g_clearach_func); dlog("Hooked ClearAchievement (local)"); }}
-    // RequestCurrentStats and StoreStats are NOT hooked - let real Steam handle
-    // the callback flow (games hang waiting for UserStatsReceived_t otherwise)
-    // We only intercept the read/write functions for local storage
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetAchievement");
-    if (fn) {{ ihook(fn, hooked_GetAchievement, g_getach_orig, &g_getach_func); dlog("Hooked GetAchievement (local)"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_SetStatInt32");
-    if (fn) {{ ihook(fn, hooked_SetStat, g_setstat_orig, &g_setstat_func); dlog("Hooked SetStatInt32 (local)"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetStatInt32");
-    if (fn) {{ ihook(fn, hooked_GetStat, g_getstat_orig, &g_getstat_func); dlog("Hooked GetStatInt32 (local)"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_SetStatFloat");
-    if (fn) {{ ihook(fn, hooked_SetStatFloat, g_setstatf_orig, &g_setstatf_func); dlog("Hooked SetStatFloat (local)"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetStatFloat");
-    if (fn) {{ ihook(fn, hooked_GetStatFloat, g_getstatf_orig, &g_getstatf_func); dlog("Hooked GetStatFloat (local)"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetNumAchievements");
-    if (fn) {{ ihook(fn, hooked_GetNumAchievements, g_getnumach_orig, &g_getnumach_func); dlog("Hooked GetNumAchievements"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetAchievementName");
-    if (fn) {{ ihook(fn, hooked_GetAchievementName, g_getachname_orig, &g_getachname_func); dlog("Hooked GetAchievementName"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetAchievementDisplayAttribute");
-    if (fn) {{ ihook(fn, hooked_GetAchievementDisplayAttribute, g_getachdisplay_orig, &g_getachdisplay_func); dlog("Hooked GetAchievementDisplayAttribute"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_IndicateAchievementProgress");
-    if (fn) {{ ihook(fn, hooked_IndicateAchievementProgress, g_indicateach_orig, &g_indicateach_func); dlog("Hooked IndicateAchievementProgress"); }}
-    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUserStats_GetAchievementAchievedPercent");
-    if (fn) {{ ihook(fn, hooked_GetAchievementAchievedPercent, g_getachachievedpct_orig, &g_getachachievedpct_func); dlog("Hooked GetAchievementAchievedPercent"); }}
+    TRY_HOOK("SteamAPI_ISteamUserStats_SetAchievement", hooked_SetAchievement, g_setach_orig, g_setach_func, "SetAchievement (local)")
+    TRY_HOOK("SteamAPI_ISteamUserStats_ClearAchievement", hooked_ClearAchievement, g_clearach_orig, g_clearach_func, "ClearAchievement (local)")
+    TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievement", hooked_GetAchievement, g_getach_orig, g_getach_func, "GetAchievement (local)")
+    TRY_HOOK("SteamAPI_ISteamUserStats_SetStatInt32", hooked_SetStat, g_setstat_orig, g_setstat_func, "SetStatInt32 (local)")
+    TRY_HOOK("SteamAPI_ISteamUserStats_GetStatInt32", hooked_GetStat, g_getstat_orig, g_getstat_func, "GetStatInt32 (local)")
+    TRY_HOOK("SteamAPI_ISteamUserStats_SetStatFloat", hooked_SetStatFloat, g_setstatf_orig, g_setstatf_func, "SetStatFloat (local)")
+    TRY_HOOK("SteamAPI_ISteamUserStats_GetStatFloat", hooked_GetStatFloat, g_getstatf_orig, g_getstatf_func, "GetStatFloat (local)")
+    TRY_HOOK("SteamAPI_ISteamUserStats_GetNumAchievements", hooked_GetNumAchievements, g_getnumach_orig, g_getnumach_func, "GetNumAchievements")
+    TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievementName", hooked_GetAchievementName, g_getachname_orig, g_getachname_func, "GetAchievementName")
+    TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievementDisplayAttribute", hooked_GetAchievementDisplayAttribute, g_getachdisplay_orig, g_getachdisplay_func, "GetAchievementDisplayAttribute")
+    TRY_HOOK("SteamAPI_ISteamUserStats_IndicateAchievementProgress", hooked_IndicateAchievementProgress, g_indicateach_orig, g_indicateach_func, "IndicateAchievementProgress")
+    TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievementAchievedPercent", hooked_GetAchievementAchievedPercent, g_getachachievedpct_orig, g_getachachievedpct_func, "GetAchievementAchievedPercent")
 
-    dlog("Local achievement/stats hooks installed (storage in %s)", g_stats_dir);
-
-    // Relay client will be in a separate DLL (OnlineFixRelay64.dll)
-    // See docs/RELAY_SERVER.md and docs/CONTINUATION_GUIDE.md
+#undef TRY_HOOK
+    dlog("Hook mode: %d hooked, %d skipped (too small). Stats dir: %s", hooked, skipped, g_stats_dir);
 }}
 
 // Hook Steam_TerminateGameConnection in steamclient64.dll (crashes on DNS lookup during shutdown)
@@ -949,6 +1006,32 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
     if (reason == DLL_PROCESS_ATTACH) {{
         DisableThreadLibraryCalls(hInst);
 
+        // Check if Steam is running
+        {{
+            HANDLE hMutex = OpenMutexA(SYNCHRONIZE, FALSE, "Global\\\\SteamClientMutex");
+            if (!hMutex) {{
+                // Also try process check
+                HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                int found = 0;
+                if (hSnap != INVALID_HANDLE_VALUE) {{
+                    PROCESSENTRY32 pe; pe.dwSize = sizeof(pe);
+                    if (Process32First(hSnap, &pe)) {{
+                        do {{
+                            if (_stricmp(pe.szExeFile, "steam.exe") == 0) {{ found = 1; break; }}
+                        }} while (Process32Next(hSnap, &pe));
+                    }}
+                    CloseHandle(hSnap);
+                }}
+                if (!found) {{
+                    MessageBoxA(NULL, "Steam is not launched.\\nPlease start Steam before running the game.",
+                                "OnlineFix", MB_OK | MB_ICONERROR);
+                    ExitProcess(0);
+                }}
+            }} else {{
+                CloseHandle(hMutex);
+            }}
+        }}
+
         // Pin ourselves in memory so hooks survive FreeLibrary
         HMODULE pinned = NULL;
         GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN, ONLINEFIX_DLL, &pinned);
@@ -1046,7 +1129,26 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
             CreateThread(NULL, 0, steam_api_watcher_thread, NULL, 0, NULL);
         }}
 
+        // Load RelayClient DLL if present (separate relay networking)
+        {{
+#ifdef _WIN64
+#define RELAY_DLL "RelayClient64.dll"
+#else
+#define RELAY_DLL "RelayClient.dll"
+#endif
+            char rc_path[MAX_PATH];
+            GetModuleFileNameA(hInst, rc_path, MAX_PATH);
+            char* last_slash = strrchr(rc_path, '\\\\');
+            if (last_slash) *(last_slash + 1) = 0;
+            strcat_s(rc_path, MAX_PATH, RELAY_DLL);
+            HMODULE hRelay = LoadLibraryA(rc_path);
+            if (hRelay) dlog("Loaded %s", RELAY_DLL);
+            else dlog("%s not found (relay disabled)", RELAY_DLL);
+        }}
+
         dlog("Init complete");
+    }}
+    if (reason == DLL_PROCESS_DETACH) {{
     }}
     return TRUE;
 }}
