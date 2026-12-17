@@ -606,10 +606,8 @@ static int __cdecl hooked_RestartAppIfNecessary(unsigned int appId) {{
     return 0;
 }}
 
-// Note: Steam Relay requires either a valid game license on Valve's network
-// or a custom relay server (like online-fix.me:1337). Calling InitRelayNetworkAccess
-// with Spacewar (480) crashes because Valve doesn't serve relay for Spacewar.
-// TODO: Implement custom relay server support.
+// Relay client will be loaded as a separate DLL (OnlineFixRelay64.dll)
+// See relay_server.py and docs/RELAY_SERVER.md for the design.
 
 static void hook_steam_api(HMODULE steam_api) {{
     if (InterlockedCompareExchange(&g_steam_api_hooked, 1, 0) != 0) return;
@@ -664,6 +662,14 @@ static void hook_steam_api(HMODULE steam_api) {{
     if (fn) {{ ihook(fn, hooked_GetAchievementAchievedPercent, g_getachachievedpct_orig, &g_getachachievedpct_func); dlog("Hooked GetAchievementAchievedPercent"); }}
 
     dlog("Local achievement/stats hooks installed (storage in %s)", g_stats_dir);
+
+    // Schedule relay connection (30s delay - game must be fully loaded)
+    // Uses runtime-loaded ws2_32.dll (not linked) to avoid DLL load conflicts
+    HANDLE hTimer = NULL;
+    if (CreateTimerQueueTimer(&hTimer, NULL, relay_connect_timer, NULL,
+                              30000, 0, WT_EXECUTEONLYONCE)) {{
+        dlog("Relay connect scheduled (30s)");
+    }}
 }}
 
 // Hook Steam_TerminateGameConnection in steamclient64.dll (crashes on DNS lookup during shutdown)
