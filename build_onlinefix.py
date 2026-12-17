@@ -663,13 +663,8 @@ static void hook_steam_api(HMODULE steam_api) {{
 
     dlog("Local achievement/stats hooks installed (storage in %s)", g_stats_dir);
 
-    // Schedule relay connection (30s delay - game must be fully loaded)
-    // Uses runtime-loaded ws2_32.dll (not linked) to avoid DLL load conflicts
-    HANDLE hTimer = NULL;
-    if (CreateTimerQueueTimer(&hTimer, NULL, relay_connect_timer, NULL,
-                              30000, 0, WT_EXECUTEONLYONCE)) {{
-        dlog("Relay connect scheduled (30s)");
-    }}
+    // Relay client will be in a separate DLL (OnlineFixRelay64.dll)
+    // See docs/RELAY_SERVER.md and docs/CONTINUATION_GUIDE.md
 }}
 
 // Hook Steam_TerminateGameConnection in steamclient64.dll (crashes on DNS lookup during shutdown)
