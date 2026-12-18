@@ -258,6 +258,7 @@ typedef int  (__cdecl *fn_relay_send_p2p)(UINT64, const void*, UINT32, int);
 typedef int  (__cdecl *fn_relay_p2p_available)(int, UINT32*);
 typedef int  (__cdecl *fn_relay_recv_p2p)(int, UINT64*, void*, UINT32, UINT32*);
 typedef int  (__cdecl *fn_relay_send_control)(const char*);
+typedef int  (__cdecl *fn_relay_recv_control)(char*, UINT32);
 
 static fn_relay_is_connected  pfn_relay_connected  = NULL;
 static fn_relay_get_steam_id  pfn_relay_steamid    = NULL;
@@ -265,6 +266,7 @@ static fn_relay_send_p2p      pfn_relay_send       = NULL;
 static fn_relay_p2p_available pfn_relay_available   = NULL;
 static fn_relay_recv_p2p      pfn_relay_recv        = NULL;
 static fn_relay_send_control  pfn_relay_control     = NULL;
+static fn_relay_recv_control  pfn_relay_recv_ctrl   = NULL;
 
 static void resolve_relay_exports(HMODULE hRelay) {{
     pfn_relay_connected = (fn_relay_is_connected)GetProcAddress(hRelay, "relay_is_connected");
@@ -273,8 +275,258 @@ static void resolve_relay_exports(HMODULE hRelay) {{
     pfn_relay_available = (fn_relay_p2p_available)GetProcAddress(hRelay, "relay_p2p_available");
     pfn_relay_recv      = (fn_relay_recv_p2p)GetProcAddress(hRelay, "relay_recv_p2p");
     pfn_relay_control   = (fn_relay_send_control)GetProcAddress(hRelay, "relay_send_control");
-    dlog("Relay exports: connected=%p send=%p recv=%p available=%p",
-         pfn_relay_connected, pfn_relay_send, pfn_relay_recv, pfn_relay_available);
+    pfn_relay_recv_ctrl = (fn_relay_recv_control)GetProcAddress(hRelay, "relay_recv_control");
+    dlog("Relay exports: connected=%p send=%p recv=%p recv_ctrl=%p",
+         pfn_relay_connected, pfn_relay_send, pfn_relay_recv, pfn_relay_recv_ctrl);
+}}
+
+// ============ MATCHMAKING STATE + FAKE CALLBACK INFRASTRUCTURE ============
+#define MAX_RELAY_LOBBIES 32
+#define MAX_LOBBY_MEMBERS 16
+#define MAX_LOBBY_DATA 32
+
+typedef struct {{ char key[64]; char value[256]; }} LobbyDataPair;
+
+typedef struct {{
+    UINT64 lobby_id;
+    char   relay_id[16];
+    char   name[128];
+    UINT64 host_steam_id;
+    int    num_members;
+    UINT64 members[MAX_LOBBY_MEMBERS];
+    int    max_players;
+    int    valid;
+    int    num_data;
+    LobbyDataPair data[MAX_LOBBY_DATA];
+}} RelayLobby;
+
+static RelayLobby g_lobbies[MAX_RELAY_LOBBIES];
+static int g_lobby_count = 0;
+static UINT64 g_my_lobby = 0;
+static UINT64 g_next_lobby_steamid = 0x0186A00000000001ULL;
+
+#define MAX_FAKE_CALLS 16
+typedef struct {{
+    UINT64 handle;
+    int    callback_id;
+    BYTE   result[64];
+    int    result_size;
+    int    ready;
+    int    used;
+}} FakeCall;
+
+static FakeCall g_fake_calls[MAX_FAKE_CALLS];
+static UINT64 g_next_fake_call = 0xFF00000000000001ULL;
+static CRITICAL_SECTION g_mm_cs;
+static int g_mm_cs_inited = 0;
+
+static void mm_init(void) {{
+    if (!g_mm_cs_inited) {{ InitializeCriticalSection(&g_mm_cs); g_mm_cs_inited = 1; }}
+}}
+
+static UINT64 alloc_fake_call(int cb_id) {{
+    mm_init();
+    EnterCriticalSection(&g_mm_cs);
+    for (int i = 0; i < MAX_FAKE_CALLS; i++) {{
+        if (!g_fake_calls[i].used) {{
+            g_fake_calls[i].handle = g_next_fake_call++;
+            g_fake_calls[i].callback_id = cb_id;
+            g_fake_calls[i].ready = 0;
+            g_fake_calls[i].used = 1;
+            g_fake_calls[i].result_size = 0;
+            UINT64 h = g_fake_calls[i].handle;
+            LeaveCriticalSection(&g_mm_cs);
+            return h;
+        }}
+    }}
+    LeaveCriticalSection(&g_mm_cs);
+    return 0;
+}}
+
+static void complete_fake_call(UINT64 handle, void* data, int size) {{
+    mm_init();
+    EnterCriticalSection(&g_mm_cs);
+    for (int i = 0; i < MAX_FAKE_CALLS; i++) {{
+        if (g_fake_calls[i].used && g_fake_calls[i].handle == handle) {{
+            if (size > 64) size = 64;
+            memcpy(g_fake_calls[i].result, data, size);
+            g_fake_calls[i].result_size = size;
+            g_fake_calls[i].ready = 1;
+            break;
+        }}
+    }}
+    LeaveCriticalSection(&g_mm_cs);
+}}
+
+static FakeCall* find_fake_call(UINT64 handle) {{
+    for (int i = 0; i < MAX_FAKE_CALLS; i++) {{
+        if (g_fake_calls[i].used && g_fake_calls[i].handle == handle)
+            return &g_fake_calls[i];
+    }}
+    return NULL;
+}}
+
+// Simple JSON helpers for relay messages
+static const char* jget(const char* json, const char* key, char* out, int out_sz) {{
+    char search[128];
+    _snprintf(search, sizeof(search), "\\\"%s\\\":", key);
+    const char* p = strstr(json, search);
+    if (!p) return NULL;
+    p += strlen(search);
+    while (*p == ' ') p++;
+    if (*p == '"') {{
+        p++;
+        int i = 0;
+        while (*p && *p != '"' && i < out_sz - 1) out[i++] = *p++;
+        out[i] = 0;
+        return out;
+    }}
+    int i = 0;
+    while (*p && *p != ',' && *p != '}}' && *p != ']' && i < out_sz - 1)
+        out[i++] = *p++;
+    out[i] = 0;
+    return out;
+}}
+
+static int jget_int(const char* json, const char* key) {{
+    char buf[32]; return jget(json, key, buf, sizeof(buf)) ? atoi(buf) : -1;
+}}
+
+static UINT64 jget_u64(const char* json, const char* key) {{
+    char buf[32]; return jget(json, key, buf, sizeof(buf)) ? strtoull(buf, NULL, 10) : 0;
+}}
+
+// Process incoming relay control messages (lobby responses)
+static void process_relay_control(void) {{
+    if (!pfn_relay_recv_ctrl) return;
+    char buf[4096];
+    while (pfn_relay_recv_ctrl(buf, sizeof(buf))) {{
+        char tstr[64];
+        if (!jget(buf, "type", tstr, sizeof(tstr))) continue;
+        dlog("Relay control: %s", tstr);
+
+        if (strcmp(tstr, "lobby_created") == 0) {{
+            char lid[16], lname[128];
+            jget(buf, "lobby_id", lid, sizeof(lid));
+            jget(buf, "lobby_name", lname, sizeof(lname));
+            UINT64 fake_lid = g_next_lobby_steamid++;
+            for (int j = 0; j < MAX_RELAY_LOBBIES; j++) {{
+                if (!g_lobbies[j].valid) {{
+                    memset(&g_lobbies[j], 0, sizeof(g_lobbies[j]));
+                    g_lobbies[j].valid = 1;
+                    g_lobbies[j].lobby_id = fake_lid;
+                    strncpy(g_lobbies[j].relay_id, lid, 15);
+                    strncpy(g_lobbies[j].name, lname, 127);
+                    g_lobbies[j].host_steam_id = pfn_relay_steamid ? pfn_relay_steamid() : 0;
+                    g_lobbies[j].num_members = 1;
+                    g_lobbies[j].members[0] = g_lobbies[j].host_steam_id;
+                    g_lobbies[j].max_players = 8;
+                    g_my_lobby = fake_lid;
+                    break;
+                }}
+            }}
+            #pragma pack(push, 1)
+            struct {{ int m_eResult; int _pad; UINT64 m_ulSteamIDLobby; }} lcr;
+            #pragma pack(pop)
+            lcr.m_eResult = 1; lcr._pad = 0; lcr.m_ulSteamIDLobby = fake_lid;
+            for (int i = 0; i < MAX_FAKE_CALLS; i++) {{
+                if (g_fake_calls[i].used && !g_fake_calls[i].ready && g_fake_calls[i].callback_id == 513) {{
+                    complete_fake_call(g_fake_calls[i].handle, &lcr, sizeof(lcr));
+                    dlog("LobbyCreated callback queued: lid=%llu", fake_lid);
+                    break;
+                }}
+            }}
+        }}
+        else if (strcmp(tstr, "lobby_list") == 0) {{
+            g_lobby_count = 0;
+            const char* p = buf;
+            while ((p = strstr(p, "\\\"lobby_id\\\"")) != NULL) {{
+                char lid2[16], ln2[128];
+                jget(p, "lobby_id", lid2, sizeof(lid2));
+                UINT64 host = jget_u64(p, "host");
+                int np = jget_int(p, "players");
+                int mp = jget_int(p, "max_players");
+                jget(p, "name", ln2, sizeof(ln2));
+                if (g_lobby_count < MAX_RELAY_LOBBIES) {{
+                    RelayLobby* l = &g_lobbies[g_lobby_count];
+                    memset(l, 0, sizeof(*l));
+                    l->valid = 1;
+                    l->lobby_id = g_next_lobby_steamid++;
+                    strncpy(l->relay_id, lid2, 15);
+                    strncpy(l->name, ln2, 127);
+                    l->host_steam_id = host;
+                    l->num_members = (np > 0) ? np : 0;
+                    l->max_players = (mp > 0) ? mp : 8;
+                    g_lobby_count++;
+                }}
+                p++;
+            }}
+            #pragma pack(push, 1)
+            struct {{ UINT32 m_nLobbiesMatching; }} lml;
+            #pragma pack(pop)
+            lml.m_nLobbiesMatching = g_lobby_count;
+            for (int i = 0; i < MAX_FAKE_CALLS; i++) {{
+                if (g_fake_calls[i].used && !g_fake_calls[i].ready && g_fake_calls[i].callback_id == 510) {{
+                    complete_fake_call(g_fake_calls[i].handle, &lml, sizeof(lml));
+                    dlog("LobbyMatchList callback queued: %d lobbies", g_lobby_count);
+                    break;
+                }}
+            }}
+        }}
+        else if (strcmp(tstr, "lobby_joined") == 0) {{
+            char lid3[16];
+            jget(buf, "lobby_id", lid3, sizeof(lid3));
+            for (int j = 0; j < MAX_RELAY_LOBBIES; j++) {{
+                if (g_lobbies[j].valid && strcmp(g_lobbies[j].relay_id, lid3) == 0) {{
+                    g_my_lobby = g_lobbies[j].lobby_id;
+                    break;
+                }}
+            }}
+            #pragma pack(push, 1)
+            struct {{ UINT64 m_ulSteamIDLobby; UINT32 m_rgfChatPermissions; int m_bLocked; UINT32 m_EChatRoomEnterResponse; }} ler;
+            #pragma pack(pop)
+            ler.m_ulSteamIDLobby = g_my_lobby;
+            ler.m_rgfChatPermissions = 0xFFFFFFFF;
+            ler.m_bLocked = 0;
+            ler.m_EChatRoomEnterResponse = 1;
+            for (int i = 0; i < MAX_FAKE_CALLS; i++) {{
+                if (g_fake_calls[i].used && !g_fake_calls[i].ready && g_fake_calls[i].callback_id == 504) {{
+                    complete_fake_call(g_fake_calls[i].handle, &ler, sizeof(ler));
+                    dlog("LobbyEnter callback queued: lid=%llu", g_my_lobby);
+                    break;
+                }}
+            }}
+        }}
+        else if (strcmp(tstr, "lobby_join_failed") == 0) {{
+            #pragma pack(push, 1)
+            struct {{ UINT64 m_ulSteamIDLobby; UINT32 m_rgfChatPermissions; int m_bLocked; UINT32 m_EChatRoomEnterResponse; }} ler2;
+            #pragma pack(pop)
+            ler2.m_ulSteamIDLobby = 0;
+            ler2.m_rgfChatPermissions = 0;
+            ler2.m_bLocked = 0;
+            ler2.m_EChatRoomEnterResponse = 5;
+            for (int i = 0; i < MAX_FAKE_CALLS; i++) {{
+                if (g_fake_calls[i].used && !g_fake_calls[i].ready && g_fake_calls[i].callback_id == 504) {{
+                    complete_fake_call(g_fake_calls[i].handle, &ler2, sizeof(ler2));
+                    break;
+                }}
+            }}
+        }}
+        else if (strcmp(tstr, "lobby_player_joined") == 0) {{
+            UINT64 sid = jget_u64(buf, "steam_id");
+            char ljid[16];
+            jget(buf, "lobby_id", ljid, sizeof(ljid));
+            for (int j = 0; j < MAX_RELAY_LOBBIES; j++) {{
+                if (g_lobbies[j].valid && strcmp(g_lobbies[j].relay_id, ljid) == 0) {{
+                    if (g_lobbies[j].num_members < MAX_LOBBY_MEMBERS) {{
+                        g_lobbies[j].members[g_lobbies[j].num_members++] = sid;
+                        dlog("Player %llu joined lobby %s", sid, ljid);
+                    }}
+                    break;
+                }}
+            }}
+        }}
+    }}
 }}
 
 // ============ VTABLE HOOKS FOR STEAMSTUB BYPASS ============
@@ -524,8 +776,362 @@ static void* __fastcall wrapped_GetISteamNetworking(void* self, void* edx, int h
     return net;
 }}
 
+// ============ ISteamUtils CALLBACK HOOKS (slots 11, 13) ============
+// slot 11: IsAPICallCompleted, slot 13: GetAPICallResult
+static void* g_real_Utils_IsAPICallCompleted = NULL;
+static void* g_real_Utils_GetAPICallResult = NULL;
+
+#ifdef _WIN64
+static int vt_Utils_IsAPICallCompleted(void* self, UINT64 hCall, int* pbFailed) {{
+    process_relay_control();
+    FakeCall* fc = find_fake_call(hCall);
+    if (fc) {{ if (pbFailed) *pbFailed = 0; return fc->ready; }}
+    typedef int (*fn_t)(void*, UINT64, int*);
+    return ((fn_t)g_real_Utils_IsAPICallCompleted)(self, hCall, pbFailed);
+}}
+
+static int vt_Utils_GetAPICallResult(void* self, UINT64 hCall,
+    void* pCallback, int cubCallback, int iCallbackExpected, int* pbFailed) {{
+    FakeCall* fc = find_fake_call(hCall);
+    if (fc && fc->ready) {{
+        int cp = fc->result_size < cubCallback ? fc->result_size : cubCallback;
+        memcpy(pCallback, fc->result, cp);
+        if (pbFailed) *pbFailed = 0;
+        fc->used = 0;
+        dlog("Fake GetAPICallResult: call=%llu cb=%d delivered %d bytes", hCall, iCallbackExpected, cp);
+        return 1;
+    }}
+    typedef int (*fn_t)(void*, UINT64, void*, int, int, int*);
+    return ((fn_t)g_real_Utils_GetAPICallResult)(self, hCall, pCallback, cubCallback, iCallbackExpected, pbFailed);
+}}
+#else
+static int __fastcall vt_Utils_IsAPICallCompleted(void* self, void* edx, UINT64 hCall, int* pbFailed) {{
+    (void)edx;
+    process_relay_control();
+    FakeCall* fc = find_fake_call(hCall);
+    if (fc) {{ if (pbFailed) *pbFailed = 0; return fc->ready; }}
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64, int*);
+    return ((fn_t)g_real_Utils_IsAPICallCompleted)(self, NULL, hCall, pbFailed);
+}}
+
+static int __fastcall vt_Utils_GetAPICallResult(void* self, void* edx, UINT64 hCall,
+    void* pCallback, int cubCallback, int iCallbackExpected, int* pbFailed) {{
+    (void)edx;
+    FakeCall* fc = find_fake_call(hCall);
+    if (fc && fc->ready) {{
+        int cp = fc->result_size < cubCallback ? fc->result_size : cubCallback;
+        memcpy(pCallback, fc->result, cp);
+        if (pbFailed) *pbFailed = 0;
+        fc->used = 0;
+        return 1;
+    }}
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64, void*, int, int, int*);
+    return ((fn_t)g_real_Utils_GetAPICallResult)(self, NULL, hCall, pCallback, cubCallback, iCallbackExpected, pbFailed);
+}}
+#endif
+
+// ============ ISteamMatchmaking VTABLE HOOKS ============
+static void* g_real_GetISteamMatchmaking = NULL;
+static void* g_real_mm_CreateLobby = NULL;
+static void* g_real_mm_RequestLobbyList = NULL;
+static void* g_real_mm_GetLobbyByIndex = NULL;
+static void* g_real_mm_JoinLobby = NULL;
+static void* g_real_mm_LeaveLobby = NULL;
+static void* g_real_mm_GetNumLobbyMembers = NULL;
+static void* g_real_mm_GetLobbyMemberByIndex = NULL;
+static void* g_real_mm_GetLobbyData = NULL;
+static void* g_real_mm_SetLobbyData = NULL;
+static void* g_real_mm_GetLobbyOwner = NULL;
+
+#ifdef _WIN64
+static UINT64 vt_mm_CreateLobby(void* self, int eLobbyType, int cMaxMembers) {{
+    if (pfn_relay_connected && pfn_relay_connected() && pfn_relay_control) {{
+        UINT64 h = alloc_fake_call(513);
+        char json[256];
+        _snprintf(json, sizeof(json), "{{\\\"type\\\":\\\"lobby_create\\\",\\\"max_players\\\":%d}}", cMaxMembers);
+        pfn_relay_control(json);
+        dlog("CreateLobby via relay: max=%d call=%llu", cMaxMembers, h);
+        return h;
+    }}
+    typedef UINT64 (*fn_t)(void*, int, int);
+    return ((fn_t)g_real_mm_CreateLobby)(self, eLobbyType, cMaxMembers);
+}}
+
+static UINT64 vt_mm_RequestLobbyList(void* self) {{
+    if (pfn_relay_connected && pfn_relay_connected() && pfn_relay_control) {{
+        UINT64 h = alloc_fake_call(510);
+        pfn_relay_control("{{\\\"type\\\":\\\"lobby_list\\\"}}");
+        dlog("RequestLobbyList via relay: call=%llu", h);
+        return h;
+    }}
+    typedef UINT64 (*fn_t)(void*);
+    return ((fn_t)g_real_mm_RequestLobbyList)(self);
+}}
+
+static UINT64 vt_mm_GetLobbyByIndex(void* self, int iLobby) {{
+    if (pfn_relay_connected && pfn_relay_connected()) {{
+        if (iLobby >= 0 && iLobby < g_lobby_count && g_lobbies[iLobby].valid) {{
+            dlog("GetLobbyByIndex(%d) = %llu (relay)", iLobby, g_lobbies[iLobby].lobby_id);
+            return g_lobbies[iLobby].lobby_id;
+        }}
+        return 0;
+    }}
+    typedef UINT64 (*fn_t)(void*, int);
+    return ((fn_t)g_real_mm_GetLobbyByIndex)(self, iLobby);
+}}
+
+static UINT64 vt_mm_JoinLobby(void* self, UINT64 steamIDLobby) {{
+    if (pfn_relay_connected && pfn_relay_connected() && pfn_relay_control) {{
+        for (int i = 0; i < MAX_RELAY_LOBBIES; i++) {{
+            if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) {{
+                UINT64 h = alloc_fake_call(504);
+                char json[256];
+                _snprintf(json, sizeof(json), "{{\\\"type\\\":\\\"lobby_join\\\",\\\"lobby_id\\\":\\\"%s\\\"}}", g_lobbies[i].relay_id);
+                pfn_relay_control(json);
+                dlog("JoinLobby via relay: %s call=%llu", g_lobbies[i].relay_id, h);
+                return h;
+            }}
+        }}
+    }}
+    typedef UINT64 (*fn_t)(void*, UINT64);
+    return ((fn_t)g_real_mm_JoinLobby)(self, steamIDLobby);
+}}
+
+static void vt_mm_LeaveLobby(void* self, UINT64 steamIDLobby) {{
+    if (pfn_relay_connected && pfn_relay_connected() && pfn_relay_control) {{
+        pfn_relay_control("{{\\\"type\\\":\\\"lobby_leave\\\"}}");
+        g_my_lobby = 0;
+        dlog("LeaveLobby via relay");
+        return;
+    }}
+    typedef void (*fn_t)(void*, UINT64);
+    ((fn_t)g_real_mm_LeaveLobby)(self, steamIDLobby);
+}}
+
+static int vt_mm_GetNumLobbyMembers(void* self, UINT64 steamIDLobby) {{
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++) {{
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby)
+            return g_lobbies[i].num_members;
+    }}
+    typedef int (*fn_t)(void*, UINT64);
+    return ((fn_t)g_real_mm_GetNumLobbyMembers)(self, steamIDLobby);
+}}
+
+static UINT64 vt_mm_GetLobbyMemberByIndex(void* self, UINT64 steamIDLobby, int iMember) {{
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++) {{
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) {{
+            if (iMember >= 0 && iMember < g_lobbies[i].num_members)
+                return g_lobbies[i].members[iMember];
+            return 0;
+        }}
+    }}
+    typedef UINT64 (*fn_t)(void*, UINT64, int);
+    return ((fn_t)g_real_mm_GetLobbyMemberByIndex)(self, steamIDLobby, iMember);
+}}
+
+static const char* vt_mm_GetLobbyData(void* self, UINT64 steamIDLobby, const char* pchKey) {{
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++) {{
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) {{
+            for (int j = 0; j < g_lobbies[i].num_data; j++) {{
+                if (strcmp(g_lobbies[i].data[j].key, pchKey) == 0)
+                    return g_lobbies[i].data[j].value;
+            }}
+            return "";
+        }}
+    }}
+    typedef const char* (*fn_t)(void*, UINT64, const char*);
+    return ((fn_t)g_real_mm_GetLobbyData)(self, steamIDLobby, pchKey);
+}}
+
+static int vt_mm_SetLobbyData(void* self, UINT64 steamIDLobby, const char* pchKey, const char* pchValue) {{
+    dlog("SetLobbyData(%llu, '%s', '%s')", steamIDLobby, pchKey, pchValue);
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++) {{
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) {{
+            for (int j = 0; j < g_lobbies[i].num_data; j++) {{
+                if (strcmp(g_lobbies[i].data[j].key, pchKey) == 0) {{
+                    strncpy(g_lobbies[i].data[j].value, pchValue, 255);
+                    return 1;
+                }}
+            }}
+            if (g_lobbies[i].num_data < MAX_LOBBY_DATA) {{
+                strncpy(g_lobbies[i].data[g_lobbies[i].num_data].key, pchKey, 63);
+                strncpy(g_lobbies[i].data[g_lobbies[i].num_data].value, pchValue, 255);
+                g_lobbies[i].num_data++;
+            }}
+            return 1;
+        }}
+    }}
+    typedef int (*fn_t)(void*, UINT64, const char*, const char*);
+    return ((fn_t)g_real_mm_SetLobbyData)(self, steamIDLobby, pchKey, pchValue);
+}}
+
+static UINT64 vt_mm_GetLobbyOwner(void* self, UINT64 steamIDLobby) {{
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++) {{
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby)
+            return g_lobbies[i].host_steam_id;
+    }}
+    typedef UINT64 (*fn_t)(void*, UINT64);
+    return ((fn_t)g_real_mm_GetLobbyOwner)(self, steamIDLobby);
+}}
+
+static void* wrapped_GetISteamMatchmaking(void* self, int hUser, int hPipe, const char* ver) {{
+    typedef void* (*fn_t)(void*, int, int, const char*);
+    void* mm = ((fn_t)g_real_GetISteamMatchmaking)(self, hUser, hPipe, ver);
+#else
+// x86 matchmaking wrappers
+static UINT64 __fastcall vt_mm_CreateLobby(void* self, void* edx, int eLobbyType, int cMaxMembers) {{
+    (void)edx;
+    if (pfn_relay_connected && pfn_relay_connected() && pfn_relay_control) {{
+        UINT64 h = alloc_fake_call(513);
+        char json[256];
+        _snprintf(json, sizeof(json), "{{\\\"type\\\":\\\"lobby_create\\\",\\\"max_players\\\":%d}}", cMaxMembers);
+        pfn_relay_control(json);
+        return h;
+    }}
+    typedef UINT64 (__fastcall *fn_t)(void*, void*, int, int);
+    return ((fn_t)g_real_mm_CreateLobby)(self, NULL, eLobbyType, cMaxMembers);
+}}
+
+static UINT64 __fastcall vt_mm_RequestLobbyList(void* self, void* edx) {{
+    (void)edx;
+    if (pfn_relay_connected && pfn_relay_connected() && pfn_relay_control) {{
+        UINT64 h = alloc_fake_call(510);
+        pfn_relay_control("{{\\\"type\\\":\\\"lobby_list\\\"}}");
+        return h;
+    }}
+    typedef UINT64 (__fastcall *fn_t)(void*, void*);
+    return ((fn_t)g_real_mm_RequestLobbyList)(self, NULL);
+}}
+
+static UINT64 __fastcall vt_mm_GetLobbyByIndex(void* self, void* edx, int iLobby) {{
+    (void)edx;
+    if (pfn_relay_connected && pfn_relay_connected() && iLobby >= 0 && iLobby < g_lobby_count && g_lobbies[iLobby].valid)
+        return g_lobbies[iLobby].lobby_id;
+    typedef UINT64 (__fastcall *fn_t)(void*, void*, int);
+    return ((fn_t)g_real_mm_GetLobbyByIndex)(self, NULL, iLobby);
+}}
+
+static UINT64 __fastcall vt_mm_JoinLobby(void* self, void* edx, UINT64 steamIDLobby) {{
+    (void)edx;
+    if (pfn_relay_connected && pfn_relay_connected() && pfn_relay_control) {{
+        for (int i = 0; i < MAX_RELAY_LOBBIES; i++) {{
+            if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) {{
+                UINT64 h = alloc_fake_call(504);
+                char json[256];
+                _snprintf(json, sizeof(json), "{{\\\"type\\\":\\\"lobby_join\\\",\\\"lobby_id\\\":\\\"%s\\\"}}", g_lobbies[i].relay_id);
+                pfn_relay_control(json);
+                return h;
+            }}
+        }}
+    }}
+    typedef UINT64 (__fastcall *fn_t)(void*, void*, UINT64);
+    return ((fn_t)g_real_mm_JoinLobby)(self, NULL, steamIDLobby);
+}}
+
+static void __fastcall vt_mm_LeaveLobby(void* self, void* edx, UINT64 steamIDLobby) {{
+    (void)edx;
+    if (pfn_relay_connected && pfn_relay_connected() && pfn_relay_control) {{
+        pfn_relay_control("{{\\\"type\\\":\\\"lobby_leave\\\"}}");
+        g_my_lobby = 0;
+        return;
+    }}
+    typedef void (__fastcall *fn_t)(void*, void*, UINT64);
+    ((fn_t)g_real_mm_LeaveLobby)(self, NULL, steamIDLobby);
+}}
+
+static int __fastcall vt_mm_GetNumLobbyMembers(void* self, void* edx, UINT64 steamIDLobby) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) return g_lobbies[i].num_members;
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64);
+    return ((fn_t)g_real_mm_GetNumLobbyMembers)(self, NULL, steamIDLobby);
+}}
+
+static UINT64 __fastcall vt_mm_GetLobbyMemberByIndex(void* self, void* edx, UINT64 steamIDLobby, int iMember) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby && iMember >= 0 && iMember < g_lobbies[i].num_members)
+            return g_lobbies[i].members[iMember];
+    typedef UINT64 (__fastcall *fn_t)(void*, void*, UINT64, int);
+    return ((fn_t)g_real_mm_GetLobbyMemberByIndex)(self, NULL, steamIDLobby, iMember);
+}}
+
+static const char* __fastcall vt_mm_GetLobbyData(void* self, void* edx, UINT64 steamIDLobby, const char* pchKey) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) {{
+            for (int j = 0; j < g_lobbies[i].num_data; j++)
+                if (strcmp(g_lobbies[i].data[j].key, pchKey) == 0) return g_lobbies[i].data[j].value;
+            return "";
+        }}
+    typedef const char* (__fastcall *fn_t)(void*, void*, UINT64, const char*);
+    return ((fn_t)g_real_mm_GetLobbyData)(self, NULL, steamIDLobby, pchKey);
+}}
+
+static int __fastcall vt_mm_SetLobbyData(void* self, void* edx, UINT64 steamIDLobby, const char* pchKey, const char* pchValue) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) {{
+            for (int j = 0; j < g_lobbies[i].num_data; j++)
+                if (strcmp(g_lobbies[i].data[j].key, pchKey) == 0) {{ strncpy(g_lobbies[i].data[j].value, pchValue, 255); return 1; }}
+            if (g_lobbies[i].num_data < MAX_LOBBY_DATA) {{
+                strncpy(g_lobbies[i].data[g_lobbies[i].num_data].key, pchKey, 63);
+                strncpy(g_lobbies[i].data[g_lobbies[i].num_data].value, pchValue, 255);
+                g_lobbies[i].num_data++;
+            }}
+            return 1;
+        }}
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64, const char*, const char*);
+    return ((fn_t)g_real_mm_SetLobbyData)(self, NULL, steamIDLobby, pchKey, pchValue);
+}}
+
+static UINT64 __fastcall vt_mm_GetLobbyOwner(void* self, void* edx, UINT64 steamIDLobby) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) return g_lobbies[i].host_steam_id;
+    typedef UINT64 (__fastcall *fn_t)(void*, void*, UINT64);
+    return ((fn_t)g_real_mm_GetLobbyOwner)(self, NULL, steamIDLobby);
+}}
+
+static void* __fastcall wrapped_GetISteamMatchmaking(void* self, void* edx, int hUser, int hPipe, const char* ver) {{
+    (void)edx;
+    typedef void* (__fastcall *fn_t)(void*, void*, int, int, const char*);
+    void* mm = ((fn_t)g_real_GetISteamMatchmaking)(self, NULL, hUser, hPipe, ver);
+#endif
+    if (mm) {{
+        dlog("GetISteamMatchmaking(%s) = %p - patching vtable", ver, mm);
+        void** vtable = *(void***)mm;
+        DWORD old;
+        if (VirtualProtect(vtable, 128 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+            if (!g_real_mm_RequestLobbyList)    g_real_mm_RequestLobbyList = vtable[4];
+            if (!g_real_mm_GetLobbyByIndex)     g_real_mm_GetLobbyByIndex = vtable[12];
+            if (!g_real_mm_CreateLobby)         g_real_mm_CreateLobby = vtable[13];
+            if (!g_real_mm_JoinLobby)           g_real_mm_JoinLobby = vtable[14];
+            if (!g_real_mm_LeaveLobby)          g_real_mm_LeaveLobby = vtable[15];
+            if (!g_real_mm_GetNumLobbyMembers)  g_real_mm_GetNumLobbyMembers = vtable[17];
+            if (!g_real_mm_GetLobbyMemberByIndex) g_real_mm_GetLobbyMemberByIndex = vtable[18];
+            if (!g_real_mm_GetLobbyData)        g_real_mm_GetLobbyData = vtable[19];
+            if (!g_real_mm_SetLobbyData)        g_real_mm_SetLobbyData = vtable[20];
+            if (!g_real_mm_GetLobbyOwner)       g_real_mm_GetLobbyOwner = vtable[35];
+            vtable[4]  = (void*)vt_mm_RequestLobbyList;
+            vtable[12] = (void*)vt_mm_GetLobbyByIndex;
+            vtable[13] = (void*)vt_mm_CreateLobby;
+            vtable[14] = (void*)vt_mm_JoinLobby;
+            vtable[15] = (void*)vt_mm_LeaveLobby;
+            vtable[17] = (void*)vt_mm_GetNumLobbyMembers;
+            vtable[18] = (void*)vt_mm_GetLobbyMemberByIndex;
+            vtable[19] = (void*)vt_mm_GetLobbyData;
+            vtable[20] = (void*)vt_mm_SetLobbyData;
+            vtable[35] = (void*)vt_mm_GetLobbyOwner;
+            VirtualProtect(vtable, 128 * sizeof(void*), old, &old);
+            dlog("ISteamMatchmaking vtable patched (10 lobby hooks)");
+        }}
+    }}
+    return mm;
+}}
+
 // ISteamClient vtable: slot 9 = GetISteamUtils
-// ISteamUtils vtable: slot 9 = GetAppID
+// ISteamUtils vtable: slot 9 = GetAppID, slot 11 = IsAPICallCompleted, slot 13 = GetAPICallResult
 #ifdef _WIN64
 static void* wrapped_GetISteamUtils(void* self, int hPipe, const char* ver) {{
     typedef void* (*fn_t)(void*, int, const char*);
@@ -543,8 +1149,12 @@ static void* __fastcall wrapped_GetISteamUtils(void* self, void* edx_unused, int
         if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
             g_real_Utils_GetAppID = vtable[9];
             vtable[9] = (void*)wrapped_Utils_GetAppID;
+            if (!g_real_Utils_IsAPICallCompleted) g_real_Utils_IsAPICallCompleted = vtable[11];
+            if (!g_real_Utils_GetAPICallResult) g_real_Utils_GetAPICallResult = vtable[13];
+            vtable[11] = (void*)vt_Utils_IsAPICallCompleted;
+            vtable[13] = (void*)vt_Utils_GetAPICallResult;
             VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
-            dlog("ISteamUtils vtable patched: GetAppID=%p->%p", g_real_Utils_GetAppID, vtable[9]);
+            dlog("ISteamUtils vtable patched: GetAppID + IsAPICallCompleted + GetAPICallResult");
         }}
     }}
     return utils;
@@ -563,17 +1173,16 @@ static void hook_steamclient_vtable(void* client) {{
 
     DWORD old;
     if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
-        // Hook GetISteamApps (slot 15)
         if (!g_real_GetISteamApps) g_real_GetISteamApps = vtable[15];
         vtable[15] = (void*)wrapped_GetISteamApps;
-        // Hook GetISteamUtils (slot 9)
         if (!g_real_GetISteamUtils) g_real_GetISteamUtils = vtable[9];
         vtable[9] = (void*)wrapped_GetISteamUtils;
-        // Hook GetISteamNetworking (slot 16)
+        if (!g_real_GetISteamMatchmaking) g_real_GetISteamMatchmaking = vtable[10];
+        vtable[10] = (void*)wrapped_GetISteamMatchmaking;
         if (!g_real_GetISteamNetworking) g_real_GetISteamNetworking = vtable[16];
         vtable[16] = (void*)wrapped_GetISteamNetworking;
         VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
-        dlog("Hooked ISteamClient: GetISteamApps(15) + GetISteamUtils(9) + GetISteamNetworking(16)");
+        dlog("Hooked ISteamClient: Apps(15) Utils(9) Matchmaking(10) Networking(16)");
     }}
 }}
 

@@ -161,6 +161,61 @@ static int pkt_ring_pop(int channel, UINT64* from, BYTE* buf, UINT32 buf_size, U
 }
 
 // ============================================================
+// Control message ring buffer — lobby responses from relay
+// ============================================================
+#define CTRL_RING_SIZE 64
+#define CTRL_MAX_DATA  4096
+
+typedef struct {
+    UINT32 data_len;
+    char   data[CTRL_MAX_DATA];
+} CtrlMsg;
+
+static CtrlMsg g_ctrl_ring[CTRL_RING_SIZE];
+static volatile LONG g_ctrl_write = 0;
+static volatile LONG g_ctrl_read  = 0;
+static CRITICAL_SECTION g_ctrl_cs;
+static volatile LONG g_ctrl_cs_inited = 0;
+
+static void ctrl_cs_init(void) {
+    if (InterlockedCompareExchange(&g_ctrl_cs_inited, 1, 0) == 0)
+        InitializeCriticalSection(&g_ctrl_cs);
+}
+
+static int ctrl_ring_push(const char* data, UINT32 len) {
+    ctrl_cs_init();
+    EnterCriticalSection(&g_ctrl_cs);
+    LONG next = (g_ctrl_write + 1) % CTRL_RING_SIZE;
+    if (next == g_ctrl_read) {
+        LeaveCriticalSection(&g_ctrl_cs);
+        return 0;
+    }
+    CtrlMsg* m = &g_ctrl_ring[g_ctrl_write];
+    m->data_len = (len >= CTRL_MAX_DATA) ? CTRL_MAX_DATA - 1 : len;
+    memcpy(m->data, data, m->data_len);
+    m->data[m->data_len] = 0;
+    g_ctrl_write = next;
+    LeaveCriticalSection(&g_ctrl_cs);
+    return 1;
+}
+
+static int ctrl_ring_pop(char* buf, UINT32 buf_size) {
+    ctrl_cs_init();
+    EnterCriticalSection(&g_ctrl_cs);
+    if (g_ctrl_read == g_ctrl_write) {
+        LeaveCriticalSection(&g_ctrl_cs);
+        return 0;
+    }
+    CtrlMsg* m = &g_ctrl_ring[g_ctrl_read];
+    UINT32 copy = (m->data_len < buf_size - 1) ? m->data_len : buf_size - 1;
+    memcpy(buf, m->data, copy);
+    buf[copy] = 0;
+    g_ctrl_read = (g_ctrl_read + 1) % CTRL_RING_SIZE;
+    LeaveCriticalSection(&g_ctrl_cs);
+    return 1;
+}
+
+// ============================================================
 // Relay network I/O
 // ============================================================
 static int relay_send_raw(const BYTE* data, int len) {
@@ -367,9 +422,12 @@ static DWORD WINAPI relay_recv_thread(LPVOID param) {
             rlog("Recv P2P: from=%llu ch=%d len=%u (queue=%d)",
                  from_id, channel, data_len, pkt_ring_count());
         } else if (mtype == RELAY_MSG_CONTROL) {
-            // Control message (heartbeat ack, lobby response, etc.)
             payload[plen < 4095 ? plen : 4095] = 0;
             rlog("Recv control: %s", (char*)payload);
+            // Skip heartbeat_ack, push everything else to the control ring
+            if (!strstr((char*)payload, "heartbeat_ack")) {
+                ctrl_ring_push((char*)payload, plen);
+            }
         }
         free(payload);
     }
@@ -495,6 +553,11 @@ __declspec(dllexport) int __cdecl relay_send_control(const char* json_str) {
     return relay_send_json(json_str);
 }
 
+// Pop a control message (lobby response, etc.) from the ring buffer
+__declspec(dllexport) int __cdecl relay_recv_control(char* buf, UINT32 buf_size) {
+    return ctrl_ring_pop(buf, buf_size);
+}
+
 __declspec(dllexport) HANDLE WINAPI relay_dummy_export(void) { return NULL; }
 
 BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
@@ -581,7 +644,8 @@ def build(arch="x64"):
         "    relay_send_p2p\n"
         "    relay_p2p_available\n"
         "    relay_recv_p2p\n"
-        "    relay_send_control\n",
+        "    relay_send_control\n"
+        "    relay_recv_control\n",
         encoding="utf-8"
     )
 
