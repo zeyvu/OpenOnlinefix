@@ -397,6 +397,8 @@ static UINT64 jget_u64(const char* json, const char* key) {{
     char buf[32]; return jget(json, key, buf, sizeof(buf)) ? strtoull(buf, NULL, 10) : 0;
 }}
 
+static void set_rich_presence(const char* key, const char* value);  // forward decl
+
 // Process incoming relay control messages (lobby responses)
 static int g_prc_calls = 0;
 static void process_relay_control(void) {{
@@ -439,6 +441,11 @@ static void process_relay_control(void) {{
                 if (g_fake_calls[i].used && !g_fake_calls[i].ready && g_fake_calls[i].callback_id == 513) {{
                     complete_fake_call(g_fake_calls[i].handle, &lcr, sizeof(lcr));
                     dlog("LobbyCreated callback queued: lid=%llu", fake_lid);
+                    // Set Steam rich presence so friends can "Join Game"
+                    char connect_str[128];
+                    snprintf(connect_str, sizeof(connect_str), "+relay_lobby %s", lid);
+                    set_rich_presence("connect", connect_str);
+                    set_rich_presence("status", "In Lobby");
                     break;
                 }}
             }}
@@ -537,12 +544,15 @@ static void process_relay_control(void) {{
 
 // ============ VTABLE HOOKS FOR STEAMSTUB BYPASS ============
 // ISteamClient vtable: slot 5 = GetISteamUser, slot 8 = GetISteamFriends
-// ISteamUser vtable: slot 1 = BLoggedOn
-// ISteamFriends vtable: slot 3 = GetPersonaState
+// ISteamUser vtable: slot 1 = BLoggedOn, slot 2 = GetSteamID
+// ISteamFriends vtable: slot 3 = GetPersonaState, slot 43 = SetRichPresence
 static void* g_real_GetISteamUser = NULL;
 static void* g_real_GetISteamFriends = NULL;
 static int g_user_vtable_patched = 0;
 static int g_friends_vtable_patched = 0;
+static void* g_iface_user = NULL;
+static void* g_iface_friends = NULL;
+static UINT64 g_real_steam_id = 0;
 
 #ifdef _WIN64
 static int vt_User_BLoggedOn(void* self) {{
@@ -563,8 +573,25 @@ static void* __fastcall wrapped_GetISteamUser(void* self, void* edx, int hUser, 
 #endif
     if (user && !g_user_vtable_patched) {{
         g_user_vtable_patched = 1;
+        g_iface_user = user;
         dlog("GetISteamUser(%s) = %p - patching vtable", ver, user);
         void** vtable = *(void***)user;
+        // Get real SteamID via vtable slot 2 (GetSteamID)
+#ifdef _WIN64
+        typedef UINT64 (*fn_GetSteamID)(void*);
+        g_real_steam_id = ((fn_GetSteamID)vtable[2])(user);
+#else
+        typedef UINT64 (__fastcall *fn_GetSteamID)(void*, void*);
+        g_real_steam_id = ((fn_GetSteamID)vtable[2])(user, NULL);
+#endif
+        dlog("Real SteamID: %llu", g_real_steam_id);
+        // Pass real SteamID to relay client
+        if (pfn_relay_control) {{
+            char id_msg[128];
+            snprintf(id_msg, sizeof(id_msg), "{{\\\"type\\\":\\\"set_steam_id\\\",\\\"steam_id\\\":\\\"%llu\\\"}}", g_real_steam_id);
+            pfn_relay_control(id_msg);
+            dlog("Sent real SteamID to relay: %llu", g_real_steam_id);
+        }}
         DWORD old;
         if (VirtualProtect(vtable, 16 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
             vtable[1] = (void*)vt_User_BLoggedOn;
@@ -595,6 +622,7 @@ static void* __fastcall wrapped_GetISteamFriends(void* self, void* edx, int hUse
 #endif
     if (friends && !g_friends_vtable_patched) {{
         g_friends_vtable_patched = 1;
+        g_iface_friends = friends;
         dlog("GetISteamFriends(%s) = %p - patching vtable", ver, friends);
         void** vtable = *(void***)friends;
         DWORD old;
@@ -605,6 +633,20 @@ static void* __fastcall wrapped_GetISteamFriends(void* self, void* edx, int hUse
         }}
     }}
     return friends;
+}}
+
+// Set Steam rich presence via ISteamFriends vtable (slot 43)
+static void set_rich_presence(const char* key, const char* value) {{
+    if (!g_iface_friends) return;
+    void** vtable = *(void***)g_iface_friends;
+#ifdef _WIN64
+    typedef int (*fn_t)(void*, const char*, const char*);
+    int r = ((fn_t)vtable[43])(g_iface_friends, key, value);
+#else
+    typedef int (__fastcall *fn_t)(void*, void*, const char*, const char*);
+    int r = ((fn_t)vtable[43])(g_iface_friends, NULL, key, value);
+#endif
+    dlog("SetRichPresence('%s', '%s') = %d", key, value, r);
 }}
 
 // ISteamClient vtable: slot 15 = GetISteamApps

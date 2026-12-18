@@ -217,6 +217,24 @@ class RelayServer:
                     'total_lobbies': len(self.lobbies)
                 })
 
+        elif msg_type == 'set_steam_id':
+            if player:
+                new_id = int(data.get('steam_id', 0))
+                if new_id:
+                    old_id = player.steam_id
+                    if old_id != new_id:
+                        # Update player registry with real SteamID
+                        if old_id in self.players:
+                            del self.players[old_id]
+                        player.steam_id = new_id
+                        self.players[new_id] = player
+                        # Update room membership
+                        if player.app_id in self.rooms:
+                            self.rooms[player.app_id].discard(old_id)
+                            self.rooms[player.app_id].add(new_id)
+                        log.info(f"Player {player.name} SteamID updated: "
+                                 f"{old_id} -> {new_id}")
+
         elif msg_type == 'lobby_create':
             if player:
                 lobby_id = str(uuid.uuid4())[:8]
