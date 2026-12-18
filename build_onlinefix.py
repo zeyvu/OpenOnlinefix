@@ -313,6 +313,7 @@ typedef struct {{
     int    result_size;
     int    ready;
     int    used;
+    void*  callback_obj;
 }} FakeCall;
 
 static FakeCall g_fake_calls[MAX_FAKE_CALLS];
@@ -397,11 +398,16 @@ static UINT64 jget_u64(const char* json, const char* key) {{
 }}
 
 // Process incoming relay control messages (lobby responses)
+static int g_prc_calls = 0;
 static void process_relay_control(void) {{
     if (!pfn_relay_recv_ctrl) return;
+    g_prc_calls++;
+    if (g_prc_calls <= 5 || (g_prc_calls % 100) == 0)
+        dlog("process_relay_control poll #%d", g_prc_calls);
     char buf[4096];
     while (pfn_relay_recv_ctrl(buf, sizeof(buf))) {{
         char tstr[64];
+        dlog("Relay ctrl raw: %.200s", buf);
         if (!jget(buf, "type", tstr, sizeof(tstr))) continue;
         dlog("Relay control: %s", tstr);
 
@@ -530,6 +536,77 @@ static void process_relay_control(void) {{
 }}
 
 // ============ VTABLE HOOKS FOR STEAMSTUB BYPASS ============
+// ISteamClient vtable: slot 5 = GetISteamUser, slot 8 = GetISteamFriends
+// ISteamUser vtable: slot 1 = BLoggedOn
+// ISteamFriends vtable: slot 3 = GetPersonaState
+static void* g_real_GetISteamUser = NULL;
+static void* g_real_GetISteamFriends = NULL;
+static int g_user_vtable_patched = 0;
+static int g_friends_vtable_patched = 0;
+
+#ifdef _WIN64
+static int vt_User_BLoggedOn(void* self) {{
+    return 1;
+}}
+static void* wrapped_GetISteamUser(void* self, int hUser, int hPipe, const char* ver) {{
+    typedef void* (*fn_t)(void*, int, int, const char*);
+    void* user = ((fn_t)g_real_GetISteamUser)(self, hUser, hPipe, ver);
+#else
+static int __fastcall vt_User_BLoggedOn(void* self, void* edx) {{
+    (void)edx;
+    return 1;
+}}
+static void* __fastcall wrapped_GetISteamUser(void* self, void* edx, int hUser, int hPipe, const char* ver) {{
+    (void)edx;
+    typedef void* (__fastcall *fn_t)(void*, void*, int, int, const char*);
+    void* user = ((fn_t)g_real_GetISteamUser)(self, NULL, hUser, hPipe, ver);
+#endif
+    if (user && !g_user_vtable_patched) {{
+        g_user_vtable_patched = 1;
+        dlog("GetISteamUser(%s) = %p - patching vtable", ver, user);
+        void** vtable = *(void***)user;
+        DWORD old;
+        if (VirtualProtect(vtable, 16 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+            vtable[1] = (void*)vt_User_BLoggedOn;
+            VirtualProtect(vtable, 16 * sizeof(void*), old, &old);
+            dlog("ISteamUser vtable patched: BLoggedOn -> always true");
+        }}
+    }}
+    return user;
+}}
+
+// ISteamFriends vtable: slot 3 = GetPersonaState -> return k_EPersonaStateOnline (1)
+#ifdef _WIN64
+static int vt_Friends_GetPersonaState(void* self) {{
+    return 1;
+}}
+static void* wrapped_GetISteamFriends(void* self, int hUser, int hPipe, const char* ver) {{
+    typedef void* (*fn_t)(void*, int, int, const char*);
+    void* friends = ((fn_t)g_real_GetISteamFriends)(self, hUser, hPipe, ver);
+#else
+static int __fastcall vt_Friends_GetPersonaState(void* self, void* edx) {{
+    (void)edx;
+    return 1;
+}}
+static void* __fastcall wrapped_GetISteamFriends(void* self, void* edx, int hUser, int hPipe, const char* ver) {{
+    (void)edx;
+    typedef void* (__fastcall *fn_t)(void*, void*, int, int, const char*);
+    void* friends = ((fn_t)g_real_GetISteamFriends)(self, NULL, hUser, hPipe, ver);
+#endif
+    if (friends && !g_friends_vtable_patched) {{
+        g_friends_vtable_patched = 1;
+        dlog("GetISteamFriends(%s) = %p - patching vtable", ver, friends);
+        void** vtable = *(void***)friends;
+        DWORD old;
+        if (VirtualProtect(vtable, 16 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+            vtable[3] = (void*)vt_Friends_GetPersonaState;
+            VirtualProtect(vtable, 16 * sizeof(void*), old, &old);
+            dlog("ISteamFriends vtable patched: GetPersonaState -> Online");
+        }}
+    }}
+    return friends;
+}}
+
 // ISteamClient vtable: slot 15 = GetISteamApps
 // ISteamApps vtable: slot 0 = BIsSubscribed, slot 6 = BIsSubscribedApp
 
@@ -782,10 +859,17 @@ static void* g_real_Utils_IsAPICallCompleted = NULL;
 static void* g_real_Utils_GetAPICallResult = NULL;
 
 #ifdef _WIN64
+static int g_api_check_count = 0;
 static int vt_Utils_IsAPICallCompleted(void* self, UINT64 hCall, int* pbFailed) {{
     process_relay_control();
     FakeCall* fc = find_fake_call(hCall);
-    if (fc) {{ if (pbFailed) *pbFailed = 0; return fc->ready; }}
+    if (fc) {{
+        g_api_check_count++;
+        if (g_api_check_count <= 10 || fc->ready)
+            dlog("IsAPICallCompleted(fake %llu) ready=%d", hCall, fc->ready);
+        if (pbFailed) *pbFailed = 0;
+        return fc->ready;
+    }}
     typedef int (*fn_t)(void*, UINT64, int*);
     return ((fn_t)g_real_Utils_IsAPICallCompleted)(self, hCall, pbFailed);
 }}
@@ -1173,6 +1257,10 @@ static void hook_steamclient_vtable(void* client) {{
 
     DWORD old;
     if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+        if (!g_real_GetISteamUser) g_real_GetISteamUser = vtable[5];
+        vtable[5] = (void*)wrapped_GetISteamUser;
+        if (!g_real_GetISteamFriends) g_real_GetISteamFriends = vtable[8];
+        vtable[8] = (void*)wrapped_GetISteamFriends;
         if (!g_real_GetISteamApps) g_real_GetISteamApps = vtable[15];
         vtable[15] = (void*)wrapped_GetISteamApps;
         if (!g_real_GetISteamUtils) g_real_GetISteamUtils = vtable[9];
@@ -1182,7 +1270,7 @@ static void hook_steamclient_vtable(void* client) {{
         if (!g_real_GetISteamNetworking) g_real_GetISteamNetworking = vtable[16];
         vtable[16] = (void*)wrapped_GetISteamNetworking;
         VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
-        dlog("Hooked ISteamClient: Apps(15) Utils(9) Matchmaking(10) Networking(16)");
+        dlog("Hooked ISteamClient: User(5) Friends(8) Apps(15) Utils(9) Matchmaking(10) Networking(16)");
     }}
 }}
 
@@ -1610,6 +1698,172 @@ static int is_proxy_mode(void) {{
     return 0;
 }}
 
+// ============ SteamAPI_RegisterCallResult / RunCallbacks hooks ============
+static BYTE g_regcr_orig[HOOK_SIZE]; static BYTE* g_regcr_func = NULL;
+static BYTE g_runcb_orig[HOOK_SIZE]; static BYTE* g_runcb_func = NULL;
+
+// CCallbackBase vtable slot 1: Run(void* pvParam, bool bIOFailure, SteamAPICall_t hSteamAPICall)
+typedef void (__fastcall *fn_CCallbackBase_Run2)(void* self, void* pvParam, int bIOFailure, UINT64 hSteamAPICall);
+
+static void __cdecl hooked_RegisterCallResult(void* pCallback, UINT64 hAPICall) {{
+    FakeCall* fc = find_fake_call(hAPICall);
+    if (fc) {{
+        fc->callback_obj = pCallback;
+        dlog("RegisterCallResult: fake call %llu -> callback %p", hAPICall, pCallback);
+        return;
+    }}
+    typedef void (__cdecl *fn_t)(void*, UINT64);
+    fn_t orig = (fn_t)(g_regcr_func + HOOK_SIZE);
+    // Reconstruct original function: copy original bytes then jump
+    // Actually, use the standard trampoline approach
+    pmem(g_regcr_func, g_regcr_orig, HOOK_SIZE);
+    ((fn_t)g_regcr_func)(pCallback, hAPICall);
+    ihook(g_regcr_func, hooked_RegisterCallResult, g_regcr_orig, &g_regcr_func);
+}}
+
+static void dispatch_fake_callbacks(void) {{
+    process_relay_control();
+    mm_init();
+    EnterCriticalSection(&g_mm_cs);
+    for (int i = 0; i < MAX_FAKE_CALLS; i++) {{
+        if (g_fake_calls[i].used && g_fake_calls[i].ready && g_fake_calls[i].callback_obj) {{
+            void* cb = g_fake_calls[i].callback_obj;
+            void** vtable = *(void***)cb;
+            fn_CCallbackBase_Run2 run2 = (fn_CCallbackBase_Run2)vtable[1];
+            UINT64 handle = g_fake_calls[i].handle;
+            int cb_id = g_fake_calls[i].callback_id;
+            BYTE result_copy[64];
+            int result_sz = g_fake_calls[i].result_size;
+            memcpy(result_copy, g_fake_calls[i].result, result_sz);
+            g_fake_calls[i].used = 0;
+            g_fake_calls[i].callback_obj = NULL;
+            LeaveCriticalSection(&g_mm_cs);
+            dlog("Dispatching fake callback: call=%llu cb_id=%d obj=%p", handle, cb_id, cb);
+            run2(cb, result_copy, 0, handle);
+            EnterCriticalSection(&g_mm_cs);
+        }}
+    }}
+    LeaveCriticalSection(&g_mm_cs);
+}}
+
+static volatile LONG g_runcb_count = 0;
+static void __cdecl hooked_RunCallbacks(void) {{
+    LONG c = InterlockedIncrement(&g_runcb_count);
+    if (c <= 3 || (c % 300) == 0) dlog("RunCallbacks tick #%ld", c);
+    dispatch_fake_callbacks();
+    typedef void (__cdecl *fn_t)(void);
+    pmem(g_runcb_func, g_runcb_orig, HOOK_SIZE);
+    ((fn_t)g_runcb_func)();
+    ihook(g_runcb_func, hooked_RunCallbacks, g_runcb_orig, &g_runcb_func);
+}}
+
+// ============ ManualDispatch hooks (Steamworks.NET uses this) ============
+#pragma pack(push, 1)
+typedef struct {{
+    INT32 m_hSteamUser;
+    int   m_iCallback;
+    BYTE* m_pubParam;
+    int   m_cubParam;
+}} CallbackMsg_t;
+
+typedef struct {{
+    UINT64 m_hAsyncCall;
+    int    m_iCallback;
+    UINT32 m_cubParam;
+}} SteamAPICallCompleted_t;
+#pragma pack(pop)
+
+#define k_iSteamAPICallCompleted 703
+
+static BYTE g_mdrf_orig[HOOK_SIZE]; static BYTE* g_mdrf_func = NULL;
+static BYTE g_mdgn_orig[HOOK_SIZE]; static BYTE* g_mdgn_func = NULL;
+static BYTE g_mdga_orig[HOOK_SIZE]; static BYTE* g_mdga_func = NULL;
+
+static volatile LONG g_mdrf_count = 0;
+static int g_pending_fake_idx = -1;
+
+static void __cdecl hooked_ManualDispatch_RunFrame(INT32 hSteamPipe) {{
+    LONG c = InterlockedIncrement(&g_mdrf_count);
+    if (c <= 3 || (c % 300) == 0) dlog("ManualDispatch_RunFrame tick #%ld pipe=%d", c, hSteamPipe);
+    process_relay_control();
+    typedef void (__cdecl *fn_t)(INT32);
+    pmem(g_mdrf_func, g_mdrf_orig, HOOK_SIZE);
+    ((fn_t)g_mdrf_func)(hSteamPipe);
+    ihook(g_mdrf_func, hooked_ManualDispatch_RunFrame, g_mdrf_orig, &g_mdrf_func);
+}}
+
+static SteamAPICallCompleted_t g_inject_completed;
+static int g_injecting_fake = 0;
+
+static int __cdecl hooked_ManualDispatch_GetNextCallback(INT32 hSteamPipe, CallbackMsg_t* pCallbackMsg) {{
+    typedef int (__cdecl *fn_t)(INT32, CallbackMsg_t*);
+    pmem(g_mdgn_func, g_mdgn_orig, HOOK_SIZE);
+    int r = ((fn_t)g_mdgn_func)(hSteamPipe, pCallbackMsg);
+    ihook(g_mdgn_func, hooked_ManualDispatch_GetNextCallback, g_mdgn_orig, &g_mdgn_func);
+    if (r) return r;
+    // Real queue empty - inject our fake callback if one is ready
+    mm_init();
+    EnterCriticalSection(&g_mm_cs);
+    for (int i = 0; i < MAX_FAKE_CALLS; i++) {{
+        if (g_fake_calls[i].used && g_fake_calls[i].ready) {{
+            g_inject_completed.m_hAsyncCall = g_fake_calls[i].handle;
+            g_inject_completed.m_iCallback = g_fake_calls[i].callback_id;
+            g_inject_completed.m_cubParam = (UINT32)g_fake_calls[i].result_size;
+            g_pending_fake_idx = i;
+            g_injecting_fake = 1;
+            LeaveCriticalSection(&g_mm_cs);
+            pCallbackMsg->m_hSteamUser = 0;
+            pCallbackMsg->m_iCallback = k_iSteamAPICallCompleted;
+            pCallbackMsg->m_pubParam = (BYTE*)&g_inject_completed;
+            pCallbackMsg->m_cubParam = sizeof(SteamAPICallCompleted_t);
+            dlog("Injecting fake SteamAPICallCompleted: call=%llu cb_id=%d size=%d",
+                g_inject_completed.m_hAsyncCall, g_inject_completed.m_iCallback, g_inject_completed.m_cubParam);
+            return 1;
+        }}
+    }}
+    LeaveCriticalSection(&g_mm_cs);
+    return 0;
+}}
+
+static BYTE g_mdfl_orig[HOOK_SIZE]; static BYTE* g_mdfl_func = NULL;
+static void __cdecl hooked_ManualDispatch_FreeLastCallback(INT32 hSteamPipe) {{
+    if (g_injecting_fake) {{
+        g_injecting_fake = 0;
+        return;
+    }}
+    typedef void (__cdecl *fn_t)(INT32);
+    pmem(g_mdfl_func, g_mdfl_orig, HOOK_SIZE);
+    ((fn_t)g_mdfl_func)(hSteamPipe);
+    ihook(g_mdfl_func, hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, &g_mdfl_func);
+}}
+
+static int __cdecl hooked_ManualDispatch_GetAPICallResult(INT32 hSteamPipe, UINT64 hSteamAPICall,
+    void* pCallback, int cubCallback, int iCallbackExpected, int* pbFailed) {{
+    // Check if this is our fake call
+    mm_init();
+    EnterCriticalSection(&g_mm_cs);
+    for (int i = 0; i < MAX_FAKE_CALLS; i++) {{
+        if (g_fake_calls[i].used && g_fake_calls[i].handle == hSteamAPICall && g_fake_calls[i].ready) {{
+            int sz = g_fake_calls[i].result_size;
+            if (sz > cubCallback) sz = cubCallback;
+            memcpy(pCallback, g_fake_calls[i].result, sz);
+            if (pbFailed) *pbFailed = 0;
+            g_fake_calls[i].used = 0;
+            g_injecting_fake = 0;
+            g_pending_fake_idx = -1;
+            LeaveCriticalSection(&g_mm_cs);
+            dlog("GetAPICallResult: delivered fake call=%llu cb_id=%d size=%d", hSteamAPICall, iCallbackExpected, sz);
+            return 1;
+        }}
+    }}
+    LeaveCriticalSection(&g_mm_cs);
+    typedef int (__cdecl *fn_t)(INT32, UINT64, void*, int, int, int*);
+    pmem(g_mdga_func, g_mdga_orig, HOOK_SIZE);
+    int r = ((fn_t)g_mdga_func)(hSteamPipe, hSteamAPICall, pCallback, cubCallback, iCallbackExpected, pbFailed);
+    ihook(g_mdga_func, hooked_ManualDispatch_GetAPICallResult, g_mdga_orig, &g_mdga_func);
+    return r;
+}}
+
 static void hook_steam_api(HMODULE steam_api) {{
     if (InterlockedCompareExchange(&g_steam_api_hooked, 1, 0) != 0) return;
 
@@ -1662,6 +1916,16 @@ static void hook_steam_api(HMODULE steam_api) {{
     TRY_HOOK("SteamAPI_ISteamNetworking_AcceptP2PSessionWithUser", hooked_AcceptP2PSessionWithUser, g_acceptp2p_orig, g_acceptp2p_func, "AcceptP2PSessionWithUser")
     TRY_HOOK("SteamAPI_ISteamNetworking_GetP2PSessionState", hooked_GetP2PSessionState, g_getp2pstate_orig, g_getp2pstate_func, "GetP2PSessionState")
     TRY_HOOK("SteamAPI_ISteamNetworking_AllowP2PPacketRelay", hooked_AllowP2PPacketRelay, g_allowp2p_orig, g_allowp2p_func, "AllowP2PPacketRelay")
+
+    // Callback dispatch hooks (needed for lobby callback delivery)
+    TRY_HOOK("SteamAPI_RegisterCallResult", hooked_RegisterCallResult, g_regcr_orig, g_regcr_func, "RegisterCallResult")
+    TRY_HOOK("SteamAPI_RunCallbacks", hooked_RunCallbacks, g_runcb_orig, g_runcb_func, "RunCallbacks")
+
+    // ManualDispatch hooks (Steamworks.NET uses this instead of RunCallbacks)
+    TRY_HOOK("SteamAPI_ManualDispatch_RunFrame", hooked_ManualDispatch_RunFrame, g_mdrf_orig, g_mdrf_func, "ManualDispatch_RunFrame")
+    TRY_HOOK("SteamAPI_ManualDispatch_GetNextCallback", hooked_ManualDispatch_GetNextCallback, g_mdgn_orig, g_mdgn_func, "ManualDispatch_GetNextCallback")
+    TRY_HOOK("SteamAPI_ManualDispatch_GetAPICallResult", hooked_ManualDispatch_GetAPICallResult, g_mdga_orig, g_mdga_func, "ManualDispatch_GetAPICallResult")
+    TRY_HOOK("SteamAPI_ManualDispatch_FreeLastCallback", hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, g_mdfl_func, "ManualDispatch_FreeLastCallback")
 
 #undef TRY_HOOK
     dlog("Hook mode: %d hooked, %d skipped (too small). Stats dir: %s", hooked, skipped, g_stats_dir);
