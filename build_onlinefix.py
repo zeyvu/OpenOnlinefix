@@ -249,6 +249,34 @@ static void load_real_steamclient_lazy(void) {{
     dlog("Resolved all %d exports", {n});
 }}
 
+// ============ RELAY CLIENT FUNCTION POINTERS (forward decl) ============
+static HMODULE g_relay_dll = NULL;
+
+typedef int  (__cdecl *fn_relay_is_connected)(void);
+typedef UINT64 (__cdecl *fn_relay_get_steam_id)(void);
+typedef int  (__cdecl *fn_relay_send_p2p)(UINT64, const void*, UINT32, int);
+typedef int  (__cdecl *fn_relay_p2p_available)(int, UINT32*);
+typedef int  (__cdecl *fn_relay_recv_p2p)(int, UINT64*, void*, UINT32, UINT32*);
+typedef int  (__cdecl *fn_relay_send_control)(const char*);
+
+static fn_relay_is_connected  pfn_relay_connected  = NULL;
+static fn_relay_get_steam_id  pfn_relay_steamid    = NULL;
+static fn_relay_send_p2p      pfn_relay_send       = NULL;
+static fn_relay_p2p_available pfn_relay_available   = NULL;
+static fn_relay_recv_p2p      pfn_relay_recv        = NULL;
+static fn_relay_send_control  pfn_relay_control     = NULL;
+
+static void resolve_relay_exports(HMODULE hRelay) {{
+    pfn_relay_connected = (fn_relay_is_connected)GetProcAddress(hRelay, "relay_is_connected");
+    pfn_relay_steamid   = (fn_relay_get_steam_id)GetProcAddress(hRelay, "relay_get_steam_id");
+    pfn_relay_send      = (fn_relay_send_p2p)GetProcAddress(hRelay, "relay_send_p2p");
+    pfn_relay_available = (fn_relay_p2p_available)GetProcAddress(hRelay, "relay_p2p_available");
+    pfn_relay_recv      = (fn_relay_recv_p2p)GetProcAddress(hRelay, "relay_recv_p2p");
+    pfn_relay_control   = (fn_relay_send_control)GetProcAddress(hRelay, "relay_send_control");
+    dlog("Relay exports: connected=%p send=%p recv=%p available=%p",
+         pfn_relay_connected, pfn_relay_send, pfn_relay_recv, pfn_relay_available);
+}}
+
 // ============ VTABLE HOOKS FOR STEAMSTUB BYPASS ============
 // ISteamClient vtable: slot 15 = GetISteamApps
 // ISteamApps vtable: slot 0 = BIsSubscribed, slot 6 = BIsSubscribedApp
@@ -315,6 +343,187 @@ static void* __fastcall wrapped_GetISteamApps(void* self, void* edx_unused, int 
     return apps;
 }}
 
+// ISteamClient vtable: slot 16 = GetISteamNetworking
+// ISteamNetworking vtable: 0=SendP2PPacket, 1=IsP2PPacketAvailable, 2=ReadP2PPacket,
+//   3=AcceptP2PSessionWithUser, 4=CloseP2PSessionWithUser, 5=CloseP2PChannelWithUser,
+//   6=GetP2PSessionState, 7=AllowP2PPacketRelay
+
+static void* g_real_GetISteamNetworking = NULL;
+static void* g_real_vt_SendP2PPacket = NULL;
+static void* g_real_vt_IsP2PPacketAvailable = NULL;
+static void* g_real_vt_ReadP2PPacket = NULL;
+static void* g_real_vt_AcceptP2PSessionWithUser = NULL;
+static void* g_real_vt_GetP2PSessionState = NULL;
+static void* g_real_vt_AllowP2PPacketRelay = NULL;
+
+#ifdef _WIN64
+// ISteamNetworking vtable wrappers (x64: __thiscall = first arg in RCX)
+static int vt_SendP2PPacket(void* self, UINT64 steamIDRemote, const void* pubData,
+    UINT32 cubData, int eP2PSendType, int nChannel)
+{{
+    if (pfn_relay_send && pfn_relay_connected && pfn_relay_connected()) {{
+        int ok = pfn_relay_send(steamIDRemote, pubData, cubData, nChannel);
+        dlog("vt_SendP2PPacket(to=%llu, len=%u, ch=%d) -> relay: %s",
+             steamIDRemote, cubData, nChannel, ok ? "ok" : "fail");
+        return ok;
+    }}
+    typedef int (*fn_t)(void*, UINT64, const void*, UINT32, int, int);
+    return ((fn_t)g_real_vt_SendP2PPacket)(self, steamIDRemote, pubData, cubData, eP2PSendType, nChannel);
+}}
+
+static int vt_IsP2PPacketAvailable(void* self, UINT32* pcubMsgSize, int nChannel)
+{{
+    if (pfn_relay_available && pfn_relay_connected && pfn_relay_connected()) {{
+        return pfn_relay_available(nChannel, pcubMsgSize);
+    }}
+    typedef int (*fn_t)(void*, UINT32*, int);
+    return ((fn_t)g_real_vt_IsP2PPacketAvailable)(self, pcubMsgSize, nChannel);
+}}
+
+static int vt_ReadP2PPacket(void* self, void* pubDest, UINT32 cubDest,
+    UINT32* pcubMsgSize, UINT64* psteamIDRemote, int nChannel)
+{{
+    if (pfn_relay_recv && pfn_relay_connected && pfn_relay_connected()) {{
+        UINT32 out_len = 0;
+        UINT64 from_id = 0;
+        int ok = pfn_relay_recv(nChannel, &from_id, pubDest, cubDest, &out_len);
+        if (ok) {{
+            if (pcubMsgSize) *pcubMsgSize = out_len;
+            if (psteamIDRemote) *psteamIDRemote = from_id;
+        }}
+        return ok;
+    }}
+    typedef int (*fn_t)(void*, void*, UINT32, UINT32*, UINT64*, int);
+    return ((fn_t)g_real_vt_ReadP2PPacket)(self, pubDest, cubDest, pcubMsgSize, psteamIDRemote, nChannel);
+}}
+
+static int vt_AcceptP2PSessionWithUser(void* self, UINT64 steamIDRemote)
+{{
+    dlog("vt_AcceptP2PSessionWithUser(%llu) -> true", steamIDRemote);
+    return 1;
+}}
+
+static int vt_GetP2PSessionState(void* self, UINT64 steamIDRemote, void* pState)
+{{
+    if (pfn_relay_connected && pfn_relay_connected()) {{
+        if (pState) {{
+            memset(pState, 0, 32);
+            *(BYTE*)pState = 1; // bConnectionActive
+            *((BYTE*)pState + 4) = 1; // bUsingRelay
+        }}
+        return 1;
+    }}
+    typedef int (*fn_t)(void*, UINT64, void*);
+    return ((fn_t)g_real_vt_GetP2PSessionState)(self, steamIDRemote, pState);
+}}
+
+static int vt_AllowP2PPacketRelay(void* self, int bAllow)
+{{
+    dlog("vt_AllowP2PPacketRelay(%d) -> true", bAllow);
+    return 1;
+}}
+
+static void* wrapped_GetISteamNetworking(void* self, int hUser, int hPipe, const char* ver) {{
+    typedef void* (*fn_t)(void*, int, int, const char*);
+    void* net = ((fn_t)g_real_GetISteamNetworking)(self, hUser, hPipe, ver);
+#else
+// x86 versions
+static int __fastcall vt_SendP2PPacket(void* self, void* edx, UINT64 steamIDRemote,
+    const void* pubData, UINT32 cubData, int eP2PSendType, int nChannel)
+{{
+    (void)edx;
+    if (pfn_relay_send && pfn_relay_connected && pfn_relay_connected()) {{
+        int ok = pfn_relay_send(steamIDRemote, pubData, cubData, nChannel);
+        return ok;
+    }}
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64, const void*, UINT32, int, int);
+    return ((fn_t)g_real_vt_SendP2PPacket)(self, NULL, steamIDRemote, pubData, cubData, eP2PSendType, nChannel);
+}}
+
+static int __fastcall vt_IsP2PPacketAvailable(void* self, void* edx, UINT32* pcubMsgSize, int nChannel)
+{{
+    (void)edx;
+    if (pfn_relay_available && pfn_relay_connected && pfn_relay_connected()) {{
+        return pfn_relay_available(nChannel, pcubMsgSize);
+    }}
+    typedef int (__fastcall *fn_t)(void*, void*, UINT32*, int);
+    return ((fn_t)g_real_vt_IsP2PPacketAvailable)(self, NULL, pcubMsgSize, nChannel);
+}}
+
+static int __fastcall vt_ReadP2PPacket(void* self, void* edx, void* pubDest, UINT32 cubDest,
+    UINT32* pcubMsgSize, UINT64* psteamIDRemote, int nChannel)
+{{
+    (void)edx;
+    if (pfn_relay_recv && pfn_relay_connected && pfn_relay_connected()) {{
+        UINT32 out_len = 0;
+        UINT64 from_id = 0;
+        int ok = pfn_relay_recv(nChannel, &from_id, pubDest, cubDest, &out_len);
+        if (ok) {{
+            if (pcubMsgSize) *pcubMsgSize = out_len;
+            if (psteamIDRemote) *psteamIDRemote = from_id;
+        }}
+        return ok;
+    }}
+    typedef int (__fastcall *fn_t)(void*, void*, void*, UINT32, UINT32*, UINT64*, int);
+    return ((fn_t)g_real_vt_ReadP2PPacket)(self, NULL, pubDest, cubDest, pcubMsgSize, psteamIDRemote, nChannel);
+}}
+
+static int __fastcall vt_AcceptP2PSessionWithUser(void* self, void* edx, UINT64 steamIDRemote)
+{{
+    (void)edx;
+    return 1;
+}}
+
+static int __fastcall vt_GetP2PSessionState(void* self, void* edx, UINT64 steamIDRemote, void* pState)
+{{
+    (void)edx;
+    if (pfn_relay_connected && pfn_relay_connected()) {{
+        if (pState) {{
+            memset(pState, 0, 32);
+            *(BYTE*)pState = 1;
+            *((BYTE*)pState + 4) = 1;
+        }}
+        return 1;
+    }}
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64, void*);
+    return ((fn_t)g_real_vt_GetP2PSessionState)(self, NULL, steamIDRemote, pState);
+}}
+
+static int __fastcall vt_AllowP2PPacketRelay(void* self, void* edx, int bAllow)
+{{
+    (void)edx;
+    return 1;
+}}
+
+static void* __fastcall wrapped_GetISteamNetworking(void* self, void* edx, int hUser, int hPipe, const char* ver) {{
+    (void)edx;
+    typedef void* (__fastcall *fn_t)(void*, void*, int, int, const char*);
+    void* net = ((fn_t)g_real_GetISteamNetworking)(self, NULL, hUser, hPipe, ver);
+#endif
+    if (net) {{
+        dlog("GetISteamNetworking(%s) = %p - patching vtable", ver, net);
+        void** vtable = *(void***)net;
+        DWORD old;
+        if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+            if (!g_real_vt_SendP2PPacket) g_real_vt_SendP2PPacket = vtable[0];
+            if (!g_real_vt_IsP2PPacketAvailable) g_real_vt_IsP2PPacketAvailable = vtable[1];
+            if (!g_real_vt_ReadP2PPacket) g_real_vt_ReadP2PPacket = vtable[2];
+            if (!g_real_vt_AcceptP2PSessionWithUser) g_real_vt_AcceptP2PSessionWithUser = vtable[3];
+            if (!g_real_vt_GetP2PSessionState) g_real_vt_GetP2PSessionState = vtable[6];
+            if (!g_real_vt_AllowP2PPacketRelay) g_real_vt_AllowP2PPacketRelay = vtable[7];
+            vtable[0] = (void*)vt_SendP2PPacket;
+            vtable[1] = (void*)vt_IsP2PPacketAvailable;
+            vtable[2] = (void*)vt_ReadP2PPacket;
+            vtable[3] = (void*)vt_AcceptP2PSessionWithUser;
+            vtable[6] = (void*)vt_GetP2PSessionState;
+            vtable[7] = (void*)vt_AllowP2PPacketRelay;
+            VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
+            dlog("ISteamNetworking vtable patched (6 P2P hooks)");
+        }}
+    }}
+    return net;
+}}
+
 // ISteamClient vtable: slot 9 = GetISteamUtils
 // ISteamUtils vtable: slot 9 = GetAppID
 #ifdef _WIN64
@@ -360,8 +569,11 @@ static void hook_steamclient_vtable(void* client) {{
         // Hook GetISteamUtils (slot 9)
         if (!g_real_GetISteamUtils) g_real_GetISteamUtils = vtable[9];
         vtable[9] = (void*)wrapped_GetISteamUtils;
+        // Hook GetISteamNetworking (slot 16)
+        if (!g_real_GetISteamNetworking) g_real_GetISteamNetworking = vtable[16];
+        vtable[16] = (void*)wrapped_GetISteamNetworking;
         VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
-        dlog("Hooked ISteamClient::GetISteamApps (slot 15) + GetISteamUtils (slot 9)");
+        dlog("Hooked ISteamClient: GetISteamApps(15) + GetISteamUtils(9) + GetISteamNetworking(16)");
     }}
 }}
 
@@ -664,8 +876,115 @@ static int __cdecl hooked_RestartAppIfNecessary(unsigned int appId) {{
     return 0;
 }}
 
-// ============ RELAY CLIENT ============
+// ============ P2P NETWORKING HOOKS (flat API — fallback for small-stub DLLs) ============
 
+// SendP2PPacket(ISteamNetworking* self, uint64 steamIDRemote, const void* pubData,
+//               uint32 cubData, int eP2PSendType, int nChannel)
+static BYTE g_sendp2p_orig[HOOK_SIZE]; static BYTE* g_sendp2p_func = NULL;
+static int __cdecl hooked_SendP2PPacket(void* self, UINT64 steamIDRemote,
+    const void* pubData, UINT32 cubData, int eP2PSendType, int nChannel)
+{{
+    if (pfn_relay_send && pfn_relay_connected && pfn_relay_connected()) {{
+        int ok = pfn_relay_send(steamIDRemote, pubData, cubData, nChannel);
+        dlog("SendP2PPacket(to=%llu, len=%u, ch=%d) -> relay: %s",
+             steamIDRemote, cubData, nChannel, ok ? "ok" : "fail");
+        return ok;
+    }}
+    // Fallback to original
+    if (g_sendp2p_func) {{
+        pmem(g_sendp2p_func, g_sendp2p_orig, HOOK_SIZE);
+        typedef int (__cdecl *fn_t)(void*, UINT64, const void*, UINT32, int, int);
+        int r = ((fn_t)g_sendp2p_func)(self, steamIDRemote, pubData, cubData, eP2PSendType, nChannel);
+        ihook(g_sendp2p_func, hooked_SendP2PPacket, g_sendp2p_orig, &g_sendp2p_func);
+        return r;
+    }}
+    return 0;
+}}
+
+// ReadP2PPacket(ISteamNetworking* self, void* pubDest, uint32 cubDest,
+//               uint32* pcubMsgSize, uint64* psteamIDRemote, int nChannel)
+static BYTE g_readp2p_orig[HOOK_SIZE]; static BYTE* g_readp2p_func = NULL;
+static int __cdecl hooked_ReadP2PPacket(void* self, void* pubDest, UINT32 cubDest,
+    UINT32* pcubMsgSize, UINT64* psteamIDRemote, int nChannel)
+{{
+    if (pfn_relay_recv && pfn_relay_connected && pfn_relay_connected()) {{
+        UINT32 out_len = 0;
+        UINT64 from_id = 0;
+        int ok = pfn_relay_recv(nChannel, &from_id, pubDest, cubDest, &out_len);
+        if (ok) {{
+            if (pcubMsgSize) *pcubMsgSize = out_len;
+            if (psteamIDRemote) *psteamIDRemote = from_id;
+            dlog("ReadP2PPacket(ch=%d) -> from=%llu len=%u", nChannel, from_id, out_len);
+        }}
+        return ok;
+    }}
+    if (g_readp2p_func) {{
+        pmem(g_readp2p_func, g_readp2p_orig, HOOK_SIZE);
+        typedef int (__cdecl *fn_t)(void*, void*, UINT32, UINT32*, UINT64*, int);
+        int r = ((fn_t)g_readp2p_func)(self, pubDest, cubDest, pcubMsgSize, psteamIDRemote, nChannel);
+        ihook(g_readp2p_func, hooked_ReadP2PPacket, g_readp2p_orig, &g_readp2p_func);
+        return r;
+    }}
+    return 0;
+}}
+
+// IsP2PPacketAvailable(ISteamNetworking* self, uint32* pcubMsgSize, int nChannel)
+static BYTE g_isp2p_orig[HOOK_SIZE]; static BYTE* g_isp2p_func = NULL;
+static int __cdecl hooked_IsP2PPacketAvailable(void* self, UINT32* pcubMsgSize, int nChannel)
+{{
+    if (pfn_relay_available && pfn_relay_connected && pfn_relay_connected()) {{
+        return pfn_relay_available(nChannel, pcubMsgSize);
+    }}
+    if (g_isp2p_func) {{
+        pmem(g_isp2p_func, g_isp2p_orig, HOOK_SIZE);
+        typedef int (__cdecl *fn_t)(void*, UINT32*, int);
+        int r = ((fn_t)g_isp2p_func)(self, pcubMsgSize, nChannel);
+        ihook(g_isp2p_func, hooked_IsP2PPacketAvailable, g_isp2p_orig, &g_isp2p_func);
+        return r;
+    }}
+    return 0;
+}}
+
+// AcceptP2PSessionWithUser(ISteamNetworking* self, uint64 steamIDRemote)
+static BYTE g_acceptp2p_orig[HOOK_SIZE]; static BYTE* g_acceptp2p_func = NULL;
+static int __cdecl hooked_AcceptP2PSessionWithUser(void* self, UINT64 steamIDRemote)
+{{
+    dlog("AcceptP2PSessionWithUser(%llu) -> true (auto-accept)", steamIDRemote);
+    return 1;
+}}
+
+// GetP2PSessionState(ISteamNetworking* self, uint64 steamIDRemote, void* pConnectionState)
+static BYTE g_getp2pstate_orig[HOOK_SIZE]; static BYTE* g_getp2pstate_func = NULL;
+static int __cdecl hooked_GetP2PSessionState(void* self, UINT64 steamIDRemote, void* pConnectionState)
+{{
+    if (pfn_relay_connected && pfn_relay_connected()) {{
+        // Fake a connected P2P session state
+        // P2PSessionState_t: bConnectionActive, bConnecting, eP2PSessionError, bUsingRelay,
+        //                    nBytesQueuedForSend, nPacketsQueuedForSend, nRemoteIP, nRemotePort
+        if (pConnectionState) {{
+            memset(pConnectionState, 0, 32);
+            *(BYTE*)pConnectionState = 1; // bConnectionActive = true
+            *((BYTE*)pConnectionState + 4) = 1; // bUsingRelay = true
+        }}
+        return 1;
+    }}
+    if (g_getp2pstate_func) {{
+        pmem(g_getp2pstate_func, g_getp2pstate_orig, HOOK_SIZE);
+        typedef int (__cdecl *fn_t)(void*, UINT64, void*);
+        int r = ((fn_t)g_getp2pstate_func)(self, steamIDRemote, pConnectionState);
+        ihook(g_getp2pstate_func, hooked_GetP2PSessionState, g_getp2pstate_orig, &g_getp2pstate_func);
+        return r;
+    }}
+    return 0;
+}}
+
+// AllowP2PPacketRelay(ISteamNetworking* self, bool bAllow)
+static BYTE g_allowp2p_orig[HOOK_SIZE]; static BYTE* g_allowp2p_func = NULL;
+static int __cdecl hooked_AllowP2PPacketRelay(void* self, int bAllow)
+{{
+    dlog("AllowP2PPacketRelay(%d) -> true", bAllow);
+    return 1;
+}}
 
 static int is_proxy_mode(void) {{
     char dir[MAX_PATH];
@@ -726,6 +1045,14 @@ static void hook_steam_api(HMODULE steam_api) {{
     TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievementDisplayAttribute", hooked_GetAchievementDisplayAttribute, g_getachdisplay_orig, g_getachdisplay_func, "GetAchievementDisplayAttribute")
     TRY_HOOK("SteamAPI_ISteamUserStats_IndicateAchievementProgress", hooked_IndicateAchievementProgress, g_indicateach_orig, g_indicateach_func, "IndicateAchievementProgress")
     TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievementAchievedPercent", hooked_GetAchievementAchievedPercent, g_getachachievedpct_orig, g_getachachievedpct_func, "GetAchievementAchievedPercent")
+
+    // P2P networking hooks (relay multiplayer)
+    TRY_HOOK("SteamAPI_ISteamNetworking_SendP2PPacket", hooked_SendP2PPacket, g_sendp2p_orig, g_sendp2p_func, "SendP2PPacket")
+    TRY_HOOK("SteamAPI_ISteamNetworking_ReadP2PPacket", hooked_ReadP2PPacket, g_readp2p_orig, g_readp2p_func, "ReadP2PPacket")
+    TRY_HOOK("SteamAPI_ISteamNetworking_IsP2PPacketAvailable", hooked_IsP2PPacketAvailable, g_isp2p_orig, g_isp2p_func, "IsP2PPacketAvailable")
+    TRY_HOOK("SteamAPI_ISteamNetworking_AcceptP2PSessionWithUser", hooked_AcceptP2PSessionWithUser, g_acceptp2p_orig, g_acceptp2p_func, "AcceptP2PSessionWithUser")
+    TRY_HOOK("SteamAPI_ISteamNetworking_GetP2PSessionState", hooked_GetP2PSessionState, g_getp2pstate_orig, g_getp2pstate_func, "GetP2PSessionState")
+    TRY_HOOK("SteamAPI_ISteamNetworking_AllowP2PPacketRelay", hooked_AllowP2PPacketRelay, g_allowp2p_orig, g_allowp2p_func, "AllowP2PPacketRelay")
 
 #undef TRY_HOOK
     dlog("Hook mode: %d hooked, %d skipped (too small). Stats dir: %s", hooked, skipped, g_stats_dir);
@@ -1180,8 +1507,13 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
             if (last_slash) *(last_slash + 1) = 0;
             strcat_s(rc_path, MAX_PATH, RELAY_DLL);
             HMODULE hRelay = LoadLibraryA(rc_path);
-            if (hRelay) dlog("Loaded %s", RELAY_DLL);
-            else dlog("%s not found (relay disabled)", RELAY_DLL);
+            if (hRelay) {{
+                g_relay_dll = hRelay;
+                resolve_relay_exports(hRelay);
+                dlog("Loaded %s with P2P relay support", RELAY_DLL);
+            }} else {{
+                dlog("%s not found (relay disabled)", RELAY_DLL);
+            }}
         }}
 
         dlog("Init complete");

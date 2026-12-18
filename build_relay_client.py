@@ -65,17 +65,104 @@ static SOCKET g_relay_sock = INVALID_SOCKET;
 static volatile LONG g_relay_connected = 0;
 static volatile LONG g_relay_init_done = 0;
 static volatile LONG g_wsa_started = 0;
-static HANDLE g_relay_thread = NULL;
-static CRITICAL_SECTION g_relay_cs;
-static volatile LONG g_relay_cs_inited = 0;
+static HANDLE g_worker_thread = NULL;
+static HANDLE g_recv_thread = NULL;
+static CRITICAL_SECTION g_send_cs;
+static CRITICAL_SECTION g_pkt_cs;
+static volatile LONG g_cs_inited = 0;
 static UINT64 g_my_steam_id = 0;
 static char g_persona_name[128] = "Player";
 
-static void relay_cs_init(void) {
-    if (InterlockedCompareExchange(&g_relay_cs_inited, 1, 0) == 0)
-        InitializeCriticalSection(&g_relay_cs);
+// ============================================================
+// P2P Packet ring buffer — incoming packets from relay server
+// ============================================================
+#define PKT_RING_SIZE 512
+#define PKT_MAX_DATA  (1024 * 64)
+
+typedef struct {
+    UINT64 from_steam_id;
+    int    channel;
+    UINT32 data_len;
+    BYTE   data[PKT_MAX_DATA];
+} P2PPacket;
+
+static P2PPacket g_pkt_ring[PKT_RING_SIZE];
+static volatile LONG g_pkt_write = 0;
+static volatile LONG g_pkt_read  = 0;
+
+static void cs_init(void) {
+    if (InterlockedCompareExchange(&g_cs_inited, 1, 0) == 0) {
+        InitializeCriticalSection(&g_send_cs);
+        InitializeCriticalSection(&g_pkt_cs);
+    }
 }
 
+static int pkt_ring_count(void) {
+    LONG w = g_pkt_write, r = g_pkt_read;
+    return (w >= r) ? (w - r) : (PKT_RING_SIZE - r + w);
+}
+
+static int pkt_ring_push(UINT64 from, int channel, const BYTE* data, UINT32 len) {
+    EnterCriticalSection(&g_pkt_cs);
+    LONG next = (g_pkt_write + 1) % PKT_RING_SIZE;
+    if (next == g_pkt_read) {
+        LeaveCriticalSection(&g_pkt_cs);
+        return 0; // full
+    }
+    P2PPacket* p = &g_pkt_ring[g_pkt_write];
+    p->from_steam_id = from;
+    p->channel = channel;
+    p->data_len = (len > PKT_MAX_DATA) ? PKT_MAX_DATA : len;
+    memcpy(p->data, data, p->data_len);
+    g_pkt_write = next;
+    LeaveCriticalSection(&g_pkt_cs);
+    return 1;
+}
+
+static int pkt_ring_peek(int channel, UINT32* out_size) {
+    EnterCriticalSection(&g_pkt_cs);
+    LONG r = g_pkt_read;
+    while (r != g_pkt_write) {
+        P2PPacket* p = &g_pkt_ring[r];
+        if (channel < 0 || p->channel == channel) {
+            if (out_size) *out_size = p->data_len;
+            LeaveCriticalSection(&g_pkt_cs);
+            return 1;
+        }
+        r = (r + 1) % PKT_RING_SIZE;
+    }
+    LeaveCriticalSection(&g_pkt_cs);
+    return 0;
+}
+
+static int pkt_ring_pop(int channel, UINT64* from, BYTE* buf, UINT32 buf_size, UINT32* out_len) {
+    EnterCriticalSection(&g_pkt_cs);
+    LONG r = g_pkt_read;
+    LONG prev = -1;
+    while (r != g_pkt_write) {
+        P2PPacket* p = &g_pkt_ring[r];
+        if (channel < 0 || p->channel == channel) {
+            if (from) *from = p->from_steam_id;
+            UINT32 copy = (p->data_len < buf_size) ? p->data_len : buf_size;
+            if (buf) memcpy(buf, p->data, copy);
+            if (out_len) *out_len = copy;
+            // Remove by shifting read pointer (only works for head)
+            if (r == g_pkt_read) {
+                g_pkt_read = (r + 1) % PKT_RING_SIZE;
+            }
+            LeaveCriticalSection(&g_pkt_cs);
+            return 1;
+        }
+        prev = r;
+        r = (r + 1) % PKT_RING_SIZE;
+    }
+    LeaveCriticalSection(&g_pkt_cs);
+    return 0;
+}
+
+// ============================================================
+// Relay network I/O
+// ============================================================
 static int relay_send_raw(const BYTE* data, int len) {
     if (g_relay_sock == INVALID_SOCKET) return 0;
     int sent = 0;
@@ -89,13 +176,13 @@ static int relay_send_raw(const BYTE* data, int len) {
 
 static int relay_send_msg(BYTE msg_type, const BYTE* payload, int payload_len) {
     if (g_relay_sock == INVALID_SOCKET) return 0;
-    relay_cs_init();
-    EnterCriticalSection(&g_relay_cs);
+    cs_init();
+    EnterCriticalSection(&g_send_cs);
     BYTE hdr[5];
     *(DWORD*)hdr = (DWORD)payload_len;
     hdr[4] = msg_type;
     int ok = relay_send_raw(hdr, 5) && relay_send_raw(payload, payload_len);
-    LeaveCriticalSection(&g_relay_cs);
+    LeaveCriticalSection(&g_send_cs);
     return ok;
 }
 
@@ -144,7 +231,6 @@ static int relay_connect(void) {
         return 0;
     }
 
-    // Non-blocking connect with 5s timeout
     u_long nonblock = 1;
     ioctlsocket(g_relay_sock, FIONBIO, &nonblock);
     connect(g_relay_sock, result->ai_addr, (int)result->ai_addrlen);
@@ -172,10 +258,9 @@ static int relay_connect(void) {
         return 0;
     }
 
-    // Back to blocking with recv timeout
     nonblock = 0;
     ioctlsocket(g_relay_sock, FIONBIO, &nonblock);
-    DWORD recv_timeout = 10000;
+    DWORD recv_timeout = 30000;
     setsockopt(g_relay_sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&recv_timeout, sizeof(recv_timeout));
 
     rlog("TCP connected to %s:%d", g_relay_host, g_relay_port);
@@ -185,7 +270,6 @@ static int relay_connect(void) {
 static void resolve_steam_id(void) {
     if (g_my_steam_id != 0) return;
 
-    // Try flat API from steam_api64.dll / steam_api.dll
     const char* names[] = {"steam_api64.dll", "steam_api.dll", NULL};
     for (int i = 0; names[i]; i++) {
         HMODULE sa = GetModuleHandleA(names[i]);
@@ -204,7 +288,6 @@ static void resolve_steam_id(void) {
                 rlog("Flat API GetSteamID crashed, using fallback");
             }
         }
-        // Try to get persona name too
         typedef const char* (__cdecl *pn_t)(void);
         pn_t pGetName = (pn_t)GetProcAddress(sa, "SteamAPI_ISteamFriends_GetPersonaName");
         if (pGetName) {
@@ -217,7 +300,6 @@ static void resolve_steam_id(void) {
         }
     }
 
-    // Fallback: pseudo-unique ID
     g_my_steam_id = (UINT64)GetCurrentProcessId() ^ ((UINT64)GetTickCount() << 32);
     rlog("Using fallback SteamID: %llu", g_my_steam_id);
 }
@@ -229,7 +311,6 @@ static int relay_register(void) {
         g_my_steam_id, g_real_appid, g_persona_name);
     if (!relay_send_json(json)) return 0;
 
-    // Read response
     BYTE hdr[5];
     if (!relay_recv_full(hdr, 5)) return 0;
     DWORD plen = *(DWORD*)hdr;
@@ -244,6 +325,61 @@ static int relay_register(void) {
     return ok;
 }
 
+// ============================================================
+// Receiver thread — reads incoming relay messages into ring buf
+// ============================================================
+static DWORD WINAPI relay_recv_thread(LPVOID param) {
+    (void)param;
+    rlog("Receiver thread started");
+    while (g_relay_connected && g_relay_enabled) {
+        BYTE hdr[5];
+        if (!relay_recv_full(hdr, 5)) {
+            if (!g_relay_enabled) break;
+            rlog("Recv header failed, disconnecting");
+            relay_disconnect();
+            break;
+        }
+        DWORD plen = *(DWORD*)hdr;
+        BYTE mtype = hdr[4];
+
+        if (plen > 1024 * 1024) {
+            rlog("Oversized message %u, disconnecting", plen);
+            relay_disconnect();
+            break;
+        }
+
+        BYTE* payload = (BYTE*)malloc(plen);
+        if (!payload) { relay_disconnect(); break; }
+        if (!relay_recv_full(payload, plen)) {
+            free(payload);
+            if (!g_relay_enabled) break;
+            rlog("Recv payload failed");
+            relay_disconnect();
+            break;
+        }
+
+        if (mtype == RELAY_MSG_GAMEDATA && plen > 12) {
+            // Game data: [8 bytes from_steamid] [4 bytes channel] [data...]
+            UINT64 from_id = *(UINT64*)payload;
+            int channel = *(int*)(payload + 8);
+            UINT32 data_len = plen - 12;
+            pkt_ring_push(from_id, channel, payload + 12, data_len);
+            rlog("Recv P2P: from=%llu ch=%d len=%u (queue=%d)",
+                 from_id, channel, data_len, pkt_ring_count());
+        } else if (mtype == RELAY_MSG_CONTROL) {
+            // Control message (heartbeat ack, lobby response, etc.)
+            payload[plen < 4095 ? plen : 4095] = 0;
+            rlog("Recv control: %s", (char*)payload);
+        }
+        free(payload);
+    }
+    rlog("Receiver thread exiting");
+    return 0;
+}
+
+// ============================================================
+// Worker thread — connect, register, heartbeat
+// ============================================================
 static DWORD WINAPI relay_worker_thread(LPVOID param) {
     (void)param;
     rlog("Worker thread started (server=%s:%d)", g_relay_host, g_relay_port);
@@ -266,6 +402,9 @@ static DWORD WINAPI relay_worker_thread(LPVOID param) {
                 rlog("CONNECTED and registered (SteamID=%llu, AppID=%u)",
                      g_my_steam_id, g_real_appid);
 
+                // Start receiver thread
+                g_recv_thread = CreateThread(NULL, 0, relay_recv_thread, NULL, 0, NULL);
+
                 // Heartbeat loop
                 while (g_relay_connected && g_relay_enabled) {
                     Sleep(25000);
@@ -275,21 +414,13 @@ static DWORD WINAPI relay_worker_thread(LPVOID param) {
                         relay_disconnect();
                         break;
                     }
-                    BYTE hdr[5];
-                    if (relay_recv_full(hdr, 5)) {
-                        DWORD plen = *(DWORD*)hdr;
-                        if (plen <= 4096) {
-                            char* buf = (char*)malloc(plen + 1);
-                            if (buf) {
-                                relay_recv_full((BYTE*)buf, plen);
-                                free(buf);
-                            }
-                        }
-                    } else {
-                        rlog("Heartbeat ack timeout, reconnecting...");
-                        relay_disconnect();
-                        break;
-                    }
+                }
+
+                // Wait for receiver to exit
+                if (g_recv_thread) {
+                    WaitForSingleObject(g_recv_thread, 3000);
+                    CloseHandle(g_recv_thread);
+                    g_recv_thread = NULL;
                 }
             } else {
                 rlog("Register failed");
@@ -311,10 +442,57 @@ static void CALLBACK relay_init_timer_callback(PVOID param, BOOLEAN fired) {
 
     rlog("Init timer fired, resolving SteamID...");
     resolve_steam_id();
-    relay_cs_init();
+    cs_init();
     rlog("Starting relay worker...");
-    g_relay_thread = CreateThread(NULL, 0, relay_worker_thread, NULL, 0, NULL);
-    if (!g_relay_thread) rlog("Failed to create worker thread");
+    g_worker_thread = CreateThread(NULL, 0, relay_worker_thread, NULL, 0, NULL);
+    if (!g_worker_thread) rlog("Failed to create worker thread");
+}
+
+// ============================================================
+// Exported API — called by OnlineFix hooks
+// ============================================================
+
+__declspec(dllexport) int __cdecl relay_is_connected(void) {
+    return (int)g_relay_connected;
+}
+
+__declspec(dllexport) UINT64 __cdecl relay_get_steam_id(void) {
+    return g_my_steam_id;
+}
+
+// Send a P2P packet via relay. channel is included in the wire format.
+__declspec(dllexport) int __cdecl relay_send_p2p(UINT64 target_steam_id,
+    const void* data, UINT32 data_len, int channel)
+{
+    if (!g_relay_connected) return 0;
+    // Wire: [8 bytes target] [4 bytes channel] [data]
+    UINT32 total = 12 + data_len;
+    BYTE* buf = (BYTE*)malloc(total);
+    if (!buf) return 0;
+    *(UINT64*)buf = target_steam_id;
+    *(int*)(buf + 8) = channel;
+    memcpy(buf + 12, data, data_len);
+    int ok = relay_send_msg(RELAY_MSG_GAMEDATA, buf, total);
+    free(buf);
+    if (ok) rlog("Send P2P: to=%llu ch=%d len=%u", target_steam_id, channel, data_len);
+    return ok;
+}
+
+// Check if a P2P packet is available. channel -1 = any channel.
+__declspec(dllexport) int __cdecl relay_p2p_available(int channel, UINT32* out_size) {
+    return pkt_ring_peek(channel, out_size);
+}
+
+// Read a P2P packet. Returns 1 if read, 0 if none. channel -1 = any.
+__declspec(dllexport) int __cdecl relay_recv_p2p(int channel,
+    UINT64* from_steam_id, void* buf, UINT32 buf_size, UINT32* out_len)
+{
+    return pkt_ring_pop(channel, from_steam_id, (BYTE*)buf, buf_size, out_len);
+}
+
+// Send a control/lobby JSON message
+__declspec(dllexport) int __cdecl relay_send_control(const char* json_str) {
+    return relay_send_json(json_str);
 }
 
 __declspec(dllexport) HANDLE WINAPI relay_dummy_export(void) { return NULL; }
@@ -324,7 +502,6 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hInst);
 
-        // Find our path
         char dll_path[MAX_PATH];
         GetModuleFileNameA(hInst, dll_path, MAX_PATH);
         char* bs = strrchr(dll_path, '\\');
@@ -337,13 +514,11 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
             GetCurrentDirectoryA(MAX_PATH, dir);
         }
 
-        // Open log
         snprintf(g_log_path, MAX_PATH, "%s\\relay_client.log", dir);
         g_log = fopen(g_log_path, "w");
         rlog("RelayClient DLL loaded");
         rlog("Path: %s", dll_path);
 
-        // Read config from OnlineFix.ini
         char ini_path[MAX_PATH];
         snprintf(ini_path, MAX_PATH, "%s\\OnlineFix.ini", dir);
         g_real_appid = GetPrivateProfileIntA("Main", "RealAppId", 0, ini_path);
@@ -355,7 +530,6 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
         rlog("Config: RealAppId=%u, FakeAppId=%u", g_real_appid, g_fake_appid);
         rlog("Relay: Server=%s, Port=%d, Enabled=%d", g_relay_host, g_relay_port, g_relay_enabled);
 
-        // Schedule relay init after 10s delay (let game + Steam init first)
         if (g_relay_enabled) {
             HANDLE timer = NULL;
             CreateTimerQueueTimer(&timer, NULL, relay_init_timer_callback,
@@ -368,6 +542,10 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_DETACH) {
         g_relay_enabled = 0;
         relay_disconnect();
+        if (g_worker_thread) {
+            WaitForSingleObject(g_worker_thread, 3000);
+            CloseHandle(g_worker_thread);
+        }
         if (g_wsa_started) WSACleanup();
         if (g_log) { fclose(g_log); g_log = NULL; }
     }
@@ -395,7 +573,17 @@ def build(arch="x64"):
 
     # Write .def file with CreateThread export (used by proxy import patching)
     def_path = BUILD_DIR / f"relay_client{suffix}.def"
-    def_path.write_text("EXPORTS\n    CreateThread=relay_dummy_export\n", encoding="utf-8")
+    def_path.write_text(
+        "EXPORTS\n"
+        "    CreateThread=relay_dummy_export\n"
+        "    relay_is_connected\n"
+        "    relay_get_steam_id\n"
+        "    relay_send_p2p\n"
+        "    relay_p2p_available\n"
+        "    relay_recv_p2p\n"
+        "    relay_send_control\n",
+        encoding="utf-8"
+    )
 
     cmd = f'"{vcvars}" {arch_flag} >nul 2>&1 && cl /nologo /O2 /LD /GS- /Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib advapi32.lib ws2_32.lib'
     print(f"[*] Compiling {dll_name} ({arch})...")
