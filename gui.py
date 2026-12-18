@@ -203,6 +203,21 @@ def detect_injection_method(exe_path, game_dir):
     steamapi_path = find_steamapi_dll(game_dir, arch)
     steamapi_in_subdir = steamapi_path is not None and steamapi_path.parent != Path(game_dir)
 
+    # Detect Unity Mono games (have *_Data/Managed/ with Steamworks.NET)
+    is_unity_mono = False
+    game_dir_path = Path(game_dir)
+    for d in game_dir_path.iterdir():
+        if d.is_dir() and d.name.endswith("_Data"):
+            managed = d / "Managed"
+            if managed.is_dir():
+                steamworks = list(managed.glob("*steamworks*"))
+                if steamworks:
+                    is_unity_mono = True
+                    break
+
+    # Unity Mono games validate AppID before SteamAPI_Init — need delayed fake AppID
+    needs_delay_appid = is_unity_mono
+
     result = {
         "arch": arch,
         "imports": imports,
@@ -217,6 +232,8 @@ def detect_injection_method(exe_path, game_dir):
         "steamapi_in_subdir": steamapi_in_subdir,
         "is_dotnet": is_dotnet,
         "is_selfcontained_dotnet": is_selfcontained_dotnet,
+        "is_unity_mono": is_unity_mono,
+        "needs_delay_appid": needs_delay_appid,
     }
 
     has_steam = result["imports_steamapi"] or result["steamapi_exists"]
@@ -332,6 +349,7 @@ class PatchBuilderApp:
         self._unpacked_exe_path = None
         self._steamapi_path = None
         self._reference_patch_dir = None
+        self._needs_delay_appid = False
 
         self._setup_styles()
 
@@ -669,8 +687,11 @@ class PatchBuilderApp:
             self.oep_rva.set("")
             self.log(f"  Steamstub DRM: NO\n", "ok")
 
-        # Store steamapi path for proxy build
+        # Store steamapi path and delay flag for deploy
         self._steamapi_path = info.get("steamapi_path")
+        self._needs_delay_appid = info.get("needs_delay_appid", False)
+        if self._needs_delay_appid:
+            self.log(f"  Unity Mono: DelayFakeAppId will be enabled\n", "info")
         if info.get("steamapi_in_subdir") and self._steamapi_path:
             self.log(f"  steam_api DLL: {self._steamapi_path} (Unity subdirectory)\n", "info")
         elif self._steamapi_path:
@@ -1836,7 +1857,8 @@ class PatchBuilderApp:
             relay_server = self.relay_server.get() if hasattr(self, 'relay_server') else "127.0.0.1"
             relay_port = self.relay_port.get() if hasattr(self, 'relay_port') else "1337"
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
+            delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
             self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
 
@@ -2039,7 +2061,8 @@ class PatchBuilderApp:
             relay_server = self.relay_server.get() if hasattr(self, 'relay_server') else "127.0.0.1"
             relay_port = self.relay_port.get() if hasattr(self, 'relay_port') else "1337"
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
+            delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
             (game_dir / "steam_appid.txt").write_text(fake_id, encoding="ascii")
 

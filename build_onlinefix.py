@@ -109,6 +109,8 @@ void* __cdecl fwd_{name}(
 static FILE* g_log = NULL;
 static DWORD g_real_appid = 4001890;
 static DWORD g_fake_appid = 480;
+static BOOL g_delay_fake_appid = FALSE;
+static BOOL g_fake_appid_applied = FALSE;
 static HMODULE g_real_sc = NULL;
 static char g_our_path[MAX_PATH] = {{0}};
 static char g_real_sc_path[MAX_PATH] = {{0}};
@@ -650,10 +652,15 @@ static const char* hooked_GetAchievementDisplayAttribute(void* iface,
     return "";
 }}
 
+// Forward declaration
+static void apply_fake_appid(void);
+
 // Hook SteamAPI_RestartAppIfNecessary - block it
 static BYTE g_restart_orig[HOOK_SIZE]; static BYTE* g_restart_func = NULL;
 static int __cdecl hooked_RestartAppIfNecessary(unsigned int appId) {{
     dlog("SteamAPI_RestartAppIfNecessary(%u) - blocked", appId);
+    // Switch to fake AppID now - game's own check has passed, SteamAPI_Init is next
+    if (g_delay_fake_appid) apply_fake_appid();
     return 0;
 }}
 
@@ -730,6 +737,18 @@ static void __cdecl hk_Steam_TerminateGameConnection(unsigned int gameIPAddress,
     dlog("Steam_TerminateGameConnection(%u, %u) - BLOCKED (prevents DNS crash)", gameIPAddress, gamePort);
 }}
 
+// Switch env to fake AppID (480) right before Steam uses it
+static void apply_fake_appid(void) {{
+    if (g_fake_appid_applied) return;
+    g_fake_appid_applied = TRUE;
+    char appid_str[32];
+    snprintf(appid_str, sizeof(appid_str), "%u", g_fake_appid);
+    SetEnvironmentVariableA("SteamAppId", appid_str);
+    SetEnvironmentVariableA("SteamGameId", appid_str);
+    SetEnvironmentVariableA("SteamOverlayGameId", appid_str);
+    dlog("Delayed AppID switch: now SteamAppId=%s", appid_str);
+}}
+
 // Hook CreateInterface in the real steamclient64.dll
 static BYTE g_ci_orig[HOOK_SIZE]; static BYTE* g_ci_func = NULL;
 static volatile LONG g_ci_hooked = 0;
@@ -751,6 +770,8 @@ static void* __cdecl hk_real_CreateInterface(const char* name, int* returnCode) 
 
 static void hook_steamclient_ci(HMODULE sc) {{
     if (InterlockedCompareExchange(&g_ci_hooked, 1, 0) != 0) return;
+    // Switch to fake AppID now (before Steam reads it)
+    if (g_delay_fake_appid) apply_fake_appid();
     BYTE* fn = (BYTE*)GetProcAddress(sc, "CreateInterface");
     if (fn) {{
         ihook(fn, hk_real_CreateInterface, g_ci_orig, &g_ci_func);
@@ -853,6 +874,15 @@ static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
         dlog("steamclient64.dll loaded at %p (passthrough)", r);
         g_real_sc = r;
         hook_steamclient_ci(r);
+    }}
+    // Fallback: check if steamclient appeared (might be loaded by another thread)
+    if (g_delay_fake_appid && !g_fake_appid_applied) {{
+        HMODULE sc = GetModuleHandleA(STEAMCLIENT_DLL);
+        if (sc && !g_real_sc) {{
+            dlog("steamclient64.dll detected at %p (missed load)", sc);
+            g_real_sc = sc;
+            hook_steamclient_ci(sc);
+        }}
     }}
     return r;
 }}
@@ -1056,11 +1086,19 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         snprintf(ini_path, MAX_PATH, "%s\\\\OnlineFix.ini", dir);
         g_real_appid = GetPrivateProfileIntA("Main", "RealAppId", 4001890, ini_path);
         g_fake_appid = GetPrivateProfileIntA("Main", "FakeAppId", 480, ini_path);
-        dlog("Config: RealAppId=%u, FakeAppId=%u", g_real_appid, g_fake_appid);
+        g_delay_fake_appid = GetPrivateProfileIntA("Misc", "DelayFakeAppId", 0, ini_path);
+        dlog("Config: RealAppId=%u, FakeAppId=%u, DelayFakeAppId=%d", g_real_appid, g_fake_appid, g_delay_fake_appid);
 
         // Set environment for Steam
         char appid_str[32];
-        snprintf(appid_str, sizeof(appid_str), "%u", g_fake_appid);
+        if (g_delay_fake_appid) {{
+            // Set real AppID first so game's own check passes
+            // Switch to fake when steamclient loads (before SteamAPI_Init uses it)
+            snprintf(appid_str, sizeof(appid_str), "%u", g_real_appid);
+            dlog("DelayFakeAppId: setting SteamAppId=%s (real) until steamclient loads", appid_str);
+        }} else {{
+            snprintf(appid_str, sizeof(appid_str), "%u", g_fake_appid);
+        }}
         SetEnvironmentVariableA("SteamAppId", appid_str);
         SetEnvironmentVariableA("SteamGameId", appid_str);
         SetEnvironmentVariableA("SteamOverlayGameId", appid_str);
