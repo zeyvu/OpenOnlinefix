@@ -1,6 +1,6 @@
 # OpenOnlineFix — Continuation Guide
 
-**Last updated: 2026-12-19**  
+**Last updated: 2026-12-19 (session 2)**  
 This guide explains the full architecture, known issues, relay server system, and how to continue development on another Claude account or with a local LLM (Ollama).
 
 ---
@@ -17,13 +17,11 @@ but with relay support). It's a DLL proxy/hook toolchain that lets Steam games u
 Project: https://github.com/zeyvu/OpenOnlinefix
 Local path: D:\ooo\decompiled\python_reconstruction
 
-Read docs/PROJECT_BRIEF.md first — it has the full architecture, current state, 
-what works, what's broken, and all technical rules.
-
-Then read docs/CONTINUATION_GUIDE.md for detailed crash history and protocol specs.
+Read docs/CONTINUATION_GUIDE.md first — it has the full architecture, current state, 
+crash history, protocol specs, and all technical rules.
 
 Key build scripts (Python generates C, compiles with MSVC):
-- build_onlinefix.py: Core Steam API hooks DLL
+- build_onlinefix.py: Core Steam API hooks DLL (the main one)
 - build_relay_client.py: Separate relay client DLL (connects to custom relay server)
 - build_steamapi_proxy.py: Steam API proxy for .NET games
 - build_winmm_proxy.py: DLL loader (winmm.dll proxy)
@@ -32,23 +30,47 @@ Key build scripts (Python generates C, compiles with MSVC):
 Reference files in other-ofme-games/ — original patches for 6 games to compare against.
 
 CURRENT STATE (2026-12-19):
-- 9 games patched and working (single player confirmed, multiplayer hooks installed)
-- Relay multiplayer CONFIRMED working on Moon Sweepers (2 players, real lobby join)
-- OnlineFix64.dll has: GetProcAddress trampoline, 5-byte short JMP hooks, vtable hooks 
+- 10 games patched and launching (single player confirmed)
+- Relay multiplayer CONFIRMED working on 3 games: Moon Sweepers, How to Fish, Stardew Valley
+- 4 games online-incompatible: Raft & Valheim (PlayFab auth), Bread & Fred (EOS), Defilade (GodotSteam)
+- OnlineFix64.dll features: GetProcAddress trampoline, 5-byte short JMP hooks, vtable hooks 
   for ISteamMatchmaking (17), ISteamNetworking (6 P2P), ISteamUser, ISteamFriends, 
   ISteamUtils, ISteamApps. ManualDispatch callback injection. Real SteamID resolution.
-  SteamAPI_Init re-hooking. Rich presence. Deferred set_steam_id. Real lobby join.
+  SteamAPI_Init + SteamInternal_SteamAPI_Init + SteamAPI_IsSteamRunning hooks.
+  RestartAppIfNecessary calls real function with fake AppID.
+  Re-hooking after steamclient integrity checks. Rich presence. Deferred set_steam_id.
+  Real lobby join (relay for discovery only, then join host's REAL Steam lobby).
+
+RELAY MULTIPLAYER RESULTS:
+  WORKING (3): Moon Sweepers (IL2CPP), How to Fish (Unity Mono), Stardew Valley (.NET 6)
+  INCOMPATIBLE (4): Raft (PlayFab), Valheim (PlayFab), Bread & Fred (EOS error 7000), 
+                    Defilade (GodotSteam lobby error 15)
+  NOT YET TESTED (3): Factorio, Terraria, Teardown
+  NOT COMPATIBLE (3): Bodycam (EAC+EOS), PEAK (GDK), Hearts of Iron 4 (needs Paradox launcher)
+
+WHY SOME GAMES DON'T WORK ONLINE:
+  Games that use third-party multiplayer backends (PlayFab, EOS, Photon) authenticate the 
+  Steam session ticket server-side. The server sees AppID 480 (Spacewar) instead of the 
+  real game's AppID and rejects it. This cannot be fixed with client-side hooks.
+  Quick check: search game directory for PlayFab.dll, EOSSDK*.dll, Photon*.dll.
 
 CURRENT PRIORITIES:
-1. Test relay multiplayer on ALL other games (not just Moon Sweepers)
-2. How to Fish — reinstalled, needs fresh patch and test
+1. Test relay multiplayer on remaining clean games (Factorio, Terraria, Teardown)
+2. Fix Teardown multiplayer (lobby confirm button stuck — may need RunCallbacks pumping)
 3. Collect per-game relay patterns for GUI auto-detection improvements
+4. Test 2-player relay on Stardew Valley (lobby creation confirmed, need 2nd PC test)
 
-Games: Moon Sweepers, Stardew Valley, Factorio, Teardown, Bread & Fred, 
-       Terraria, Project Zomboid, Raft, Valheim, How to Fish
+CRITICAL RULES:
+- Relay client is in SEPARATE DLL (RelayClient64.dll) — NOT inside OnlineFix64.dll
+- NEVER call WSAStartup/connect in DllMain — use CreateTimerQueueTimer for delayed init
+- NEVER use ihook on InitRelayNetworkAccess or GetRelayNetworkStatus (< 14 bytes)
+- Always use __fastcall with dummy edx for x86 vtable hooks
+- INI files MUST be ASCII (no UTF-8 BOM)
+- Games must be launched from CLI (cd to game dir, then ./Game.exe), NOT via `start ""`
+- Relay server must be running: python relay_server.py (port 1337)
+- OnlineFix.ini [Relay] Server= must be 127.0.0.1 for local testing, LAN IP for 2-PC testing
 
-Read the docs before making changes. The build system, relay protocol, and all technical 
-constraints are documented there.
+Read the full CONTINUATION_GUIDE.md before making changes.
 ```
 
 ---
@@ -269,15 +291,30 @@ ISteamNetworkingUtils:
 
 | Issue | Cause | Solution |
 |-------|-------|----------|
+| Raft "online not available" | PlayFab auth rejects Spacewar (480) tickets | NOT FIXABLE — server-side auth check |
+| Valheim "online not available" | PlayFab auth rejects Spacewar (480) tickets | NOT FIXABLE — server-side auth check |
+| Bread & Fred error 7000 | EOS (Epic Online Services) multiplayer | NOT FIXABLE — server-side auth |
+| Defilade lobby error 15 | GodotSteam + Family Sharing + Godot 4.7 | Needs deeper GodotSteam integration |
+| Teardown lobby stuck | Confirm button greyed out, no RunCallbacks ticks | May need RunCallbacks pumping fix |
 | Terraria hangs with Spacewar | ManualDispatch callbacks have wrong m_nGameID | Callback patching in proxy mode |
-| How to Fish crashes consistently | Was game environment corruption from repeated testing. Clean deploy with new relay-enabled DLL needed | Clean deploy done 2026-12-17, needs testing |
-| How to Fish "Application load error" | Steamstub DRM blocks direct launch | EXE-swap with Steamless-unpacked version |
-| Bread & Fred error 7000 | No relay server for multiplayer matchmaking | Relay client now integrated, relay_server.py running on :1337, needs testing |
 | .NET games fail with hook mode | mscoree.dll-only imports, winmm not loaded | Auto-detect .NET -> force proxy mode |
+| Games crash with `start ""` | Windows `start` command sets wrong working dir | Launch from CLI: cd to game dir, ./Game.exe |
 | Steam re-downloads patched files | Steam-managed game detects modified DLLs | Set "Only update when I launch it" in Steam |
 | crashpad_handler.exe freezes restart | Sentry crash reporter persists between runs | Kill in pre-deploy cleanup |
-| Double browse bug in GUI | Game directory sometimes needs two selections | Known Tkinter focus issue |
 | SteamOverlay x86 | Hardcoded "SteamOverlay64" strings in x86 build | Need to fix string references |
+
+### Third-Party Multiplayer Backends (NOT FIXABLE)
+
+Games using these backends authenticate Steam tickets server-side. The server sees AppID 480 (Spacewar) and rejects it. No client-side fix possible:
+
+| Backend | DLL to look for | Games affected |
+|---------|----------------|----------------|
+| PlayFab | PlayFab.dll | Raft, Valheim |
+| EOS (Epic) | EOSSDK-Win64-Shipping.dll | Bread & Fred |
+| Photon | Photon.dll | PEAK |
+| GodotSteam | libgodotsteam.*.dll | Defilade (also has lobby permission issues) |
+
+**Quick check**: `find <game_dir> -name "PlayFab*" -o -name "EOSSDK*" -o -name "Photon*"` — if any match, online multiplayer likely won't work.
 
 ### How to Fish Crash Investigation
 
@@ -303,17 +340,29 @@ ISteamNetworkingUtils:
 4. **Build without ANY relay references**: Even the comment/stub might affect compilation
 5. **Check for ghost ws2_32 dependency**: Run `dumpbin /imports OnlineFix64.dll` to verify ws2_32.dll is NOT listed
 
-### Unsolved Problems
+### Current Issues
 
-1. **Steam Relay "Not Connected"**: Needs relay client integration (see above). The relay server works but the client can't be integrated into OnlineFix64.dll without crashing the game.
+1. **Third-party MP backends**: PlayFab (Raft, Valheim), EOS (Bread & Fred), GodotSteam (Defilade) — server-side auth rejects Spacewar tickets. NOT FIXABLE with client hooks.
 
-2. **Spacewar + Steam + Unity**: Some Unity games crash intermittently when running as Spacewar (480) with Steam open. Race condition in UnityPlayer.dll init + Steam overlay injection.
+2. **Teardown lobby creation stuck**: Confirm button greyed out with spinner. No RunCallbacks ticks in log. Game uses ManualDispatch but ticks aren't flowing to the create session dialog. Needs investigation.
 
-3. **Unity DLL loading order**: Unity loads native plugins from `*_Data/Plugins/x86_64/` BEFORE winmm.dll proxy loads OnlineFix64.dll. **Fix implemented**: `try_load_steam_api_fallback()` searches Unity Plugins paths.
+3. **Defilade lobby error 15 (AccessDenied)**: GodotSteam calls SteamInternal_SteamAPI_Init (which we now hook), but CreateLobby still fails. May be Family Sharing restriction, or GodotSteam resolves steam_api64.dll imports at load time bypassing our inline hooks.
 
-4. **DllMain loader lock**: Threads created during DLL_PROCESS_ATTACH are deadlocked. **Fix**: do critical work directly in DllMain.
+4. **SteamOverlay x86**: Hardcoded "SteamOverlay64" strings in x86 build.
 
-5. **SteamOverlay x86**: Hardcoded "SteamOverlay64" strings in x86 build.
+### Solved Issues (for reference)
+
+1. **Steam Relay "Not Connected"**: SOLVED — relay client is a separate DLL (RelayClient64.dll) that connects to our relay server on port 1337.
+
+2. **Unity DLL loading order**: SOLVED — `try_load_steam_api_fallback()` searches Unity Plugins paths.
+
+3. **DllMain loader lock**: SOLVED — critical work done directly in DllMain, no threads.
+
+4. **GodotSteam "Steam is not running"**: SOLVED — Added hook for SteamAPI_IsSteamRunning (always returns true).
+
+5. **SteamInternal_SteamAPI_Init not hooked**: SOLVED — Added dedicated hook with parameter-preserving trampoline for GodotSteam/newer engines.
+
+6. **Steam auto-detecting game instead of Spacewar**: PARTIALLY SOLVED — RestartAppIfNecessary now calls real function with fake AppID 480. Works for some games but not Defilade.
 
 ---
 
@@ -355,55 +404,9 @@ If game crashes:
 
 ### On Another Claude Account
 
-Provide this context to the new Claude session:
+Use the Quick Start section above — it has the full current state. Just copy-paste it into a new Claude Code session.
 
-```
-I have a Steam patch tool project at https://github.com/zeyvu/OpenOnlinefix
-The project is at D:\ooo\decompiled\python_reconstruction on this machine.
-
-Clone the repo and read:
-1. docs/CONTINUATION_GUIDE.md for full technical details and crash history
-2. docs/RELAY_SERVER.md for relay server design
-3. docs/TECHNICAL_REFERENCE.md for decompilation reference
-
-The tool patches Steam games for multiplayer by hooking Steam API functions.
-It runs as Spacewar (AppID 480) so patched users can find each other.
-
-Key files:
-- gui.py: Main GUI application with auto-detection
-- build_onlinefix.py: OnlineFix DLL builder (Steam API hooks, achievements, stats)
-- build_steamapi_proxy.py: Steam API proxy for .NET games (ManualDispatch patching)
-- build_stubdrm.py: Steamstub DRM bypass
-- build_winmm_proxy.py: winmm.dll proxy loader
-- relay_server.py: Custom relay server (replaces online-fix.me:1337) -- WORKING
-
-Current game status (2026-12-17):
-- Terraria: WORKS (proxy mode, x86, ManualDispatch patching) — needs retest with RelayClient.dll
-- Stardew Valley: WORKS (proxy mode, x64) — needs retest with RelayClient64.dll
-- Teardown: BROKEN — Steamstub DRM blocking launch, needs EXE-swap or working StubDRM
-- How to Fish: BROKEN — crashes consistently, needs fresh game reinstall
-- Bread & Fred: Launches OK but error 7000 on multiplayer (needs relay)
-- Factorio: NOT YET TESTED with our patch
-
-PRIORITY TASKS (in order):
-1. Fix Teardown DRM: Use Steamless to unpack EXE (EXE-swap approach)
-2. Test Bread & Fred multiplayer with RelayClient64.dll + relay_server.py running
-3. Test Terraria + Stardew Valley with new separate RelayClient DLL
-4. How to Fish: Fresh reinstall then clean deploy
-5. Phase 3: ISteamNetworkingSockets vtable hooks to route game traffic through relay
-6. Fix SteamOverlay x86 hardcoded strings
-
-CRITICAL RULES:
-- Relay client is in SEPARATE DLL (RelayClient64.dll) — NOT inside OnlineFix64.dll
-- NEVER call WSAStartup/connect in DllMain — use CreateTimerQueueTimer for delayed init
-- NEVER use ihook on InitRelayNetworkAccess or GetRelayNetworkStatus (< 14 bytes, corrupts adjacent code)
-- Always use __fastcall with dummy edx for x86 vtable hooks
-- INI files MUST be ASCII (no UTF-8 BOM)
-- Always test with multiple games after every change
-- Prefer EXE-swap over runtime StubDRM for Steamstub DRM
-
-Please read the full CONTINUATION_GUIDE.md before making changes.
-```
+The key difference: a new Claude account won't have the memory files from this session. The Quick Start block plus docs/CONTINUATION_GUIDE.md contain everything needed.
 
 ### On Ollama (Local LLM)
 
