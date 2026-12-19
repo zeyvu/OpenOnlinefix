@@ -99,7 +99,8 @@ Enabled=1
 
 | Game | Mode | Arch | Status | Notes |
 |------|------|------|--------|-------|
-| Moon Sweepers | Hook | x64 | ✅ Works | IL2CPP / ManualDispatch, relay multiplayer confirmed working |
+| Moon Sweepers | Hook | x64 | ✅ Works | IL2CPP / ManualDispatch, relay multiplayer confirmed |
+| How to Fish | Hook | x64 | ✅ Works | Unity Mono, StubDRM bypass, relay multiplayer confirmed |
 | Stardew Valley | Hook | x64 | ✅ Works | Standard hook mode |
 | Factorio | Hook | x64 | ✅ Works | Standard hook mode |
 | Teardown | Hook | x64 | ✅ Works | Steamstub DRM, PE import patching |

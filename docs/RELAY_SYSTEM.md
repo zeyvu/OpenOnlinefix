@@ -178,6 +178,7 @@ For ManualDispatch games, OnlineFix injects callbacks by:
 ### Confirmed Working
 
 - **Moon Sweepers**: Two players connected via relay public lobby, joined real Steam lobby, gameplay working with 0-1ms ping.
+- **How to Fish**: Two players connected via relay public lobby + Spacewar invite. Unity Mono game with StubDRM bypass (reference StubDRM64.dll 101KB).
 
 ---
 
