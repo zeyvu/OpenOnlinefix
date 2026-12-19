@@ -104,7 +104,7 @@ Enabled=1
 | Stardew Valley | Hook | x64 | ✅ Works | Standard hook mode |
 | Factorio | Hook | x64 | ✅ Works | Standard hook mode |
 | Teardown | Hook | x64 | ✅ Works | Steamstub DRM, PE import patching |
-| Bread & Fred | Hook | x64 | ✅ Works | Standard hook mode |
+| Bread & Fred | Hook | x64 | ✅ Works | EOS multiplayer (error 7000) — single player/local co-op only |
 | Terraria | Proxy | x86 | ✅ Works | .NET game, ManualDispatch callback patching |
 | Project Zomboid | Hook | x64 | ✅ Works | Java game, standard hook mode |
 | Raft | Proxy | x64 | ✅ Works | Unity Mono, StubDRM bypass |

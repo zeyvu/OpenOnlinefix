@@ -2240,6 +2240,9 @@ static void __cdecl hooked_RunCallbacks(void) {{
     LONG c = InterlockedIncrement(&g_runcb_count);
     if (c <= 3 || (c % 300) == 0) dlog("RunCallbacks tick #%ld", c);
     try_patch_mm_vtable();
+    // Pump relay on every RunCallbacks tick (games that don't use ManualDispatch)
+    if (pfn_relay_pump) pfn_relay_pump();
+    process_relay_control();
     dispatch_fake_callbacks();
     hook_cs_init();
     EnterCriticalSection(&g_hook_cs);
