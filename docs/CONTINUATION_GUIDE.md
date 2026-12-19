@@ -1,6 +1,6 @@
 # OpenOnlineFix — Continuation Guide
 
-**Last updated: 2026-12-17**  
+**Last updated: 2026-12-19**  
 This guide explains the full architecture, known issues, relay server system, and how to continue development on another Claude account or with a local LLM (Ollama).
 
 ---
@@ -31,20 +31,21 @@ Key build scripts (Python generates C, compiles with MSVC):
 
 Reference files in other-ofme-games/ — original patches for 6 games to compare against.
 
-CURRENT PRIORITIES:
-1. Fix Teardown DRM bypass (Steamstub .bind section — try EXE-swap with Steamless)
-2. Test Bread & Fred multiplayer with relay (error 7000)
-3. Test Stardew Valley + Terraria with new separate RelayClient DLL
-4. How to Fish needs fresh game reinstall then clean patch deploy
-5. Phase 3: ISteamNetworkingSockets vtable hooks to route game traffic through relay
+CURRENT STATE (2026-12-19):
+- 9 games patched and working (single player confirmed, multiplayer hooks installed)
+- Relay multiplayer CONFIRMED working on Moon Sweepers (2 players, real lobby join)
+- OnlineFix64.dll has: GetProcAddress trampoline, 5-byte short JMP hooks, vtable hooks 
+  for ISteamMatchmaking (17), ISteamNetworking (6 P2P), ISteamUser, ISteamFriends, 
+  ISteamUtils, ISteamApps. ManualDispatch callback injection. Real SteamID resolution.
+  SteamAPI_Init re-hooking. Rich presence. Deferred set_steam_id. Real lobby join.
 
-Games to test:
-- Teardown: C:\Games\teardown\steamapps\common\Teardown (x64, Steamstub DRM)
-- Bread & Fred: C:\Games\breadandfred\steamapps\common\Bread__Fred (x64, hook mode)
-- Factorio: C:\Games\factorio\steamapps\common\Factorio\bin\x64 (x64, hook mode)
-- Stardew Valley: C:\Games\stardewvalley\steamapps\common\Stardew_Valley (x64, proxy mode)
-- Terraria: C:\Games\terraria\steamapps\common\Terraria (x86, proxy mode)
-- How to Fish: D:\howtoofish\steamapps\common\How to Fish\How to Fish (x64, hook mode)
+CURRENT PRIORITIES:
+1. Test relay multiplayer on ALL other games (not just Moon Sweepers)
+2. How to Fish — reinstalled, needs fresh patch and test
+3. Collect per-game relay patterns for GUI auto-detection improvements
+
+Games: Moon Sweepers, Stardew Valley, Factorio, Teardown, Bread & Fred, 
+       Terraria, Project Zomboid, Raft, Valheim, How to Fish
 
 Read the docs before making changes. The build system, relay protocol, and all technical 
 constraints are documented there.

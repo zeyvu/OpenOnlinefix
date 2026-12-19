@@ -75,57 +75,31 @@ python relay_server.py --host 0.0.0.0 --port 1337 --debug
 
 ---
 
-## Current State (2026-12-17)
+## Current State (2026-12-19)
 
 ### What Works
-- **OnlineFix64.dll** (199KB): All Steam API hooks working — AppID spoofing, ownership bypass, local achievements/stats storage, LoadLibrary interception, ISteamClient/ISteamApps vtable patching, steamclient64.dll CreateInterface hooking
-- **RelayClient64.dll** (158KB): Separate DLL, TCP connects to relay server successfully, timer-delayed init, WSAStartup from worker thread (not DllMain)
-- **Proxy mode**: Working for .NET games with ManualDispatch callback patching (m_nGameID fix for callbacks 1101/1102/1108)
-- **relay_server.py**: Working async TCP server — registration, rooms, lobbies, heartbeat, binary data relay
-- **Build system**: All scripts compile both x64 and x86 variants
+- **OnlineFix64.dll** (242KB): Full Steam API hooking — GetProcAddress trampoline, 5-byte short JMP hooks, vtable hooking for ISteamMatchmaking (17 hooks), ISteamNetworking (6 P2P hooks), ISteamUser, ISteamFriends, ISteamUtils, ISteamApps. ManualDispatch callback injection. Real SteamID resolution. Rich presence for friend invites. Deferred set_steam_id. SteamAPI_Init re-hooking after steamclient64.dll integrity checks.
+- **RelayClient64.dll** (160KB): Separate DLL, TCP connects to relay server, timer-delayed init, heartbeats, game data forwarding.
+- **Relay multiplayer**: Lobby discovery via relay (filtered by real AppID), real Steam lobby join for native P2P networking. Confirmed working on Moon Sweepers (2 players, 0-1ms ping).
+- **Proxy mode**: Working for .NET games with ManualDispatch callback patching
+- **relay_server.py**: Async TCP server — registration, rooms, lobbies, heartbeat, metadata, real lobby ID propagation
+- **Build system**: All scripts compile with MSVC (`cl.exe`)
+- **9 games patched and working** (see game matrix below)
 
-### What Needs Fixing
+### What Needs Testing
 
-#### 1. Teardown — Steamstub DRM issue
-**Status**: Crashes with "Application load error V:0000065432" (hook mode) or 0xc000007b (proxy mode)  
-**Root cause**: Game EXE has `.bind` section (Steamstub DRM). Our `StubDRM64.dll` doesn't bypass it correctly. The original online-fix.me StubDRM64.dll (101KB, in `other-ofme-games/teardown/`) works but only with the original proxy approach.  
-**What to try**: 
-- EXE-swap approach: Use Steamless to unpack the EXE, rename original to `.drm_backup`
-- Or: Use the original online-fix.me StubDRM64.dll from the reference files  
-**Game path**: `C:\Games\teardown\steamapps\common\Teardown`  
-**AppID**: 1167630
+#### 1. Relay multiplayer on other games
+**Status**: Only confirmed on Moon Sweepers. Need to test lobby discovery + real lobby join on all 9 patched games.
+**Games to test**: Stardew Valley, Factorio, Teardown, Bread & Fred, Terraria, Project Zomboid, Raft, Valheim, How to Fish
 
-#### 2. How to Fish — Crashes on launch
-**Status**: Crashes within 20-35 seconds regardless of configuration  
-**Root cause**: Unknown — crashes even with original online-fix.me DLLs. Likely corrupted game install.  
-**What to try**: Fresh game reinstall, then deploy clean patch  
-**Game path**: `D:\howtoofish\steamapps\common\How to Fish\How to Fish`  
-**AppID**: 4001890  
-**Notes**: Unity game, x64, has Steamstub (needs unpacked EXE)
+#### 2. How to Fish — Reinstalled, needs fresh test
+**Status**: Previously crashed. Freshly reinstalled, needs clean patch and testing.
+**Game path**: On this PC (recently reinstalled)
+**AppID**: 4001890
+**Notes**: Unity game, x64, has Steamstub (needs EXE-swap)
 
-#### 3. Bread & Fred — Error 7000 on multiplayer
-**Status**: Game launches fine with hooks, but multiplayer gives error 7000  
-**Root cause**: No relay connection — needs RelayClient64.dll + running relay server  
-**What to try**: Deploy with RelayClient64.dll in dlllist.txt, run relay_server.py, test multiplayer  
-**Game path**: `C:\Games\breadandfred\steamapps\common\Bread__Fred`  
-**AppID**: 1436350  
-**EXE name**: `Bread&Fred.exe`
-
-#### 4. Stardew Valley & Terraria — Need testing with RelayClient
-**Status**: Previously worked without relay, need to verify with new separate RelayClient DLL  
-**Stardew**: `C:\Games\stardewvalley\steamapps\common\Stardew_Valley` (proxy mode, x64, AppID 413150)  
-**Terraria**: `C:\Games\terraria\steamapps\common\Terraria` (proxy mode, x86, AppID 105600)
-
-#### 5. PE Import Patching — May corrupt DLLs
-**Status**: Manual PE import patching (adds DLL imports to proxy) may produce 0xc000007b errors  
-**Root cause**: The manual `.ofpat` section PE patcher in `build_steamapi_proxy.py` might corrupt the binary when adding multiple imports  
-**What to try**: Install LIEF (`pip install lief`) for proper PE manipulation, or verify the manual patcher with more testing
-
-#### 6. ISteamNetworkingSockets hooks (Phase 3)
-**Status**: Not implemented yet  
-**Purpose**: Route actual game multiplayer traffic through our relay server  
-**Key functions**: CreateListenSocketP2P, ConnectP2P, SendMessageToConnection, ReceiveMessagesOnConnection  
-**IMPORTANT**: Must use vtable patching, NOT inline hooks (ihook). InitRelayNetworkAccess and GetRelayNetworkStatus are < 14 bytes — ihook overwrites adjacent code and crashes.
+#### 3. Cross-game relay lobbies
+**Status**: Need to verify that two different games don't see each other's lobbies (AppID filtering)
 
 ---
 
@@ -196,14 +170,18 @@ One DLL per line, loaded in order by winmm.dll proxy. x86 versions drop the "64"
 
 ## Reference: Game Architectures
 
-| Game | Arch | Mode | DRM | EXE |
-|------|------|------|-----|-----|
-| Teardown | x64 | Hook or Proxy | Steamstub (.bind) | teardown.exe |
-| How to Fish | x64 | Hook | Steamstub (.bind) | How to Fish.exe |
-| Bread & Fred | x64 | Hook | None | Bread&Fred.exe |
-| Factorio | x64 | Hook | None | factorio.exe (in bin/x64/) |
-| Stardew Valley | x64 | Proxy | None | Stardew Valley.exe |
-| Terraria | x86 | Proxy | None | Terraria.exe |
+| Game | Arch | Mode | DRM | Status | Notes |
+|------|------|------|-----|--------|-------|
+| Moon Sweepers | x64 | Hook | None | ✅ Working | IL2CPP, ManualDispatch, relay multiplayer confirmed |
+| Stardew Valley | x64 | Hook | None | ✅ Working | Standard hook mode |
+| Factorio | x64 | Hook | None | ✅ Working | Standard hook mode |
+| Teardown | x64 | Hook | Steamstub | ✅ Working | PE import patching, EXE-swap |
+| Bread & Fred | x64 | Hook | None | ✅ Working | Standard hook mode |
+| Terraria | x86 | Proxy | None | ✅ Working | .NET, ManualDispatch |
+| Project Zomboid | x64 | Hook | None | ✅ Working | Java game |
+| Raft | x64 | Proxy | None | ✅ Working | Unity Mono, StubDRM |
+| Valheim | x64 | Hook | None | ✅ Working | Unity Mono, DelayFakeAppId |
+| How to Fish | x64 | Hook | Steamstub | ⚠️ Needs test | Reinstalled, needs fresh patch |
 
 ## Reference: Relay Protocol
 
