@@ -9,3 +9,7 @@ __pycache__/
 *.exe.unpacked.exe
 *.drm_backup
 *.log
+*.tmp.*
+archive/
+other-ofme-games/
+steamless_work/

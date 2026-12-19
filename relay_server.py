@@ -232,6 +232,14 @@ class RelayServer:
                         if player.app_id in self.rooms:
                             self.rooms[player.app_id].discard(old_id)
                             self.rooms[player.app_id].add(new_id)
+                        # Update lobby host_steam_id and players dict
+                        if player.lobby_id and player.lobby_id in self.lobbies:
+                            lobby = self.lobbies[player.lobby_id]
+                            if old_id in lobby.players:
+                                del lobby.players[old_id]
+                                lobby.players[new_id] = player
+                            if lobby.host_steam_id == old_id:
+                                lobby.host_steam_id = new_id
                         log.info(f"Player {player.name} SteamID updated: "
                                  f"{old_id} -> {new_id}")
 
@@ -263,13 +271,19 @@ class RelayServer:
                 lobbies = []
                 for lid, lobby in self.lobbies.items():
                     if lobby.app_id == player.app_id:
-                        lobbies.append({
+                        entry = {
                             'lobby_id': lid,
                             'name': lobby.name,
                             'host': lobby.host_steam_id,
                             'players': len(lobby.players),
                             'max_players': lobby.max_players
-                        })
+                        }
+                        # Flatten metadata into top-level for simpler C parsing
+                        if hasattr(lobby, 'metadata'):
+                            for mk, mv in lobby.metadata.items():
+                                if mk not in entry:
+                                    entry[mk] = mv
+                        lobbies.append(entry)
                 await self.send_control(writer, {
                     'type': 'lobby_list',
                     'lobbies': lobbies
@@ -308,6 +322,17 @@ class RelayServer:
                         'type': 'lobby_join_failed',
                         'reason': 'full' if lobby else 'not_found'
                     })
+
+        elif msg_type == 'lobby_data':
+            lobby_id = data.get('lobby_id', '')
+            key = data.get('key', '')
+            value = data.get('value', '')
+            if lobby_id in self.lobbies and key:
+                if not hasattr(self.lobbies[lobby_id], 'metadata'):
+                    self.lobbies[lobby_id].metadata = {}
+                self.lobbies[lobby_id].metadata[key] = value
+                if key == 'name':
+                    self.lobbies[lobby_id].name = value
 
         elif msg_type == 'lobby_leave':
             if player and player.lobby_id:

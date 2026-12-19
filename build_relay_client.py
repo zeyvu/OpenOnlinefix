@@ -295,8 +295,8 @@ static int relay_connect(void) {
     FD_ZERO(&wset);
     FD_SET(g_relay_sock, &wset);
     struct timeval tv;
-    tv.tv_sec = 5;
-    tv.tv_usec = 0;
+    tv.tv_sec = 0;
+    tv.tv_usec = 500000; // 500ms timeout (called from game thread, must not block long)
     int sel = select(0, NULL, &wset, NULL, &tv);
     if (sel <= 0) {
         rlog("Connect timeout to %s:%d", g_relay_host, g_relay_port);
@@ -381,129 +381,107 @@ static int relay_register(void) {
 }
 
 // ============================================================
-// Receiver thread — reads incoming relay messages into ring buf
+// Non-blocking poll — reads available data from socket
+// Called from relay_pump() on game thread, no threads needed
 // ============================================================
-static DWORD WINAPI relay_recv_thread(LPVOID param) {
-    (void)param;
-    rlog("Receiver thread started");
-    while (g_relay_connected && g_relay_enabled) {
-        BYTE hdr[5];
-        if (!relay_recv_full(hdr, 5)) {
-            if (!g_relay_enabled) break;
-            rlog("Recv header failed, disconnecting");
+static BYTE g_recv_buf[1024 * 1024 + 5];
+static UINT32 g_recv_buf_len = 0;
+static DWORD g_last_heartbeat = 0;
+static DWORD g_last_connect_attempt = 0;
+
+static void relay_poll_recv(void) {
+    if (g_relay_sock == INVALID_SOCKET || !g_relay_connected) return;
+
+    // Set non-blocking for poll
+    u_long nb = 1;
+    ioctlsocket(g_relay_sock, FIONBIO, &nb);
+
+    // Read as much as available
+    for (int rounds = 0; rounds < 32; rounds++) {
+        UINT32 space = sizeof(g_recv_buf) - g_recv_buf_len;
+        if (space == 0) break;
+        int r = recv(g_relay_sock, (char*)(g_recv_buf + g_recv_buf_len), (int)space, 0);
+        if (r > 0) {
+            g_recv_buf_len += r;
+        } else if (r == 0) {
+            rlog("Connection closed by server");
             relay_disconnect();
+            g_recv_buf_len = 0;
+            return;
+        } else {
+            int err = WSAGetLastError();
+            if (err != WSAEWOULDBLOCK) {
+                rlog("recv error %d, disconnecting", err);
+                relay_disconnect();
+                g_recv_buf_len = 0;
+            }
             break;
         }
-        DWORD plen = *(DWORD*)hdr;
-        BYTE mtype = hdr[4];
+    }
 
+    // Parse complete messages from buffer: [4 byte len][1 byte type][payload]
+    while (g_recv_buf_len >= 5) {
+        DWORD plen = *(DWORD*)g_recv_buf;
         if (plen > 1024 * 1024) {
             rlog("Oversized message %u, disconnecting", plen);
             relay_disconnect();
-            break;
+            g_recv_buf_len = 0;
+            return;
         }
+        if (g_recv_buf_len < 5 + plen) break; // incomplete message
 
-        BYTE* payload = (BYTE*)malloc(plen);
-        if (!payload) { relay_disconnect(); break; }
-        if (!relay_recv_full(payload, plen)) {
-            free(payload);
-            if (!g_relay_enabled) break;
-            rlog("Recv payload failed");
-            relay_disconnect();
-            break;
-        }
+        BYTE mtype = g_recv_buf[4];
+        BYTE* payload = g_recv_buf + 5;
 
         if (mtype == RELAY_MSG_GAMEDATA && plen > 12) {
-            // Game data: [8 bytes from_steamid] [4 bytes channel] [data...]
             UINT64 from_id = *(UINT64*)payload;
             int channel = *(int*)(payload + 8);
             UINT32 data_len = plen - 12;
             pkt_ring_push(from_id, channel, payload + 12, data_len);
-            rlog("Recv P2P: from=%llu ch=%d len=%u (queue=%d)",
-                 from_id, channel, data_len, pkt_ring_count());
+            rlog("Recv P2P: from=%llu ch=%d len=%u", from_id, channel, data_len);
         } else if (mtype == RELAY_MSG_CONTROL) {
-            payload[plen < 4095 ? plen : 4095] = 0;
-            rlog("Recv control: %s", (char*)payload);
-            // Skip heartbeat_ack, push everything else to the control ring
-            if (!strstr((char*)payload, "heartbeat_ack")) {
-                ctrl_ring_push((char*)payload, plen);
+            char ctrl_buf[4096];
+            UINT32 clen = (plen < 4095) ? plen : 4095;
+            memcpy(ctrl_buf, payload, clen);
+            ctrl_buf[clen] = 0;
+            rlog("Recv control: %s", ctrl_buf);
+            if (!strstr(ctrl_buf, "heartbeat_ack")) {
+                ctrl_ring_push(ctrl_buf, clen);
             }
         }
-        free(payload);
+
+        // Shift buffer
+        UINT32 consumed = 5 + plen;
+        g_recv_buf_len -= consumed;
+        if (g_recv_buf_len > 0) memmove(g_recv_buf, g_recv_buf + consumed, g_recv_buf_len);
     }
-    rlog("Receiver thread exiting");
-    return 0;
 }
 
-// ============================================================
-// Worker thread — connect, register, heartbeat
-// ============================================================
-static DWORD WINAPI relay_worker_thread(LPVOID param) {
-    (void)param;
-    rlog("Worker thread started (server=%s:%d)", g_relay_host, g_relay_port);
-
-    while (g_relay_enabled) {
-        if (!g_wsa_started) {
-            WSADATA wsa;
-            if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-                rlog("WSAStartup failed");
-                Sleep(10000);
-                continue;
-            }
-            InterlockedExchange(&g_wsa_started, 1);
-            rlog("WSAStartup OK");
+// Blocking connect+register (called once, with timeout)
+static int relay_connect_and_register(void) {
+    if (!g_wsa_started) {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+            rlog("WSAStartup failed");
+            return 0;
         }
-
-        if (relay_connect()) {
-            if (relay_register()) {
-                InterlockedExchange(&g_relay_connected, 1);
-                rlog("CONNECTED and registered (SteamID=%llu, AppID=%u)",
-                     g_my_steam_id, g_real_appid);
-
-                // Start receiver thread
-                g_recv_thread = CreateThread(NULL, 0, relay_recv_thread, NULL, 0, NULL);
-
-                // Heartbeat loop
-                while (g_relay_connected && g_relay_enabled) {
-                    Sleep(25000);
-                    if (!g_relay_connected || !g_relay_enabled) break;
-                    if (!relay_send_json("{\"type\":\"heartbeat\"}")) {
-                        rlog("Heartbeat send failed, reconnecting...");
-                        relay_disconnect();
-                        break;
-                    }
-                }
-
-                // Wait for receiver to exit
-                if (g_recv_thread) {
-                    WaitForSingleObject(g_recv_thread, 3000);
-                    CloseHandle(g_recv_thread);
-                    g_recv_thread = NULL;
-                }
-            } else {
-                rlog("Register failed");
-                relay_disconnect();
-            }
-        }
-        if (!g_relay_enabled) break;
-        rlog("Will retry in 15s...");
-        Sleep(15000);
+        InterlockedExchange(&g_wsa_started, 1);
+        rlog("WSAStartup OK");
     }
-    rlog("Worker thread exiting");
-    return 0;
-}
 
-static void CALLBACK relay_init_timer_callback(PVOID param, BOOLEAN fired) {
-    (void)param; (void)fired;
-    if (InterlockedCompareExchange(&g_relay_init_done, 1, 0) != 0) return;
-    if (!g_relay_enabled) { rlog("Disabled in config, not starting"); return; }
-
-    rlog("Init timer fired, resolving SteamID...");
     resolve_steam_id();
     cs_init();
-    rlog("Starting relay worker...");
-    g_worker_thread = CreateThread(NULL, 0, relay_worker_thread, NULL, 0, NULL);
-    if (!g_worker_thread) rlog("Failed to create worker thread");
+
+    if (!relay_connect()) return 0;
+    if (!relay_register()) {
+        relay_disconnect();
+        return 0;
+    }
+
+    InterlockedExchange(&g_relay_connected, 1);
+    g_last_heartbeat = GetTickCount();
+    rlog("CONNECTED and registered (SteamID=%llu, AppID=%u)", g_my_steam_id, g_real_appid);
+    return 1;
 }
 
 // ============================================================
@@ -516,6 +494,35 @@ __declspec(dllexport) int __cdecl relay_is_connected(void) {
 
 __declspec(dllexport) UINT64 __cdecl relay_get_steam_id(void) {
     return g_my_steam_id;
+}
+
+// Called by OnlineFix from game thread — handles connect, recv, heartbeat
+// No threads needed. Safe to call frequently (rate-limits internally).
+__declspec(dllexport) void __cdecl relay_pump(void) {
+    if (!g_relay_enabled) return;
+
+    if (!g_relay_connected) {
+        // Rate limit connection attempts (every 5 seconds)
+        DWORD now = GetTickCount();
+        if (now - g_last_connect_attempt < 5000 && g_last_connect_attempt != 0) return;
+        g_last_connect_attempt = now;
+        rlog("Pump: attempting connect...");
+        relay_connect_and_register();
+        return;
+    }
+
+    // Poll for incoming messages (non-blocking)
+    relay_poll_recv();
+
+    // Send heartbeat every 25 seconds
+    DWORD now = GetTickCount();
+    if (now - g_last_heartbeat > 25000) {
+        g_last_heartbeat = now;
+        if (!relay_send_json("{\"type\":\"heartbeat\"}")) {
+            rlog("Heartbeat failed, disconnecting");
+            relay_disconnect();
+        }
+    }
 }
 
 // Send a P2P packet via relay. channel is included in the wire format.
@@ -594,10 +601,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
         rlog("Relay: Server=%s, Port=%d, Enabled=%d", g_relay_host, g_relay_port, g_relay_enabled);
 
         if (g_relay_enabled) {
-            HANDLE timer = NULL;
-            CreateTimerQueueTimer(&timer, NULL, relay_init_timer_callback,
-                                  NULL, 10000, 0, WT_EXECUTEONLYONCE);
-            rlog("Timer scheduled (10s delay)");
+            rlog("Relay enabled, waiting for pump calls from OnlineFix");
         }
 
         rlog("Init complete");
@@ -605,10 +609,6 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_DETACH) {
         g_relay_enabled = 0;
         relay_disconnect();
-        if (g_worker_thread) {
-            WaitForSingleObject(g_worker_thread, 3000);
-            CloseHandle(g_worker_thread);
-        }
         if (g_wsa_started) WSACleanup();
         if (g_log) { fclose(g_log); g_log = NULL; }
     }
@@ -641,6 +641,7 @@ def build(arch="x64"):
         "    CreateThread=relay_dummy_export\n"
         "    relay_is_connected\n"
         "    relay_get_steam_id\n"
+        "    relay_pump\n"
         "    relay_send_p2p\n"
         "    relay_p2p_available\n"
         "    relay_recv_p2p\n"
