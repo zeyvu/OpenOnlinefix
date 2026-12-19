@@ -97,18 +97,39 @@ Enabled=1
 
 ## Tested Games
 
-| Game | Mode | Arch | Status | Notes |
+### Working (patch + single player confirmed)
+
+| Game | Mode | Arch | Engine | Status | Notes |
+|------|------|------|--------|--------|-------|
+| Moon Sweepers | Hook | x64 | Unity IL2CPP | ✅ Relay MP confirmed | ManualDispatch, 2 players tested |
+| How to Fish | Hook | x64 | Unity Mono | ✅ Relay MP confirmed | StubDRM bypass, 2 players tested |
+| Stardew Valley | Hook | x64 | .NET | ✅ Works | Standard hook mode |
+| Factorio | Hook | x64 | Custom | ✅ Works | Standard hook mode |
+| Teardown | Hook | x64 | Custom | ✅ Works | Steamstub DRM, PE import patching |
+| Terraria | Proxy | x86 | .NET | ✅ Works | ManualDispatch callback patching |
+| Project Zomboid | Hook | x64 | Java | ✅ Works | Must launch via .bat, not EXE |
+| Raft | Proxy | x64 | Unity Mono | ✅ Works | StubDRM bypass |
+| Valheim | Hook | x64 | Unity Mono | ✅ Works | DelayFakeAppId timing |
+
+### Patch works, online multiplayer limited
+
+| Game | Mode | Arch | Engine | Issue |
 |------|------|------|--------|-------|
-| Moon Sweepers | Hook | x64 | ✅ Works | IL2CPP / ManualDispatch, relay multiplayer confirmed |
-| How to Fish | Hook | x64 | ✅ Works | Unity Mono, StubDRM bypass, relay multiplayer confirmed |
-| Stardew Valley | Hook | x64 | ✅ Works | Standard hook mode |
-| Factorio | Hook | x64 | ✅ Works | Standard hook mode |
-| Teardown | Hook | x64 | ✅ Works | Steamstub DRM, PE import patching |
-| Bread & Fred | Hook | x64 | ✅ Works | EOS multiplayer (error 7000) — single player/local co-op only |
-| Terraria | Proxy | x86 | ✅ Works | .NET game, ManualDispatch callback patching |
-| Project Zomboid | Hook | x64 | ✅ Works | Java game, standard hook mode |
-| Raft | Proxy | x64 | ✅ Works | Unity Mono, StubDRM bypass |
-| Valheim | Hook | x64 | ✅ Works | Unity Mono, DelayFakeAppId timing |
+| Bread & Fred | Hook | x64 | Unity Mono | Multiplayer uses EOS (Epic Online Services), error 7000. Local co-op works |
+| Hearts of Iron IV | Proxy | x64 | Clausewitz | Paradox launcher required. Game works with patch but exits without launcher |
+
+### Not tested yet
+
+| Game | Arch | Engine | Notes |
+|------|------|--------|-------|
+| Defilade | x64 | Godot | Imports winmm.dll, standard hook mode should work |
+
+### Not compatible
+
+| Game | Arch | Reason |
+|------|------|--------|
+| Bodycam | x64 | Unreal Engine 5 + EasyAntiCheat + EOS. Different approach entirely |
+| PEAK | x64 | Microsoft GDK (Xbox/MS Store), not Steam. Uses wdapp + xsapi.dll |
 
 ## Patching Patterns
 
