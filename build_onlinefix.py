@@ -1990,13 +1990,20 @@ static const char* hooked_GetAchievementDisplayAttribute(void* iface,
 // Forward declaration
 static void apply_fake_appid(void);
 
-// Hook SteamAPI_RestartAppIfNecessary - block it
+// Hook SteamAPI_RestartAppIfNecessary - call real with fake AppID to register as Spacewar
 static BYTE g_restart_orig[HOOK_SIZE]; static BYTE* g_restart_func = NULL;
 static int __cdecl hooked_RestartAppIfNecessary(unsigned int appId) {{
-    dlog("SteamAPI_RestartAppIfNecessary(%u) - blocked", appId);
-    // Switch to fake AppID now - game's own check has passed, SteamAPI_Init is next
+    dlog("SteamAPI_RestartAppIfNecessary(%u) -> calling real with fake AppID %u", appId, g_fake_appid);
     if (g_delay_fake_appid) apply_fake_appid();
-    return 0;
+    // Unhook, call real with fake AppID (480), no re-hook needed (called once)
+    typedef int (__cdecl *fn_t)(unsigned int);
+    DWORD old;
+    VirtualProtect(g_restart_func, HOOK_SIZE, PAGE_EXECUTE_READWRITE, &old);
+    memcpy(g_restart_func, g_restart_orig, HOOK_SIZE);
+    VirtualProtect(g_restart_func, HOOK_SIZE, old, &old);
+    int r = ((fn_t)g_restart_func)(g_fake_appid);
+    dlog("SteamAPI_RestartAppIfNecessary real returned %d (forced 0)", r);
+    return 0; // Never restart
 }}
 
 // ============ P2P NETWORKING HOOKS (flat API — fallback for small-stub DLLs) ============
@@ -2407,8 +2414,14 @@ static int __cdecl hooked_ManualDispatch_GetAPICallResult(INT32 hSteamPipe, UINT
 // Forward declarations for variables defined later (SteamAPI_Init hook + GPA hook)
 static BYTE g_init_orig[HOOK_SIZE]; static BYTE* g_init_func = NULL;
 static BYTE* g_init_trampoline = NULL; // non-NULL when using 5-byte short hook
+static BYTE g_sint_orig[HOOK_SIZE]; static BYTE* g_sint_func = NULL;
+static BYTE* g_sint_trampoline = NULL;
+static BYTE g_isr_orig[HOOK_SIZE]; static BYTE* g_isr_func = NULL;
 static volatile LONG g_skip_gpa_redirect = 0;
 static int __cdecl hooked_SteamAPI_Init(void);
+static int __cdecl hooked_SteamInternal_Init(const char* versions, void* errMsg);
+static int __cdecl hooked_IsSteamRunning(void);
+static void post_steam_init(void);
 static void reapply_hook_if_removed(BYTE* func, void* hook_fn, const char* name);
 
 static void hook_steam_api(HMODULE steam_api) {{
@@ -2521,6 +2534,52 @@ static void hook_steam_api(HMODULE steam_api) {{
                 g_init_func = fn;
                 dlog("Hooked SteamAPI_InitFlat (5-byte short JMP, trampoline=%p)", g_init_trampoline);
                 hooked++;
+            }}
+        }}
+#endif
+    }}
+
+    // Hook SteamInternal_SteamAPI_Init (GodotSteam and newer engines call this instead of InitFlat)
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamInternal_SteamAPI_Init");
+    if (fn) {{
+        if (fn_size_ok(fn, HOOK_SIZE)) {{
+            ihook(fn, hooked_SteamInternal_Init, g_sint_orig, &g_sint_func);
+            dlog("Hooked SteamInternal_SteamAPI_Init (14-byte inline)");
+            hooked++;
+        }}
+#ifdef _WIN64
+        else {{
+            g_sint_trampoline = install_short_hook(fn, (void*)hooked_SteamInternal_Init);
+            if (g_sint_trampoline) {{
+                g_sint_func = fn;
+                dlog("Hooked SteamInternal_SteamAPI_Init (5-byte short JMP, trampoline=%p)", g_sint_trampoline);
+                hooked++;
+            }} else {{
+                dlog("FAILED SteamInternal_SteamAPI_Init hook");
+                skipped++;
+            }}
+        }}
+#endif
+    }}
+
+    // Hook SteamAPI_IsSteamRunning — always return true (games check this before init)
+    fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_IsSteamRunning");
+    if (fn) {{
+        if (fn_size_ok(fn, HOOK_SIZE)) {{
+            ihook(fn, hooked_IsSteamRunning, g_isr_orig, &g_isr_func);
+            dlog("Hooked SteamAPI_IsSteamRunning (14-byte inline)");
+            hooked++;
+        }}
+#ifdef _WIN64
+        else {{
+            BYTE* tramp = install_short_hook(fn, (void*)hooked_IsSteamRunning);
+            if (tramp) {{
+                g_isr_func = fn;
+                dlog("Hooked SteamAPI_IsSteamRunning (5-byte short JMP)");
+                hooked++;
+            }} else {{
+                dlog("FAILED SteamAPI_IsSteamRunning hook");
+                skipped++;
             }}
         }}
 #endif
@@ -2772,28 +2831,9 @@ static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD 
 static volatile LONG g_steam_inited = 0;
 // g_init_orig, g_init_func, g_skip_gpa_redirect declared as forward decls above hook_steam_api
 
-static int __cdecl hooked_SteamAPI_Init(void) {{
-    dlog("=== SteamAPI_Init called ===");
-    typedef int (__cdecl *fn_t)(void);
-    int r;
-    if (g_init_trampoline) {{
-        // 5-byte short hook — call original via trampoline (no unhook needed)
-        dlog("Calling original SteamAPI_Init via trampoline at %p", g_init_trampoline);
-        r = ((fn_t)g_init_trampoline)();
-    }} else {{
-        // 14-byte inline hook — unhook, call, DON'T re-hook (steamclient removes it anyway)
-        hook_cs_init();
-        EnterCriticalSection(&g_hook_cs);
-        pmem(g_init_func, g_init_orig, HOOK_SIZE);
-        r = ((fn_t)g_init_func)();
-        LeaveCriticalSection(&g_hook_cs);
-    }}
-    dlog("=== SteamAPI_Init returned %d ===", r);
+// Shared post-init work: re-install hooks and patch vtables
+static void post_steam_init(void) {{
     InterlockedExchange(&g_steam_inited, 1);
-
-    // Steam is now fully initialized. Steamclient has done its integrity checks
-    // and REMOVED our inline hooks from steam_api64.dll's code section.
-    // RE-INSTALL all critical inline hooks NOW — steamclient only checks once during init.
     dlog("Re-installing inline hooks removed by steamclient...");
     reapply_hook_if_removed(g_runcb_func, (void*)hooked_RunCallbacks, "RunCallbacks");
     reapply_hook_if_removed(g_mdrf_func, (void*)hooked_ManualDispatch_RunFrame, "ManualDispatch_RunFrame");
@@ -2801,11 +2841,48 @@ static int __cdecl hooked_SteamAPI_Init(void) {{
     reapply_hook_if_removed(g_mdga_func, (void*)hooked_ManualDispatch_GetAPICallResult, "ManualDispatch_GetAPICallResult");
     reapply_hook_if_removed(g_mdfl_func, (void*)hooked_ManualDispatch_FreeLastCallback, "ManualDispatch_FreeLastCallback");
     reapply_hook_if_removed(g_regcr_func, (void*)hooked_RegisterCallResult, "RegisterCallResult");
-
-    // Patch the ISteamMatchmaking vtable in HEAP memory (steamclient can't restore this)
     dlog("Patching ISteamMatchmaking vtable...");
     try_patch_mm_vtable();
+}}
+
+static int __cdecl hooked_SteamAPI_Init(void) {{
+    dlog("=== SteamAPI_Init called ===");
+    typedef int (__cdecl *fn_t)(void);
+    int r;
+    if (g_init_trampoline) {{
+        r = ((fn_t)g_init_trampoline)();
+    }} else {{
+        hook_cs_init();
+        EnterCriticalSection(&g_hook_cs);
+        pmem(g_init_func, g_init_orig, HOOK_SIZE);
+        r = ((fn_t)g_init_func)();
+        LeaveCriticalSection(&g_hook_cs);
+    }}
+    dlog("=== SteamAPI_Init returned %d ===", r);
+    post_steam_init();
     return r;
+}}
+
+static int __cdecl hooked_SteamInternal_Init(const char* versions, void* errMsg) {{
+    dlog("=== SteamInternal_SteamAPI_Init called ===");
+    typedef int (__cdecl *fn_t)(const char*, void*);
+    int r;
+    if (g_sint_trampoline) {{
+        r = ((fn_t)g_sint_trampoline)(versions, errMsg);
+    }} else {{
+        hook_cs_init();
+        EnterCriticalSection(&g_hook_cs);
+        pmem(g_sint_func, g_sint_orig, HOOK_SIZE);
+        r = ((fn_t)g_sint_func)(versions, errMsg);
+        LeaveCriticalSection(&g_hook_cs);
+    }}
+    dlog("=== SteamInternal_SteamAPI_Init returned %d ===", r);
+    post_steam_init();
+    return r;
+}}
+
+static int __cdecl hooked_IsSteamRunning(void) {{
+    return 1;
 }}
 
 // ============ GetProcAddress HOOK (trampoline-based, zero overhead for non-steam calls) ============
