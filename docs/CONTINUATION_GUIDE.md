@@ -1,6 +1,6 @@
 # OpenOnlineFix — Continuation Guide
 
-**Last updated: 2026-12-19 (session 2)**  
+**Last updated: 2026-12-20 (session 3)**  
 This guide explains the full architecture, known issues, relay server system, and how to continue development on another Claude account or with a local LLM (Ollama).
 
 ---
@@ -29,9 +29,9 @@ Key build scripts (Python generates C, compiles with MSVC):
 
 Reference files in other-ofme-games/ — original patches for 6 games to compare against.
 
-CURRENT STATE (2026-12-19):
+CURRENT STATE (2026-12-20):
 - 10 games patched and launching (single player confirmed)
-- Relay multiplayer CONFIRMED working on 3 games: Moon Sweepers, How to Fish, Stardew Valley
+- Relay multiplayer CONFIRMED working on 4 games: Moon Sweepers, How to Fish, Stardew Valley, Teardown
 - 4 games online-incompatible: Raft & Valheim (PlayFab auth), Bread & Fred (EOS), Defilade (GodotSteam)
 - OnlineFix64.dll features: GetProcAddress trampoline, 5-byte short JMP hooks, vtable hooks 
   for ISteamMatchmaking (17), ISteamNetworking (6 P2P), ISteamUser, ISteamFriends, 
@@ -42,10 +42,10 @@ CURRENT STATE (2026-12-19):
   Real lobby join (relay for discovery only, then join host's REAL Steam lobby).
 
 RELAY MULTIPLAYER RESULTS:
-  WORKING (3): Moon Sweepers (IL2CPP), How to Fish (Unity Mono), Stardew Valley (.NET 6)
+  WORKING (4): Moon Sweepers (IL2CPP), How to Fish (Unity Mono), Stardew Valley (.NET 6), Teardown (custom engine, proxy mode)
   INCOMPATIBLE (4): Raft (PlayFab), Valheim (PlayFab), Bread & Fred (EOS error 7000), 
                     Defilade (GodotSteam lobby error 15)
-  NOT YET TESTED (3): Factorio, Terraria, Teardown
+  NOT YET TESTED (2): Factorio, Terraria
   NOT COMPATIBLE (3): Bodycam (EAC+EOS), PEAK (GDK), Hearts of Iron 4 (needs Paradox launcher)
 
 WHY SOME GAMES DON'T WORK ONLINE:
@@ -55,10 +55,9 @@ WHY SOME GAMES DON'T WORK ONLINE:
   Quick check: search game directory for PlayFab.dll, EOSSDK*.dll, Photon*.dll.
 
 CURRENT PRIORITIES:
-1. Test relay multiplayer on remaining clean games (Factorio, Terraria, Teardown)
-2. Fix Teardown multiplayer (lobby confirm button stuck — may need RunCallbacks pumping)
-3. Collect per-game relay patterns for GUI auto-detection improvements
-4. Test 2-player relay on Stardew Valley (lobby creation confirmed, need 2nd PC test)
+1. Test relay multiplayer on remaining clean games (Factorio, Terraria)
+2. Collect per-game relay patterns for GUI auto-detection improvements
+3. Build GUI auto-detection improvements based on collected patterns
 
 CRITICAL RULES:
 - Relay client is in SEPARATE DLL (RelayClient64.dll) — NOT inside OnlineFix64.dll
@@ -295,7 +294,7 @@ ISteamNetworkingUtils:
 | Valheim "online not available" | PlayFab auth rejects Spacewar (480) tickets | NOT FIXABLE — server-side auth check |
 | Bread & Fred error 7000 | EOS (Epic Online Services) multiplayer | NOT FIXABLE — server-side auth |
 | Defilade lobby error 15 | GodotSteam + Family Sharing + Godot 4.7 | Needs deeper GodotSteam integration |
-| Teardown lobby stuck | Confirm button greyed out, no RunCallbacks ticks | May need RunCallbacks pumping fix |
+| Teardown lobby stuck | Confirm button greyed out, no RunCallbacks ticks | SOLVED — proxy mode now hooks callback dispatch |
 | Terraria hangs with Spacewar | ManualDispatch callbacks have wrong m_nGameID | Callback patching in proxy mode |
 | .NET games fail with hook mode | mscoree.dll-only imports, winmm not loaded | Auto-detect .NET -> force proxy mode |
 | Games crash with `start ""` | Windows `start` command sets wrong working dir | Launch from CLI: cd to game dir, ./Game.exe |
@@ -344,9 +343,7 @@ Games using these backends authenticate Steam tickets server-side. The server se
 
 1. **Third-party MP backends**: PlayFab (Raft, Valheim), EOS (Bread & Fred), GodotSteam (Defilade) — server-side auth rejects Spacewar tickets. NOT FIXABLE with client hooks.
 
-2. **Teardown lobby creation stuck**: Confirm button greyed out with spinner. No RunCallbacks ticks in log. Game uses ManualDispatch but ticks aren't flowing to the create session dialog. Needs investigation.
-
-3. **Defilade lobby error 15 (AccessDenied)**: GodotSteam calls SteamInternal_SteamAPI_Init (which we now hook), but CreateLobby still fails. May be Family Sharing restriction, or GodotSteam resolves steam_api64.dll imports at load time bypassing our inline hooks.
+2. **Defilade lobby error 15 (AccessDenied)**: GodotSteam calls SteamInternal_SteamAPI_Init (which we now hook), but CreateLobby still fails. May be Family Sharing restriction, or GodotSteam resolves steam_api64.dll imports at load time bypassing our inline hooks.
 
 4. **SteamOverlay x86**: Hardcoded "SteamOverlay64" strings in x86 build.
 
@@ -363,6 +360,8 @@ Games using these backends authenticate Steam tickets server-side. The server se
 5. **SteamInternal_SteamAPI_Init not hooked**: SOLVED — Added dedicated hook with parameter-preserving trampoline for GodotSteam/newer engines.
 
 6. **Steam auto-detecting game instead of Spacewar**: PARTIALLY SOLVED — RestartAppIfNecessary now calls real function with fake AppID 480. Works for some games but not Defilade.
+
+7. **Teardown lobby creation stuck**: SOLVED — Proxy mode was skipping ALL inline hooks including RunCallbacks/ManualDispatch. Fixed to hook callback dispatch even in proxy mode. Public matches now work.
 
 ---
 

@@ -2432,9 +2432,25 @@ static void hook_steam_api(HMODULE steam_api) {{
     InterlockedExchange(&g_skip_gpa_redirect, 1);
 
     if (is_proxy_mode()) {{
-        dlog("Proxy mode detected - skipping steam_api inline hooks (proxy handles them)");
+        dlog("Proxy mode detected - hooking only callback dispatch for relay");
         init_stats_paths();
-        dlog("Local achievement/stats hooks skipped in proxy mode (storage in %s)", g_stats_dir);
+        BYTE* fn;
+        int hooked = 0;
+        // In proxy mode, proxy DLL handles Init/RestartApp/etc.
+        // But we still need callback dispatch hooks for relay lobby callbacks.
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RegisterCallResult");
+        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_RegisterCallResult, g_regcr_orig, &g_regcr_func); dlog("Hooked RegisterCallResult (proxy mode)"); hooked++; }}
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RunCallbacks");
+        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_RunCallbacks, g_runcb_orig, &g_runcb_func); dlog("Hooked RunCallbacks (proxy mode)"); hooked++; }}
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_RunFrame");
+        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_ManualDispatch_RunFrame, g_mdrf_orig, &g_mdrf_func); dlog("Hooked ManualDispatch_RunFrame (proxy mode)"); hooked++; }}
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_GetNextCallback");
+        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_ManualDispatch_GetNextCallback, g_mdgn_orig, &g_mdgn_func); dlog("Hooked ManualDispatch_GetNextCallback (proxy mode)"); hooked++; }}
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_GetAPICallResult");
+        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_ManualDispatch_GetAPICallResult, g_mdga_orig, &g_mdga_func); dlog("Hooked ManualDispatch_GetAPICallResult (proxy mode)"); hooked++; }}
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_FreeLastCallback");
+        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, &g_mdfl_func); dlog("Hooked ManualDispatch_FreeLastCallback (proxy mode)"); hooked++; }}
+        dlog("Proxy mode: %d callback hooks installed", hooked);
         InterlockedExchange(&g_skip_gpa_redirect, 0);
         return;
     }}

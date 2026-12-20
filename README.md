@@ -103,26 +103,21 @@ Enabled=1
 |------|------|------|--------|--------|-------|
 | Moon Sweepers | Hook | x64 | Unity IL2CPP | ✅ Relay MP confirmed | ManualDispatch, 2 players tested |
 | How to Fish | Hook | x64 | Unity Mono | ✅ Relay MP confirmed | StubDRM bypass, 2 players tested |
-| Stardew Valley | Hook | x64 | .NET | ✅ Works | Standard hook mode |
-| Factorio | Hook | x64 | Custom | ✅ Works | Standard hook mode |
-| Teardown | Hook | x64 | Custom | ✅ Works | Steamstub DRM, PE import patching |
-| Terraria | Proxy | x86 | .NET | ✅ Works | ManualDispatch callback patching |
-| Project Zomboid | Hook | x64 | Java | ✅ Works | Must launch via .bat, not EXE |
-| Raft | Proxy | x64 | Unity Mono | ✅ Works | StubDRM bypass |
-| Valheim | Hook | x64 | Unity Mono | ✅ Works | DelayFakeAppId timing |
+| Stardew Valley | Hook | x64 | .NET 6 | ✅ Relay MP confirmed | 2 players tested, Spacewar invites + LAN both work, no lobby browser (invite/code only) |
+| Factorio | Hook | x64 | Custom | ✅ Patch works | Relay MP not yet tested |
+| Teardown | Proxy | x64 | Custom | ✅ Relay MP confirmed | Steamstub DRM, proxy mode. Public matches work |
+| Terraria | Proxy | x86 | .NET | ✅ Patch works | ManualDispatch callback patching. Relay MP not yet tested |
+| Project Zomboid | Hook | x64 | Java | ✅ Patch works | Must launch via .bat, not EXE |
 
-### Patch works, online multiplayer limited
+### Patch works, online multiplayer incompatible (third-party auth)
 
 | Game | Mode | Arch | Engine | Issue |
 |------|------|------|--------|-------|
-| Bread & Fred | Hook | x64 | Unity Mono | Multiplayer uses EOS (Epic Online Services), error 7000. Local co-op works |
-| Hearts of Iron IV | Proxy | x64 | Clausewitz | Paradox launcher required. Game works with patch but exits without launcher |
-
-### Not tested yet
-
-| Game | Arch | Engine | Notes |
-|------|------|--------|-------|
-| Defilade | x64 | Godot | Imports winmm.dll, standard hook mode should work |
+| Raft | Hook | x64 | Unity Mono | PlayFab auth rejects Spacewar (480) tickets server-side |
+| Valheim | Hook | x64 | Unity Mono | PlayFab auth rejects Spacewar (480) tickets server-side |
+| Bread & Fred | Hook | x64 | Unity Mono | Multiplayer uses EOS (Epic Online Services), error 7000 |
+| Defilade | Hook | x64 | Godot 4.7 | GodotSteam lobby error 15 (AccessDenied). Needs deeper integration |
+| Hearts of Iron IV | Proxy | x64 | Clausewitz | Paradox launcher required. Game exits without launcher |
 
 ### Not compatible
 
