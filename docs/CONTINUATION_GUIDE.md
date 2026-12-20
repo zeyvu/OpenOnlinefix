@@ -1,6 +1,6 @@
 # OpenOnlineFix — Continuation Guide
 
-**Last updated: 2026-12-20 (session 3)**  
+**Last updated: 2026-12-20 (session 3, update 2)**  
 This guide explains the full architecture, known issues, relay server system, and how to continue development on another Claude account or with a local LLM (Ollama).
 
 ---
@@ -45,7 +45,8 @@ RELAY MULTIPLAYER RESULTS:
   WORKING (4): Moon Sweepers (IL2CPP), How to Fish (Unity Mono), Stardew Valley (.NET 6), Teardown (custom engine, proxy mode)
   INCOMPATIBLE (4): Raft (PlayFab), Valheim (PlayFab), Bread & Fred (EOS error 7000), 
                     Defilade (GodotSteam lobby error 15)
-  NOT YET TESTED (2): Factorio, Terraria
+  TICKET VERIFICATION (1): Factorio (server-side Steam ticket check rejects Spacewar)
+  NOT YET TESTED (1): Terraria
   NOT COMPATIBLE (3): Bodycam (EAC+EOS), PEAK (GDK), Hearts of Iron 4 (needs Paradox launcher)
 
 WHY SOME GAMES DON'T WORK ONLINE:
@@ -55,7 +56,7 @@ WHY SOME GAMES DON'T WORK ONLINE:
   Quick check: search game directory for PlayFab.dll, EOSSDK*.dll, Photon*.dll.
 
 CURRENT PRIORITIES:
-1. Test relay multiplayer on remaining clean games (Factorio, Terraria)
+1. Test relay multiplayer on Terraria (last untested game)
 2. Collect per-game relay patterns for GUI auto-detection improvements
 3. Build GUI auto-detection improvements based on collected patterns
 
@@ -362,6 +363,10 @@ Games using these backends authenticate Steam tickets server-side. The server se
 6. **Steam auto-detecting game instead of Spacewar**: PARTIALLY SOLVED — RestartAppIfNecessary now calls real function with fake AppID 480. Works for some games but not Defilade.
 
 7. **Teardown lobby creation stuck**: SOLVED — Proxy mode was skipping ALL inline hooks including RunCallbacks/ManualDispatch. Fixed to hook callback dispatch even in proxy mode. Public matches now work.
+
+8. **x86 build missing matchmaking vtable hooks**: SOLVED — x86 `#else` block was missing `__fastcall` wrappers for 7 vtable functions (InviteUserToLobby, GetLobbyDataCount, GetLobbyDataByIndex, RequestLobbyData, GetLobbyMemberLimit, SetLobbyType, SetLobbyJoinable) and 3 flat API functions (GetLobbyByIndex, GetLobbyMemberByIndex, GetLobbyOwner). Added all with proper `__fastcall` calling convention.
+
+9. **Factorio server-side ticket verification**: NOT FIXABLE — Factorio verifies Steam user tickets server-side. Server sees AppID 480 (Spacewar) and rejects. Same category as PlayFab/EOS games.
 
 ---
 

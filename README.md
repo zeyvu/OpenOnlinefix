@@ -104,7 +104,7 @@ Enabled=1
 | Moon Sweepers | Hook | x64 | Unity IL2CPP | ✅ Relay MP confirmed | ManualDispatch, 2 players tested |
 | How to Fish | Hook | x64 | Unity Mono | ✅ Relay MP confirmed | StubDRM bypass, 2 players tested |
 | Stardew Valley | Hook | x64 | .NET 6 | ✅ Relay MP confirmed | 2 players tested, Spacewar invites + LAN both work, no lobby browser (invite/code only) |
-| Factorio | Hook | x64 | Custom | ✅ Patch works | Relay MP not yet tested |
+| Factorio | Hook | x64 | Custom | ✅ Patch works | Server-side ticket verification blocks relay MP |
 | Teardown | Proxy | x64 | Custom | ✅ Relay MP confirmed | Steamstub DRM, proxy mode. Public matches work |
 | Terraria | Proxy | x86 | .NET | ✅ Patch works | ManualDispatch callback patching. Relay MP not yet tested |
 | Project Zomboid | Hook | x64 | Java | ✅ Patch works | Must launch via .bat, not EXE |

@@ -1580,8 +1580,96 @@ static int __fastcall vt_mm_SetLobbyData(void* self, void* edx, UINT64 steamIDLo
     return ((fn_t)g_real_mm_SetLobbyData)(self, NULL, steamIDLobby, pchKey, pchValue);
 }}
 
+static int __fastcall vt_mm_GetLobbyDataCount(void* self, void* edx, UINT64 steamIDLobby) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) return g_lobbies[i].num_data;
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64);
+    return ((fn_t)g_real_mm_GetLobbyDataCount)(self, NULL, steamIDLobby);
+}}
+
+static int __fastcall vt_mm_GetLobbyDataByIndex(void* self, void* edx, UINT64 steamIDLobby, int iData, char* pchKey, int cchKeyLen, char* pchValue, int cchValueLen) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) {{
+            if (iData >= 0 && iData < g_lobbies[i].num_data) {{
+                strncpy(pchKey, g_lobbies[i].data[iData].key, cchKeyLen - 1);
+                pchKey[cchKeyLen - 1] = 0;
+                strncpy(pchValue, g_lobbies[i].data[iData].value, cchValueLen - 1);
+                pchValue[cchValueLen - 1] = 0;
+                return 1;
+            }}
+            return 0;
+        }}
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64, int, char*, int, char*, int);
+    return ((fn_t)g_real_mm_GetLobbyDataByIndex)(self, NULL, steamIDLobby, iData, pchKey, cchKeyLen, pchValue, cchValueLen);
+}}
+
+static int __fastcall vt_mm_GetLobbyMemberLimit(void* self, void* edx, UINT64 steamIDLobby) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) return g_lobbies[i].max_players;
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64);
+    return ((fn_t)g_real_mm_GetLobbyMemberLimit)(self, NULL, steamIDLobby);
+}}
+
+static int __fastcall vt_mm_RequestLobbyData(void* self, void* edx, UINT64 steamIDLobby) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) return 1;
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64);
+    return ((fn_t)g_real_mm_RequestLobbyData)(self, NULL, steamIDLobby);
+}}
+
+static int __fastcall vt_mm_InviteUserToLobby(void* self, void* edx, UINT64 steamIDLobby, UINT64 steamIDInvitee) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) return 1;
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64, UINT64);
+    return ((fn_t)g_real_mm_InviteUserToLobby)(self, NULL, steamIDLobby, steamIDInvitee);
+}}
+
+static int __fastcall vt_mm_SetLobbyType(void* self, void* edx, UINT64 steamIDLobby, int eLobbyType) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) return 1;
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64, int);
+    return ((fn_t)g_real_mm_SetLobbyType)(self, NULL, steamIDLobby, eLobbyType);
+}}
+
+static int __fastcall vt_mm_SetLobbyJoinable(void* self, void* edx, UINT64 steamIDLobby, int bJoinable) {{
+    (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) return 1;
+    typedef int (__fastcall *fn_t)(void*, void*, UINT64, int);
+    return ((fn_t)g_real_mm_SetLobbyJoinable)(self, NULL, steamIDLobby, bJoinable);
+}}
+
 static UINT64 __fastcall vt_mm_GetLobbyOwner(void* self, void* edx, UINT64 steamIDLobby) {{
     (void)edx;
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) return g_lobbies[i].host_steam_id;
+    typedef UINT64 (__fastcall *fn_t)(void*, void*, UINT64);
+    return ((fn_t)g_real_mm_GetLobbyOwner)(self, NULL, steamIDLobby);
+}}
+
+// x86 flat API hooks (no hidden return pointer on x86 — CSteamID returned in EDX:EAX)
+static UINT64 flat_mm_GetLobbyByIndex(void* self, int iLobby) {{
+    if (pfn_relay_connected && pfn_relay_connected() && iLobby >= 0 && iLobby < g_lobby_count && g_lobbies[iLobby].valid)
+        return g_lobbies[iLobby].lobby_id;
+    typedef UINT64 (__fastcall *fn_t)(void*, void*, int);
+    return ((fn_t)g_real_mm_GetLobbyByIndex)(self, NULL, iLobby);
+}}
+
+static UINT64 flat_mm_GetLobbyMemberByIndex(void* self, UINT64 steamIDLobby, int iMember) {{
+    for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
+        if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby && iMember >= 0 && iMember < g_lobbies[i].num_members)
+            return g_lobbies[i].members[iMember];
+    typedef UINT64 (__fastcall *fn_t)(void*, void*, UINT64, int);
+    return ((fn_t)g_real_mm_GetLobbyMemberByIndex)(self, NULL, steamIDLobby, iMember);
+}}
+
+static UINT64 flat_mm_GetLobbyOwner(void* self, UINT64 steamIDLobby) {{
     for (int i = 0; i < MAX_RELAY_LOBBIES; i++)
         if (g_lobbies[i].valid && g_lobbies[i].lobby_id == steamIDLobby) return g_lobbies[i].host_steam_id;
     typedef UINT64 (__fastcall *fn_t)(void*, void*, UINT64);
