@@ -125,7 +125,14 @@ Deployed via deploy_game.py: winmm.dll, OnlineFix64.dll, SteamOverlay64.dll, con
 Result: 23 hooked, 0 skipped, init complete, game runs.
 
 ## R4-Task 2: Patch Overcooked 2 (x86)
-Status: not started
+Status: done (partial — x86 DLL init crash)
+AppID: 728880. Unity x86, pure Steam networking. Goldberg already at root+Plugins (690 exports).
+Deployed x86 winmm.dll, OnlineFix.dll, SteamOverlay.dll.
+Issue: OnlineFix.dll DllMain crashes during init_stats_paths() after 5 hooks — error 1114 (DLL_INIT_FAILED).
+With DelayFakeAppId=0: game runs, 5 hooks active (RestartAppIfNecessary, GetAppID, BIsSubscribed, BIsSubscribedApp, GetPersonaName).
+With DelayFakeAppId=1: entire process crashes (STATUS_DLL_INIT_FAILED).
+x86 overlay also tries to load 64-bit GameOverlayRenderer64.dll (error 193).
+Known x86 issues to fix later: init_stats_paths crash, overlay renderer path.
 
 ## R4-Task 3: Patch Core Keeper (PlayFab)
 Status: not started
