@@ -737,6 +737,10 @@ class PatchBuilderApp:
                                        style="Restore.TButton", command=self.restore)
         self.restore_btn.pack(side="left", padx=(0, 8))
 
+        self.batch_btn = ttk.Button(btn_frame, text="Patch All Games",
+                                     style="Build.TButton", command=self.start_batch_patch)
+        self.batch_btn.pack(side="right", padx=(8, 0))
+
         self.scan_btn = ttk.Button(btn_frame, text="Scan DLLs",
                                     command=self.scan_dlls)
         self.scan_btn.pack(side="left")
@@ -1573,6 +1577,303 @@ class PatchBuilderApp:
             self.root.after(0, lambda e=e: (
                 self.log(f"\nAuto Patch error: {e}\n", "err"),
                 self.set_status("Auto Patch failed", "#f38ba8"),
+            ))
+        self.root.after(0, lambda: self.set_buttons(True))
+        self.building = False
+
+    def start_batch_patch(self):
+        """Scan a games folder and auto-patch every game found."""
+        if self.building:
+            return
+        games_root = filedialog.askdirectory(title="Select Games Root Folder (e.g. C:\\Games)")
+        if not games_root:
+            return
+        self.building = True
+        self.clear_log()
+        self.set_buttons(False)
+        self.set_status("Scanning for games...", "#89b4fa")
+        threading.Thread(target=self._batch_patch_thread, args=(games_root,), daemon=True).start()
+
+    def _batch_patch_thread(self, games_root):
+        """Background: scan all games, detect, build once, deploy to each."""
+        import shutil, time
+        try:
+            root = Path(games_root)
+            self.root.after(0, lambda: self.log("BATCH PATCH — Scanning for games...\n", "info"))
+            self.root.after(0, lambda: self.log(f"Root: {root}\n", "dim"))
+            self.root.after(0, lambda: self.log("=" * 60 + "\n", "dim"))
+
+            # Find all game directories (look for EXEs inside steamapps/common/*/ or directly)
+            game_dirs = []
+            for child in sorted(root.iterdir()):
+                if not child.is_dir():
+                    continue
+                # Steam library structure: <name>/steamapps/common/<GameName>/
+                common = child / "steamapps" / "common"
+                if common.is_dir():
+                    for gdir in sorted(common.iterdir()):
+                        if gdir.is_dir():
+                            game_dirs.append(gdir)
+                else:
+                    # Direct game folder
+                    exes = [f for f in child.glob("*.exe") if f.stat().st_size > 100000]
+                    if exes:
+                        game_dirs.append(child)
+
+            self.root.after(0, lambda n=len(game_dirs): self.log(
+                f"Found {n} game folders\n\n", "ok"))
+
+            if not game_dirs:
+                self.root.after(0, lambda: (
+                    self.set_status("No games found", "#f38ba8"),
+                    self.set_buttons(True)))
+                self.building = False
+                return
+
+            # Pre-build all DLLs (x64 + x86) so we don't rebuild per game
+            self.root.after(0, lambda: self.log("Pre-building DLLs...\n", "info"))
+            build_scripts = {
+                "build_onlinefix.py": ["--x86"],
+                "build_winmm_proxy.py": ["--x86"],
+            }
+            for script, extra_args in build_scripts.items():
+                script_path = Path(__file__).parent / script
+                if script_path.exists():
+                    # Build x64
+                    subprocess.run([sys.executable, "-I", str(script_path)],
+                                   capture_output=True, cwd=str(Path(__file__).parent))
+                    # Build x86
+                    subprocess.run([sys.executable, "-I", str(script_path)] + extra_args,
+                                   capture_output=True, cwd=str(Path(__file__).parent))
+            self.root.after(0, lambda: self.log("  DLLs built (x64 + x86)\n", "ok"))
+
+            patched = 0
+            skipped = 0
+            failed = 0
+            warnings = []
+
+            for i, gdir in enumerate(game_dirs):
+                game_name = gdir.name
+                self.root.after(0, lambda n=game_name, idx=i, total=len(game_dirs): (
+                    self.log(f"\n[{idx+1}/{total}] {n}\n", "info"),
+                    self.set_status(f"Patching {n}... ({idx+1}/{total})", "#89b4fa"),
+                ))
+
+                # Find main EXE
+                skip_names = {"unins000.exe", "unitycrashhandler64.exe", "unitycrashhandler32.exe",
+                              "crashpad_handler.exe", "dxwebsetup.exe", "ue4prereqsetup_x64.exe"}
+                skip_prefixes = ("vc_", "vcredist", "dotnetfx", "dxsetup", "ndp")
+                skip_suffixes = ("_setup.exe", "_install.exe", "_redist.exe")
+                exes = [e for e in gdir.glob("*.exe")
+                        if e.name.lower() not in skip_names
+                        and not any(e.name.lower().startswith(p) for p in skip_prefixes)
+                        and not any(e.name.lower().endswith(s) for s in skip_suffixes)
+                        and e.stat().st_size > 50000]
+                if not exes:
+                    # Check subdirs (UE4 pattern: Binaries/Win64/)
+                    for sub in gdir.rglob("*.exe"):
+                        if sub.name.lower() not in skip_names and sub.stat().st_size > 500000:
+                            if "win64" in str(sub.parent).lower() or "win32" in str(sub.parent).lower():
+                                exes.append(sub)
+                    if not exes:
+                        self.root.after(0, lambda n=game_name: self.log(f"  SKIP: no game EXE found\n", "dim"))
+                        skipped += 1
+                        continue
+
+                exes.sort(key=lambda e: e.stat().st_size, reverse=True)
+                exe = exes[0]
+                deploy_dir = exe.parent
+
+                try:
+                    info = detect_injection_method(str(exe), str(gdir))
+                except Exception as det_e:
+                    self.root.after(0, lambda n=game_name, e=det_e: self.log(
+                        f"  FAIL: detection error: {e}\n", "err"))
+                    failed += 1
+                    continue
+
+                arch = info["arch"]
+                method = info["method"]
+                suffix = "64" if arch == "x64" else ""
+                build_suffix = "_x64" if arch == "x64" else "_x86"
+
+                # Log what was detected
+                features = []
+                if info.get("is_goldberg"): features.append("Goldberg")
+                if info.get("has_eos"): features.append("EOS")
+                if info.get("has_playfab"): features.append("PlayFab")
+                if info.get("has_photon"): features.append("Photon")
+                if info.get("has_csteamworks"): features.append("CSteamworks")
+                if info.get("has_facepunch"): features.append("Facepunch")
+                if info.get("has_system_native"): features.append("System.Native")
+                if info.get("ue4_steam_path"): features.append("UE4")
+                if info.get("has_eac"): features.append("EAC")
+                feat_str = " + ".join(features) if features else "basic"
+                self.root.after(0, lambda a=arch, m=method, f=feat_str, e=exe.name: self.log(
+                    f"  {e} | {a} | {m} | {f}\n", "ok"))
+
+                if info.get("has_eac") or info.get("has_battleye"):
+                    self.root.after(0, lambda n=game_name: self.log(
+                        f"  WARNING: Anti-cheat detected — online may not work\n", "warn"))
+                    warnings.append(game_name)
+
+                # Deploy based on method
+                try:
+                    if method == "hook":
+                        # Deploy winmm proxy
+                        winmm_src = BUILD_DIR / f"winmm{build_suffix}.dll"
+                        if winmm_src.exists():
+                            shutil.copy2(winmm_src, deploy_dir / "winmm.dll")
+
+                        # Deploy OnlineFix + SteamOverlay
+                        for dll_name in [f"OnlineFix{suffix}.dll", f"SteamOverlay{suffix}.dll"]:
+                            src = BUILD_DIR / dll_name
+                            if src.exists():
+                                shutil.copy2(src, deploy_dir / dll_name)
+
+                        # Deploy RelayClient
+                        relay = BUILD_DIR / f"RelayClient{suffix}.dll"
+                        if relay.exists():
+                            shutil.copy2(relay, deploy_dir / f"RelayClient{suffix}.dll")
+
+                        # dlllist.txt
+                        dll_list = [f"SteamOverlay{suffix}.dll", f"OnlineFix{suffix}.dll"]
+                        (deploy_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
+
+                    elif method == "proxy":
+                        # For proxy mode, need to handle steam_api replacement
+                        sa_name = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+                        sa_orig = deploy_dir / sa_name.replace(".dll", "_o.dll")
+                        sa_main = deploy_dir / sa_name
+                        proxy_src = BUILD_DIR / sa_name
+
+                        if proxy_src.exists():
+                            if sa_main.exists() and not sa_orig.exists():
+                                # Check it's not already our proxy
+                                if sa_main.stat().st_size != proxy_src.stat().st_size:
+                                    os.rename(str(sa_main), str(sa_orig))
+                            if sa_orig.exists() or not sa_main.exists():
+                                shutil.copy2(proxy_src, sa_main)
+
+                        # Deploy OnlineFix + Overlay
+                        for dll_name in [f"OnlineFix{suffix}.dll", f"SteamOverlay{suffix}.dll"]:
+                            src = BUILD_DIR / dll_name
+                            if src.exists():
+                                shutil.copy2(src, deploy_dir / dll_name)
+
+                        relay = BUILD_DIR / f"RelayClient{suffix}.dll"
+                        if relay.exists():
+                            shutil.copy2(relay, deploy_dir / f"RelayClient{suffix}.dll")
+
+                        dll_list = [f"SteamOverlay{suffix}.dll"]
+                        (deploy_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
+
+                    # OnlineFix.ini
+                    real_id = "480"
+                    db_entry = APPID_CACHE.get(game_name.lower().replace("_", " "))
+                    if db_entry and db_entry[0] > 0:
+                        real_id = str(db_entry[0])
+                    delay = "1" if info.get("needs_delay_appid") else "0"
+                    ini = (f"[Main]\nRealAppId={real_id}\nFakeAppId=480\n"
+                           f"#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC=false\n\n"
+                           f"[Misc]\nExtraProtection=false\nPhotonIntegration=false\n"
+                           f"EmulateTicket=false\nDelayFakeAppId={delay}\n\n"
+                           f"[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\n"
+                           f"UserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n"
+                           f"[Relay]\nServer=127.0.0.1\nPort=1337\nEnabled=1\n")
+                    (deploy_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
+                    (deploy_dir / "steam_appid.txt").write_text("480", encoding="ascii")
+
+                    # Auto-deploy extras based on detection
+                    # System.Native stub
+                    if info.get("has_system_native"):
+                        sn_src = BUILD_DIR / "System.Native.dll"
+                        if sn_src.exists():
+                            for r, _, fs in os.walk(str(gdir)):
+                                for f in fs:
+                                    if f.lower() == "system.native.dll":
+                                        t = Path(r) / f
+                                        bak = Path(r) / "System.Native.dll.orig"
+                                        if not bak.exists() and t.exists():
+                                            shutil.copy2(t, bak)
+                                        shutil.copy2(sn_src, t)
+                                        break
+                                else:
+                                    continue
+                                break
+
+                    # Facepunch Mono dllmap
+                    if info.get("has_facepunch") and info.get("mono_config_path"):
+                        mono_cfg = Path(info["mono_config_path"])
+                        if mono_cfg.exists():
+                            cfg_text = mono_cfg.read_text(encoding="utf-8", errors="replace")
+                            if "libsteam_api" not in cfg_text:
+                                sa_target = f"steam_api{suffix}.dll"
+                                entry = f'  <dllmap dll="libsteam_api" target="{sa_target}" />\n'
+                                if "</configuration>" in cfg_text:
+                                    cfg_text = cfg_text.replace("</configuration>", entry + "</configuration>")
+                                else:
+                                    cfg_text += f"\n<configuration>\n{entry}</configuration>\n"
+                                mono_cfg.write_text(cfg_text, encoding="utf-8")
+
+                    # UE4 Engine path config
+                    if info.get("ue4_steam_path"):
+                        ue4_dir = Path(info["ue4_steam_path"]).parent
+                        if not (ue4_dir / "OnlineFix.ini").exists():
+                            (ue4_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
+                            (ue4_dir / "steam_appid.txt").write_text("480", encoding="ascii")
+                        of_src = BUILD_DIR / f"OnlineFix{suffix}.dll"
+                        if of_src.exists() and not (ue4_dir / f"OnlineFix{suffix}.dll").exists():
+                            shutil.copy2(of_src, ue4_dir / f"OnlineFix{suffix}.dll")
+
+                    # Goldberg steam_settings
+                    if info.get("is_goldberg"):
+                        ss = deploy_dir / "steam_settings"
+                        if not ss.exists():
+                            ss.mkdir(exist_ok=True)
+                            (ss / "steam_appid.txt").write_text(real_id, encoding="ascii")
+
+                    # EOS proxy
+                    if info.get("has_eos") and info.get("eos_sdk_path"):
+                        eos_proxy = BUILD_DIR / "EOSSDK-Win64-Shipping.dll"
+                        if eos_proxy.exists():
+                            eos_target = Path(info["eos_sdk_path"])
+                            eos_backup = eos_target.parent / "EOSSDK-Win64-Shipping_o.dll"
+                            if not eos_backup.exists() and eos_target.exists():
+                                shutil.copy2(eos_target, eos_backup)
+                            try:
+                                shutil.copy2(eos_proxy, eos_target)
+                            except OSError:
+                                pass
+
+                    # Clear old log
+                    old_log = deploy_dir / "onlinefix.log"
+                    if old_log.exists():
+                        try:
+                            old_log.unlink()
+                        except OSError:
+                            pass
+
+                    patched += 1
+                    self.root.after(0, lambda: self.log(f"  PATCHED\n", "ok"))
+
+                except Exception as dep_e:
+                    failed += 1
+                    self.root.after(0, lambda n=game_name, e=dep_e: self.log(
+                        f"  FAIL: {e}\n", "err"))
+
+            # Summary
+            self.root.after(0, lambda p=patched, s=skipped, f=failed, w=warnings: (
+                self.log(f"\n{'=' * 60}\n", "dim"),
+                self.log(f"BATCH COMPLETE: {p} patched, {s} skipped, {f} failed\n", "ok"),
+                self.log(f"Warnings: {', '.join(w)}\n" if w else "", "warn"),
+                self.set_status(f"Batch: {p} patched, {s} skipped, {f} failed", "#a6e3a1"),
+            ))
+
+        except Exception as e:
+            self.root.after(0, lambda e=e: (
+                self.log(f"\nBatch error: {e}\n", "err"),
+                self.set_status("Batch failed", "#f38ba8"),
             ))
         self.root.after(0, lambda: self.set_buttons(True))
         self.building = False
