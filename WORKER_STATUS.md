@@ -602,3 +602,15 @@ Status: done
 - Note: PlayFab bypass may be needed for MP (native DLLs, not managed)
 
 ### Not found: crawl, grounded (not downloaded yet)
+
+---
+
+# Round 13
+
+## R13-Task 1: Patch and deploy Castle Crashers
+Status: done
+AppID: 204360. x86, custom C++ engine (D3D9), Goldberg (1076 exports).
+Deployed: winmm.dll (x86), OnlineFix.dll (x86), SteamOverlay.dll, RelayClient.dll, config files.
+Note: castle.exe does NOT import WINMM.dll directly (imports DINPUT8/WINHTTP/D3D9/steam_api).
+winmm.dll may still load via system DLL chain. If not, need version.dll proxy or PE import patch.
+Pure Steam, 4-player online co-op.
