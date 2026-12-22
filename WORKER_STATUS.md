@@ -702,3 +702,12 @@ Changes to build_onlinefix.py:
 - RunCallbacks/ManualDispatch tick logs: now every 3000th instead of 300th
 - dlog kept for important messages (hook installed, Goldberg detected, errors)
 Built both: OnlineFix64.dll (250,880 bytes), OnlineFix.dll (199,680 bytes)
+
+## R14-Task 3: Check all game logs and fix issues
+Status: done
+Scanned all 34 directories in C:\Games\:
+- 30 Steam games patched, 9 confirmed MP, 17 hooks work, 2 needs work, 2 blocked
+- Only 2 games had logs (cleared in R13): The Forest (172 lines, working) and Bodycam (7102 lines, GPA tick spam)
+- 4 non-patched: SM64 Coop DX (not Steam), Human Fall Flat (not downloaded), Minecraft Dungeons I+II (no steam_api DLLs)
+- No games with 0 hooks or missing DLLs that should have them
+Created docs/GAME_STATUS.md with full status table, log analysis, and missing DLL report.
