@@ -394,3 +394,12 @@ Hook installs in 1 second. 20s run shows no CustomAuthenticationFailed error in 
 Steam initializes (AppID 3241660), game loads cleanly (v0.5.4, meta save, remote config).
 Actual MP lobby test requires manual menu interaction (cannot automate clicking "Online").
 Updated docs/PHOTON_AUTH_BYPASS.md with Round 9 retest results.
+
+## R9-Task 4: Improve deploy_game.py for Unity 6
+Status: done
+1. Enhanced Unity 6 detection: scans UnityPlayer.dll for version string (6000.x, 2022.x, etc.)
+2. Auto-build System.Native.dll if not already built (runs build_system_native.py)
+3. Detects Facepunch.Steamworks in Managed folder (uses libsteam_api P/Invoke)
+4. Auto-adds Mono dllmap entries:
+   - System.Native -> System.Native.dll (os="windows") for Unity 6
+   - libsteam_api -> steam_api64.dll (os="windows") for Facepunch.Steamworks

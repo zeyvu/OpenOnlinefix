@@ -180,21 +180,36 @@ def scan_game(game_dir, exe_path):
 
     info["needs_delay_appid"] = info["is_unity_mono"]
 
-    # Unity 6 detection: MonoBleedingEdge + Unity 6000.x needs System.Native.dll
+    # Unity 6 detection: check boot.config and UnityPlayer.dll for version 6000.x
     info["needs_system_native"] = False
+    info["unity_version"] = None
+    info["has_facepunch"] = False
     for d in gd.iterdir():
         if d.is_dir() and d.name.endswith("_Data"):
-            mono_dir = gd / "MonoBleedingEdge" / "EmbedRuntime"
-            if mono_dir.is_dir():
-                unityplayer = gd / "UnityPlayer.dll"
-                if unityplayer.exists():
-                    try:
-                        with open(unityplayer, "rb") as uf:
-                            data = uf.read(min(unityplayer.stat().st_size, 4 * 1024 * 1024))
-                            if b"6000.0." in data:
-                                info["needs_system_native"] = True
-                    except OSError:
-                        pass
+            data_dir = d
+            # Try boot.config for build-guid (doesn't have version, but marks Unity)
+            # Check UnityPlayer.dll for version string
+            unityplayer = gd / "UnityPlayer.dll"
+            if unityplayer.exists():
+                try:
+                    with open(unityplayer, "rb") as uf:
+                        data = uf.read(min(unityplayer.stat().st_size, 4 * 1024 * 1024))
+                        for prefix in [b"6000.0.", b"2022.", b"2021.", b"2020.", b"2019.", b"5.6."]:
+                            idx = data.find(prefix)
+                            if idx >= 0:
+                                end = data.find(b"\x00", idx)
+                                info["unity_version"] = data[idx:min(end, idx + 30)].decode("ascii", errors="replace")
+                                break
+                        if info["unity_version"] and info["unity_version"].startswith("6000."):
+                            info["needs_system_native"] = True
+                except OSError:
+                    pass
+            # Check for Facepunch.Steamworks (uses libsteam_api P/Invoke name)
+            managed = d / "Managed"
+            if managed.is_dir():
+                facepunch = list(managed.glob("Facepunch.Steamworks*"))
+                if facepunch:
+                    info["has_facepunch"] = True
             break
 
     return info
@@ -358,15 +373,55 @@ def deploy(info, appid, relay_server="", relay_port="1337", relay_enabled=False,
     # 11. System.Native.dll for Unity 6 games
     if info.get("needs_system_native"):
         sn_dll = BUILD_DIR / "System.Native.dll"
+        if not sn_dll.exists():
+            print(f"[*] Auto-building System.Native.dll for Unity 6...")
+            sn_script = SCRIPT_DIR / "build_system_native.py"
+            if sn_script.exists():
+                subprocess.run([sys.executable, "-I", str(sn_script)],
+                               capture_output=True, cwd=str(SCRIPT_DIR))
         if sn_dll.exists():
-            # Deploy to Plugins/x86_64 and game root
             for target in [deploy_dir, deploy_dir / (Path(info["exe"]).stem + "_Data") / "Plugins" / "x86_64"]:
                 dst = target / "System.Native.dll"
                 if target.exists() and (not dst.exists() or force):
                     shutil.copy2(sn_dll, dst)
                     print(f"[+] Deployed System.Native.dll to {target.name}/")
         else:
-            print(f"[!] System.Native.dll not built — run: python -I build_system_native.py")
+            print(f"[!] System.Native.dll build failed — run: python -I build_system_native.py")
+
+    # 12. Mono dllmap config for Unity 6 + Facepunch.Steamworks
+    if info.get("needs_system_native") or info.get("has_facepunch"):
+        mono_etc = deploy_dir / "MonoBleedingEdge" / "etc" / "mono"
+        config_file = mono_etc / "config"
+        if config_file.exists():
+            try:
+                config_text = config_file.read_text(encoding="utf-8")
+                modified = False
+                # Add System.Native -> System.Native.dll mapping for Windows
+                if info.get("needs_system_native") and 'dll="System.Native"' in config_text:
+                    if 'os="windows"' not in config_text or 'System.Native.dll' not in config_text:
+                        insert = '\t<dllmap dll="System.Native" target="System.Native.dll" os="windows" />\n'
+                        config_text = config_text.replace(
+                            '<dllmap dll="System.Native"',
+                            insert + '\t<dllmap dll="System.Native"',
+                            1
+                        )
+                        modified = True
+                        print(f"[+] Added System.Native dllmap for Windows")
+                # Add libsteam_api -> steam_api64.dll mapping for Facepunch
+                if info.get("has_facepunch"):
+                    if "libsteam_api" not in config_text:
+                        steamapi_target = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+                        insert = f'\t<dllmap dll="libsteam_api" target="{steamapi_target}" os="windows" />\n'
+                        config_text = config_text.replace(
+                            "</configuration>",
+                            insert + "</configuration>"
+                        )
+                        modified = True
+                        print(f"[+] Added libsteam_api -> {steamapi_target} dllmap for Facepunch")
+                if modified:
+                    config_file.write_text(config_text, encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as e:
+                print(f"[!] Could not update Mono config: {e}")
 
     print(f"\n[+] Deployment complete!")
     if info.get("has_photon"):
