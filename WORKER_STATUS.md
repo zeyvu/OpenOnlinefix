@@ -932,3 +932,12 @@ The reference Harmony Prefix approach is superior — it intercepts the exact ca
 Our PlayFabHarmonyBypass.dll (R15) already matches this approach (Harmony Prefix on LoginWithSteam).
 Both should work for Raft: Raft has PlayFab.dll (managed) with LoginWithSteam/LoginWithCustomID methods.
 Key adaptation for Raft: needs 0Harmony.dll deployed (Raft doesn't ship with it — must embed or bundle).
+
+## R17-Task 4: Game Inventory
+Status: done
+Scanned C:\Games\ and D:\SteamLibrary\steamapps\common\.
+Created docs/GAME_INVENTORY.md with full inventory.
+Results: 40 games total, 30 patched, 10 unpatched, 17 have reference patches.
+Notable unpatched: Palworld (UE5+EOS), RV There Yet (config issue), Satisfactory (config issue).
+Reference-only (not installed): howtofish.
+New games found in D:\SteamLibrary: A Little To The Left, Neuron Activation, PUKEY_GODDESS_SHOT_TRICK, SUPERHOT, SUPERHOTMCD, Spacewar, Yunyun_Syndrome.
