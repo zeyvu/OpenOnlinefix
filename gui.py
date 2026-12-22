@@ -77,6 +77,12 @@ APPID_CACHE = {
     "crawl": (293780, "hook", "Custom engine, pure Steam"),
     "sm64 coop dx": (0, "hook", "Custom engine, direct connect"),
     "sm64coopdx": (0, "hook", "Custom engine, direct connect"),
+    "castle crashers": (204360, "hook", "Custom engine x86, pure Steam, local co-op + online"),
+    "castlecrashers": (204360, "hook", "Custom engine x86, pure Steam, local co-op + online"),
+    "noita": (881100, "hook", "Custom engine x86, pure Steam"),
+    "satisfactory": (526870, "hook", "UE5 x64, EOS SDK, dedicated servers"),
+    "human fall flat": (477160, "hook", "Unity, Steam P2P networking"),
+    "human: fall flat": (477160, "hook", "Unity, Steam P2P networking"),
 }
 
 
