@@ -5,10 +5,11 @@ Auto-detects game architecture, engine, DRM, and third-party SDKs,
 then builds and deploys the correct patch files.
 
 Usage:
-  python -I deploy_game.py "C:/Games/mygame/steamapps/common/MyGame"
-  python -I deploy_game.py "C:/Games/mygame" --exe MyGame.exe --appid 12345
-  python -I deploy_game.py "C:/Games/mygame" --restore
-  python -I deploy_game.py "C:/Games/mygame" --check
+  python -I deploy_game.py "C:/Games/mygame" --scan          # Analyze only
+  python -I deploy_game.py "C:/Games/mygame" --appid 12345   # Deploy patch
+  python -I deploy_game.py "C:/Games/mygame" --status        # Check patch status + logs
+  python -I deploy_game.py "C:/Games/mygame" --restore       # Remove patch
+  python -I deploy_game.py "C:/Games/mygame" --check         # Check logs only
 """
 import argparse
 import os
@@ -20,7 +21,9 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).parent
 BUILD_DIR = SCRIPT_DIR / "build"
+TEMPLATES_DIR = SCRIPT_DIR / "templates"
 SYSTEM32 = Path(r"C:\Windows\System32")
+SYSWOW64 = Path(r"C:\Windows\SysWOW64")
 
 
 def detect_pe_arch(filepath):
@@ -217,13 +220,14 @@ def deploy(info, appid, relay_server="", relay_port="1337", relay_enabled=False,
     else:
         print(f"[=] winmm.dll already exists ({dst.stat().st_size:,} bytes)")
 
-    # 2. Real winmm_o.dll
+    # 2. Real winmm_o.dll (SysWOW64 for x86, System32 for x64)
     dst_o = deploy_dir / "winmm_o.dll"
     if not dst_o.exists():
-        real_winmm = SYSTEM32 / "winmm.dll"
+        real_winmm = (SYSWOW64 if arch == "x86" else SYSTEM32) / "winmm.dll"
         if real_winmm.exists():
             shutil.copy2(real_winmm, dst_o)
-            print(f"[+] Copied real winmm_o.dll")
+            src_name = "SysWOW64" if arch == "x86" else "System32"
+            print(f"[+] Copied real winmm_o.dll (from {src_name})")
     else:
         print(f"[=] winmm_o.dll already exists")
 
@@ -317,6 +321,18 @@ def deploy(info, appid, relay_server="", relay_port="1337", relay_enabled=False,
         else:
             print(f"[!] EOS proxy not built — run: python -I build_eos_proxy.py")
 
+    # 10. Deploy steam_settings for Goldberg games
+    if info.get("steamapi_is_goldberg") and info.get("steamapi_path"):
+        sa_dir = Path(info["steamapi_path"]).parent
+        ss_dir = sa_dir / "steam_settings"
+        template_dir = TEMPLATES_DIR / "steam_settings"
+        if not ss_dir.exists() and template_dir.exists():
+            shutil.copytree(template_dir, ss_dir)
+            (ss_dir / "steam_appid.txt").write_text(str(appid), encoding="ascii")
+            print(f"[+] Deployed steam_settings/ to {sa_dir.name}/ (AppID {appid})")
+        elif ss_dir.exists():
+            print(f"[=] steam_settings/ already exists in {sa_dir.name}/")
+
     print(f"\n[+] Deployment complete!")
     if info.get("has_photon"):
         print(f"[i] Game uses Photon networking — MP may require Photon server access")
@@ -396,6 +412,8 @@ def main():
     parser.add_argument("game_dir", help="Path to game directory")
     parser.add_argument("--exe", help="Game EXE name (auto-detected if omitted)")
     parser.add_argument("--appid", type=int, help="Steam AppID (auto-searched if omitted)")
+    parser.add_argument("--scan", action="store_true", help="Analyze game without deploying")
+    parser.add_argument("--status", action="store_true", help="Check if game is patched and show logs")
     parser.add_argument("--restore", action="store_true", help="Remove patch and restore originals")
     parser.add_argument("--check", action="store_true", help="Check logs for errors")
     parser.add_argument("--force", action="store_true", help="Overwrite existing patch files")
@@ -416,6 +434,33 @@ def main():
 
     if args.check:
         print(f"[*] Checking logs: {game_dir}")
+        check_logs(str(game_dir))
+        return
+
+    if args.status:
+        print(f"[*] Patch status: {game_dir}")
+        patch_files = ["winmm.dll", "OnlineFix64.dll", "OnlineFix.dll", "OnlineFix.ini"]
+        found = []
+        for pf in patch_files:
+            p = game_dir / pf
+            if p.exists():
+                found.append(f"{pf} ({p.stat().st_size:,} bytes)")
+        if found:
+            print(f"[+] PATCHED — found: {', '.join(found)}")
+            ini = game_dir / "OnlineFix.ini"
+            if ini.exists():
+                import configparser
+                cp = configparser.ConfigParser()
+                try:
+                    cp.read(str(ini), encoding="ascii")
+                    appid = cp.get("Main", "RealAppId", fallback="?")
+                    delay = cp.get("Misc", "DelayFakeAppId", fallback="?")
+                    relay = cp.get("Relay", "Enabled", fallback="?")
+                    print(f"    AppID={appid} DelayFakeAppId={delay} Relay={relay}")
+                except Exception:
+                    pass
+        else:
+            print(f"[-] NOT PATCHED — no OnlineFix files found")
         check_logs(str(game_dir))
         return
 
@@ -456,6 +501,24 @@ def main():
     if info.get('steamapi_path'):
         gb = " (Goldberg)" if info.get('steamapi_is_goldberg') else ""
         print(f"[*] Steam API: {info['steamapi_path']}{gb}")
+
+    if args.scan:
+        # Print detailed scan and exit
+        print(f"\n--- Detailed Scan ---")
+        print(f"Imports: {', '.join(info['imports'][:10])}")
+        if info.get('steamapi_path'):
+            print(f"Steam API exports: {info['steamapi_exports']}")
+        # Check if already patched
+        deploy_dir = Path(info["exe"]).parent
+        for pf in ["winmm.dll", "OnlineFix64.dll", "OnlineFix.dll", "OnlineFix.ini"]:
+            p = deploy_dir / pf
+            if p.exists():
+                print(f"Already deployed: {pf} ({p.stat().st_size:,} bytes)")
+        # Suggest deployment command
+        suffix = "64" if info["arch"] == "x64" else ""
+        print(f"\nSuggested deploy command:")
+        print(f'  python -I deploy_game.py "{game_dir}" --exe {exe_path.name} --appid <APPID> --no-build')
+        return
 
     # AppID
     appid = args.appid

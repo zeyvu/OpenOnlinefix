@@ -190,7 +190,12 @@ Created templates/README.md documenting the template files and per-game notes.
 No reference patches include steam_settings/ — original OnlineFix handles Goldberg config internally.
 
 ## R5-Task 3: Improve deploy_game.py
-Status: not started
+Status: done
+Added --scan mode: analyzes game without deploying, shows imports/exports, suggests command.
+Added --status mode: checks if patched, shows INI config, then checks logs.
+Fixed x86 winmm_o.dll: now copies from SysWOW64 instead of System32 for x86 games.
+Added steam_settings/ deployment from templates/ for Goldberg games.
+Tested --scan on The Forest and Core Keeper, --status on Overcooked 2.
 
 ## R5-Task 4: Document all game results
 Status: not started
