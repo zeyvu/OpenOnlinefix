@@ -1,13 +1,13 @@
 # Game Status Report
 
-Generated: 2026-12-22 (Round 14)
+Generated: 2026-12-22 (Round 15)
 
 ## Summary
 
-- **Total games installed**: 34 directories in `C:\Games\`
-- **Steam games patched**: 30
+- **Total games installed**: 36 directories in `C:\Games\`
+- **Steam games patched**: 32
 - **Multiplayer confirmed**: 9
-- **Hooks work, needs MP test**: 17
+- **Hooks work, needs MP test**: 19
 - **Needs work**: 2
 - **Blocked**: 2
 - **Not Steam games**: 1 (SM64 Coop DX)
@@ -43,10 +43,12 @@ Generated: 2026-12-22 (Round 14)
 | 24 | Castle Crashers | Custom (D3D9) | x86 | Hook | Hooks work | Pure Steam co-op, may need alt proxy (no winmm import) |
 | 25 | Noita | Lua+SDL2+FMOD | x86 | Hook | Hooks work | Imports WINMM, hook mode works, limited native MP |
 | 26 | Satisfactory | UE5 | x64 | Hook | Hooks work | EOS proxy deployed, dedicated server support |
-| 27 | Valheim | Unity | x64 | Hook | Needs work | PlayFab Party + Xbox GDK, 16 hooks skipped |
-| 28 | Dome Keeper | Godot | x64 | Hook | Needs work | Native PlayFab (not managed), needs PlayFab bypass |
-| 29 | Bodycam | UE5 | x64 | Hook | Blocked (EAC) | EAC bypass needed + EOS auth. 7102 log lines (GPA ticks) |
-| 30 | Raft | Unity Mono | x64 | Hook | Blocked (PlayFab) | PlayFab Party auth rejects Spacewar tickets |
+| 27 | Human Fall Flat | Unity Mono | x86 | Hook | Hooks work | Pure Steam P2P, Goldberg (842 exp) |
+| 28 | Golf With Your Friends | Unity IL2CPP | x64 | Hook | Hooks work | Pure Steam, Steamworks.NET, Goldberg (1069 exp) |
+| 29 | Valheim | Unity | x64 | Hook | Needs work | PlayFab Party + Xbox GDK, 16 hooks skipped |
+| 30 | Dome Keeper | Godot | x64 | Hook | Needs work | Native PlayFab (not managed), needs PlayFab bypass |
+| 31 | Bodycam | UE5 | x64 | Hook | Blocked (EAC) | EAC bypass needed + EOS auth |
+| 32 | Raft | Unity Mono | x64 | Hook | Blocked (PlayFab) | PlayFabBypass.dll deployed, needs test |
 
 ## Non-Patched Games
 

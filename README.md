@@ -92,9 +92,10 @@ Enabled=1
 ├── build_system_native.py    # System.Native.dll stub for Unity 6 games
 ├── build_photon_auth_bypass.py # Photon Auth bypass for Mono games (R.E.P.O, PEAK)
 ├── build_playfab_bypass.py   # PlayFab auth bypass (native Mono hook, LoginWithSteam→LoginWithCustomID)
+├── build_playfab_harmony.py  # PlayFab Harmony bypass (managed C# DLL, requires 0Harmony.dll)
 ├── deploy_game.py            # CLI deployment automation (scan/status/clean/kill/log/all)
 ├── check_game_health.py      # Game directory health scanner
-├── test_all_games.py         # Automated batch test for all 30 games
+├── test_all_games.py         # Automated batch test for all 32 games
 ├── build_all.py              # Build all DLLs at once
 ├── relay_server.py           # Relay multiplayer server
 ├── tools/
@@ -120,7 +121,7 @@ Enabled=1
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Game Status (30 games)
+## Game Status (32 games)
 
 ### ✅ Online multiplayer confirmed (9 games)
 
@@ -136,7 +137,7 @@ Enabled=1
 | 8 | The Forest | Hook | x64 | Unity Mono | CSteamworks hook, public lobby works |
 | 9 | Hearts of Iron IV | Hook | x64 | Clausewitz | Launches via hoi4.exe, relay connected, vtable patched |
 
-### 🔧 Hooks work, needs fix or MP test (17 games)
+### 🔧 Hooks work, needs fix or MP test (19 games)
 
 | # | Game | Mode | Arch | Engine | Hooks | Issue |
 |---|------|------|------|--------|-------|-------|
@@ -157,20 +158,22 @@ Enabled=1
 | 24 | Castle Crashers | Hook | x86 | Custom (D3D9) | Goldberg | Pure Steam co-op, may need alt proxy (no winmm import) |
 | 25 | Noita | Hook | x86 | Lua+SDL2+FMOD | Goldberg | Imports WINMM, hook mode works, limited native MP |
 | 26 | Satisfactory | Hook | x64 | UE5 | Goldberg + EOS | EOS proxy deployed, dedicated server support |
+| 27 | Human Fall Flat | Hook | x86 | Unity Mono | Goldberg (842) | Pure Steam P2P, hook mode via UnityPlayer |
+| 28 | Golf With Your Friends | Hook | x64 | Unity IL2CPP | Goldberg (1069) | Pure Steam, Steamworks.NET |
 
 ### 🔨 Needs work (2 games)
 
 | # | Game | Mode | Arch | Engine | Issue |
 |---|------|------|------|--------|-------|
-| 27 | Valheim | Hook | x64 | Unity | PlayFab Party + Xbox GDK, 16 hooks skipped |
-| 28 | Dome Keeper | Hook | x64 | Godot | Native PlayFab (not managed), needs PlayFab bypass |
+| 29 | Valheim | Hook | x64 | Unity | PlayFab Party + Xbox GDK, 16 hooks skipped |
+| 30 | Dome Keeper | Hook | x64 | Godot | Native PlayFab (not managed), needs PlayFab bypass |
 
 ### ❌ Blocked (2 games)
 
 | # | Game | Arch | Reason |
 |---|------|------|--------|
-| 29 | Bodycam | x64 | EAC bypass needed + EOS auth |
-| 30 | Raft | x64 | PlayFab Party auth rejects Spacewar tickets, 16 hooks skipped |
+| 31 | Bodycam | x64 | EAC bypass needed + EOS auth |
+| 32 | Raft | x64 | PlayFab Party auth — PlayFabBypass.dll deployed, needs test |
 
 ## Third-Party Backend Support
 
