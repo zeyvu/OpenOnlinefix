@@ -1,75 +1,79 @@
-# Worker Task Brief — Round 7
+# Worker Task Brief — Round 8
 
 ## Context
-Round 6 complete. Coordinator diagnosed two critical server-side auth failures:
+Round 7 complete. Two new bugs found during game testing:
 
-1. **R.E.P.O** — Photon PUN `CustomAuthenticationFailed`. Game uses Facepunch.Steamworks for lobbies AND Photon PUN for game networking. Photon's `CustomAuthenticationType.Steam` sends a Goldberg ticket to Photon servers → rejected.
+1. **The Forest** — Shows "need to run Steam" even though Steam IS running. Root cause: in Goldberg mode we skip ALL flat API hooks including `SteamAPI_RestartAppIfNecessary`. Goldberg's implementation returns true (restart needed) instead of false. Our hook returns false (no restart needed). Need to hook RestartAppIfNecessary even in Goldberg mode.
 
-2. **Phasmophobia** — Unity Cloud auth blocks online. The winhttp.dll proxy skeleton exists (`build_unity_auth_proxy.py`) but needs testing.
+2. **Core Keeper** — Stuck on loading screen. Root cause: `System.Native.dll` is missing from the game install. This is a .NET native runtime library needed by Unity 6 (.NET Core). Without it, `System.IO.File.Exists`, `System.Guid.NewGuid`, etc. crash. The game can't get past the loading screen.
 
-Games confirmed working with Goldberg auto-detection (6 callback hooks each):
-- Lethal Company, The Forest, Core Keeper, Terraria (x86), Overcooked 2 (x86)
+**What works:**
+- Lethal Company: **MP CONFIRMED** — public lobby, another player joined
+- Overcooked (x86): 23-line clean log, Goldberg, 2 hooks
+- Terraria (x86): 29-line clean log, Goldberg, 6 hooks
 
 ## RULES
-- Do NOT modify `build_onlinefix.py` or `gui.py` — coordinator owns those
+- Do NOT modify `gui.py` — coordinator owns it
 - Do NOT modify `README.md` — coordinator owns it
 - Always read a file before editing it
-- Commit each task separately with prefix `R7-Task N:`
+- Commit each task separately with prefix `R8-Task N:`
 - Push all commits at the end
 
 ## Tasks
 
-### Task 1: Build Photon Auth Bypass for R.E.P.O
-Create `build_photon_auth_bypass.py` — intercepts Photon's Steam custom authentication.
+### Task 1: Fix RestartAppIfNecessary in Goldberg Mode
+**File to modify: `build_onlinefix.py`** (coordinator grants permission for THIS specific fix)
 
-**Analysis from coordinator:**
-- R.E.P.O managed DLLs: `C:\Games\repo\steamapps\common\REPO\REPO_Data\Managed\`
-- Photon DLLs: `PhotonRealtime.dll`, `PhotonUnityNetworking.dll`, `Photon3Unity3D.dll`
-- Auth flow: `PhotonNetwork.ConnectUsingSettings` → sets `AuthValues` with `AuthType=Steam` → sends Goldberg ticket → server rejects
-- Key types in PhotonRealtime.dll: `CustomAuthenticationType` enum (None, Custom, Steam), `AuthValues` class, `OnCustomAuthenticationFailed`
-- Game uses Unity Mono (`MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll`)
+In the `hook_steam_api()` function, the Goldberg/proxy mode path (around line 2595) skips all flat API hooks and only hooks callbacks. But `SteamAPI_RestartAppIfNecessary` MUST be hooked even in Goldberg mode because Goldberg returns `true` (restart needed) which causes The Forest to show "run Steam first".
 
-**Approach:** Use Mono internal API from native code to hook managed methods at runtime. Load mono runtime functions (`mono_class_from_name`, `mono_method_desc_search_in_class`, `mono_compile_method`) from the game's mono DLL, find the `AuthValues.set_AuthType` setter, and patch it to force `None` instead of `Steam`.
+Fix: In the Goldberg/proxy mode block (after `if (is_proxy_mode() || is_goldberg_api)`), add a hook for `SteamAPI_RestartAppIfNecessary` BEFORE the callback hooks. Our `hooked_RestartAppIfNecessary` returns `false` (no restart needed).
 
-Document the approach in `docs/PHOTON_AUTH_BYPASS.md`.
+Look at the existing TRY_HOOK for RestartAppIfNecessary in the hook mode block below — do the same thing in the Goldberg block. The global variables `g_restart_orig`, `g_restart_func`, and `hooked_RestartAppIfNecessary` already exist.
 
-### Task 2: Test Unity Auth Proxy on Phasmophobia
-Deploy the winhttp.dll from `build_unity_auth_proxy.py` to Phasmophobia (`C:\Games\phasmophobia\steamapps\common\Phasmophobia\`).
+Test: Deploy to The Forest (`C:\Games\theforest\steamapps\common\The_Forest\`) and launch. Should no longer show "run Steam" error.
 
-1. Build winhttp.dll proxy
-2. Back up existing winhttp.dll if any
-3. Deploy to Phasmophobia
-4. Launch game briefly (10s) and check `unity_auth_proxy.log`
-5. Report what requests were intercepted
-6. Append results to `docs/UNITY_AUTH_BYPASS.md`
+### Task 2: Fix Core Keeper System.Native
+Core Keeper uses Unity 6000.0 (Unity 6) with .NET Core runtime. It needs `System.Native.dll` which is missing.
 
-### Task 3: Create Mono Interop Header
-Create `mono_interop.h` — reusable C header for hooking managed methods from native code.
+Steps:
+1. Check if `System.Native.dll` exists in another Unity 6 game or in the Unity install
+2. If not found anywhere, check if Core Keeper's `CoreKeeper_Data/Managed/` has other `System.*` .NET Core DLLs that suggest what version is needed
+3. Try to find `System.Native.dll` online or build it from .NET runtime sources
+4. If found, copy it to Core Keeper's directory (try `CoreKeeper_Data/Plugins/x86_64/` or the game root)
+5. Test: deploy our patch and launch, check if loading screen progresses
+6. Document findings
 
-Functions:
-- `mono_find_class(assembly, namespace, class_name)` — find a Mono class
-- `mono_find_method(klass, method_name, param_count)` — find a method
-- `mono_hook_method(method, replacement)` — JIT hook via trampoline
-- `mono_get_field_value(obj, field_name)` — read managed field
+Game path: `C:\Games\corekeeper\steamapps\common\Core_Keeper\`
 
-Document in `docs/MONO_INTEROP.md`.
+### Task 3: Deploy and Test Photon Auth Bypass on R.E.P.O
+You built `build_photon_auth_bypass.py` in Round 7. Now deploy and test it:
 
-### Task 4: Improve test_all_games.py
-1. Add Goldberg detection to log parsing ("Goldberg steam_api detected")
-2. Add callback hook count parsing ("X callback hooks installed")
-3. Add auth failure detection ("CustomAuthenticationFailed", "PERMISSION_DENIED")
-4. Add `--deploy-first` flag (runs deploy_game.py before testing)
-5. Update `docs/GAME_RESULTS.md` with latest status
+1. Build the PhotonAuthBypass DLL
+2. Deploy to R.E.P.O (`C:\Games\repo\steamapps\common\REPO\`)
+3. Launch game briefly (15s)
+4. Check logs — did it intercept Photon auth? Did CustomAuthenticationFailed go away?
+5. Document results in `docs/PHOTON_AUTH_BYPASS.md`
 
-### Task 5: Document Third-Party Auth Patterns
-Create `docs/THIRD_PARTY_AUTH_PATTERNS.md` covering all auth patterns:
-1. **Photon PUN Steam Auth** — R.E.P.O (CustomAuthenticationFailed)
-2. **Unity Cloud Auth** — Phasmophobia (PERMISSION_DENIED)
-3. **PlayFab Auth** — Core Keeper (untested)
-4. **EOS Auth** — Bodycam, Bread & Fred, Ravenswatch, RV There Yet
-5. **EAC** — Bodycam
-6. **Facepunch.Steamworks** — Lethal Company (works, no server validation)
-7. **GDK / Xbox Live** — PEAK
+### Task 4: Deploy and Test Unity Auth Proxy on Phasmophobia
+You deployed winhttp.dll in Round 7 but may not have launched the game. Test it now:
+
+1. Verify winhttp.dll is in Phasmophobia directory
+2. Launch Phasmophobia briefly (15s)
+3. Check `unity_auth_proxy.log` and Player.log
+4. Did it intercept Unity auth requests? Did the game get further?
+5. Update `docs/UNITY_AUTH_BYPASS.md` with results
+
+Game path: `C:\Games\phasmophobia\steamapps\common\Phasmophobia\`
+
+### Task 5: Scan Game Installs for Missing Files
+Create a simple script `check_game_health.py` that scans a game directory and reports:
+1. Missing DLLs that the EXE imports (use PE import table)
+2. Whether steam_api/steam_api64 is present (original or Goldberg)
+3. Whether our patch files are deployed and up to date
+4. Whether OnlineFix.ini exists and has correct AppID
+5. Any `.dll.dll` files or other corruption signs
+
+Test on Core Keeper and The Forest.
 
 ### Task 6: Push to GitHub
-Commit all tasks and push. Update `WORKER_STATUS.md` with Round 7 results.
+Commit all tasks and push. Update `WORKER_STATUS.md` with Round 8 results.
