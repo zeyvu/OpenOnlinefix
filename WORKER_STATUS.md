@@ -204,7 +204,11 @@ Created docs/GAME_RESULTS.md: comprehensive table of all 22 games tested.
 Includes per-game details, engine/backend breakdowns, and known issues list.
 
 ## R5-Task 5: Add GDK stub support
-Status: not started
+Status: done
+Created docs/GDK_BYPASS.md: documents GDK architecture, PEAK reference analysis, xsapi.dll exports, and implementation approach.
+Created build_gdk_proxy.py: builds xsapi.dll proxy (47 XVD exports, MASM trampolines + C loader).
+Built xsapi.dll: 148 KB, forwards all 47 exports to xsapi_o.dll with logging.
+GDK games require completely different approach from Steam (ProductId vs AppID, AppX packages, Windows Developer Mode).
 
 ## R5-Task 6: Commit and push
 Status: not started
