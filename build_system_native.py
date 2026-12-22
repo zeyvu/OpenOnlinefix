@@ -272,19 +272,45 @@ __declspec(dllexport) int SystemNative_GetReadDirRBufferSize(void) {
     return 1024;
 }
 
-__declspec(dllexport) int SystemNative_ReadDirR(void* dir, void* buffer, int bufSize, void** result) {
+// DirectoryEntry struct matching .NET Interop.Sys
+#pragma pack(push, 1)
+typedef struct {
+    char*   Name;
+    int     NameLength;
+    int     InodeType;  // DT_REG=8, DT_DIR=4, DT_LNK=10, DT_UNKNOWN=0
+} DirectoryEntry;
+#pragma pack(pop)
+
+#define DT_UNKNOWN 0
+#define DT_DIR     4
+#define DT_REG     8
+
+__declspec(dllexport) int SystemNative_ReadDirR(void* dir, void* buffer, int bufSize, DirectoryEntry** result) {
     if (!dir || !result) return -1;
     DirState* state = (DirState*)dir;
     if (!state->hasData) {
         *result = NULL;
-        return 0;
+        return 0; // End of directory
     }
-    // Convert filename to UTF-8 into buffer
-    if (buffer && bufSize > 0) {
-        WideCharToMultiByte(CP_UTF8, 0, state->findData.cFileName, -1, (char*)buffer, bufSize, NULL, NULL);
-    }
-    *result = buffer;
-    // Advance
+
+    // Layout in buffer: [DirectoryEntry struct][UTF-8 name string]
+    char* buf = (char*)buffer;
+    DirectoryEntry* entry = (DirectoryEntry*)buf;
+    char* nameBuf = buf + sizeof(DirectoryEntry);
+    int nameSpace = bufSize - (int)sizeof(DirectoryEntry);
+    if (nameSpace <= 0) { *result = NULL; return -1; }
+
+    int nameLen = WideCharToMultiByte(CP_UTF8, 0, state->findData.cFileName, -1, nameBuf, nameSpace, NULL, NULL);
+    if (nameLen <= 0) { *result = NULL; return -1; }
+    nameLen--; // exclude null terminator for NameLength
+
+    entry->Name = nameBuf;
+    entry->NameLength = nameLen;
+    entry->InodeType = (state->findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
+
+    *result = entry;
+
+    // Advance to next entry
     if (!FindNextFileW(state->dirHandle, &state->findData))
         state->hasData = 0;
     return 0;
