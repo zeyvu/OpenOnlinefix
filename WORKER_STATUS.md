@@ -348,3 +348,15 @@ GameAssembly.dll (IL2CPP) → WS2_32 directly, NOT through WinHTTP.
 Key finding: Unity Services Auth SDK in IL2CPP uses SocketsHttpHandler, not WinHTTP.
 The winhttp proxy approach doesn't work for IL2CPP games.
 Updated docs/UNITY_AUTH_BYPASS.md with Round 8 retest results and next steps.
+
+## R8-Task 5: Scan Game Installs for Missing Files
+Status: done
+Created check_game_health.py with 5 health checks:
+1. PE import table analysis — finds missing DLLs the EXE needs
+2. Steam API detection — original vs Goldberg (export count)
+3. Patch deployment status — deployed/outdated/missing for each file
+4. OnlineFix.ini validation — AppID, DelayFakeAppId, relay settings
+5. Corruption detection — .dll.dll files, 0-byte DLLs, duplicate steam_api
+Plus: Unity version detection, Mono/IL2CPP detection, relay status, log stats.
+Tested on Core Keeper (0 issues, 1 warning) and The Forest (0 issues, 2 warnings).
+Supports --all flag to check all games in C:\Games.
