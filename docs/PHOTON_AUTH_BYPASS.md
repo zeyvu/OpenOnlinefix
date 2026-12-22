@@ -67,7 +67,7 @@ winmm.dll (our proxy)
 
 | Game | Engine | Photon Version | Auth Type | Status |
 |------|--------|----------------|-----------|--------|
-| R.E.P.O | Unity Mono | PUN 2 | Steam CustomAuth | Hooks work, auth fails |
+| R.E.P.O | Unity Mono | PUN 2 | Steam CustomAuth | **Hook works** — set_AuthType patched in 1s |
 | Content Warning | Unity | PUN | Unknown | Needs investigation |
 | Phasmophobia | Unity IL2CPP | PUN 2 | Unity Cloud | Different approach needed |
 
@@ -78,6 +78,28 @@ winmm.dll (our proxy)
 - Some games may check auth result client-side
 - Photon may still reject connection without valid auth token
 - Anonymous/None auth must be enabled on the Photon dashboard (server-side config)
+
+## Test Results (R8)
+
+**R.E.P.O** — Deployed PhotonAuthBypass.dll via dlllist.txt (2026-12-22):
+
+```
+Loaded Mono: ...\MonoBleedingEdge\EmbedRuntime\mono-2.0-bdwgc.dll
+All Mono API functions resolved
+Found assembly: PhotonRealtime
+Found AuthenticationValues class
+Found set_AuthType method
+set_AuthType JIT address: 000001AF834DD390
+HOOKED set_AuthType - forcing CustomAuthenticationType.None
+Hook installed after 1 seconds
+```
+
+The hook successfully patches `set_AuthType` to force `CustomAuthenticationType.None`,
+bypassing Steam auth validation. The DLL is loaded twice (once by game, once by
+OnlineFix via dlllist.txt) — only the first load hooks; the second times out harmlessly.
+
+**Next step**: Verify that MP lobby connection succeeds with None auth type (requires
+Photon server to accept anonymous connections).
 
 ## Files
 

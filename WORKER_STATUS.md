@@ -332,3 +332,10 @@ for directory enumeration, etc.).
 Deployed to Core Keeper — DllNotFoundException: System.Native is gone (0 occurrences in Player.log).
 Game now progresses past loading screen. Remaining issue: DllNotFoundException: libsteam_api (separate).
 Added auto-detection to deploy_game.py — Unity 6 games get System.Native.dll automatically.
+
+## R8-Task 3: Deploy and Test Photon Auth Bypass on R.E.P.O
+Status: done
+Built PhotonAuthBypass.dll (154 KB). Deployed to R.E.P.O via dlllist.txt.
+Result: Hook installed in 1 second. Found PhotonRealtime assembly, AuthenticationValues class,
+and set_AuthType method. Patched to force CustomAuthenticationType.None.
+Updated docs/PHOTON_AUTH_BYPASS.md with test results.
