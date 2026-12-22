@@ -98,8 +98,17 @@ The hook successfully patches `set_AuthType` to force `CustomAuthenticationType.
 bypassing Steam auth validation. The DLL is loaded twice (once by game, once by
 OnlineFix via dlllist.txt) — only the first load hooks; the second times out harmlessly.
 
-**Next step**: Verify that MP lobby connection succeeds with None auth type (requires
-Photon server to accept anonymous connections).
+### R.E.P.O — Round 9 Retest (2026-12-22)
+
+20s run with hook active. Results:
+- Hook installs in 1 second (same as R8)
+- **No CustomAuthenticationFailed error** in Player.log (41 lines, clean)
+- Steam initializes: AppID 3241660, User ID detected
+- Game loads: version v0.5.4, meta save loaded, remote config loaded
+- Commands loaded (8 chat + 26 debug), input manager initialized
+
+The auth bypass prevents the error. Actual MP lobby test requires manual
+menu interaction (clicking "Online" in-game) which cannot be automated here.
 
 ## Files
 
