@@ -809,3 +809,26 @@ DRG:
 - Fixed: relay server changed from 192.168.100.66 → 127.0.0.1
 - Goldberg at Engine/Binaries/ThirdParty/Steamworks/ path with 13 DLC entries
 - Black screen may be related to DRM or Goldberg version mismatch (needs user test)
+
+---
+# Round 16
+
+## R16-Task 1: Analyze Reference Patches for DelayFakeAppId
+Status: done
+Reference DLLs (defilade, heartsofiron4, stardewvalley, valheim) are packed/encrypted:
+- .text/.rdata/.data sections have rsize=0 (decrypted at runtime from .ofme0/.ofme1/.ofme2 sections)
+- Cannot extract strings from reference DLLs
+Reference INI files: NO DelayFakeAppId setting in any reference OnlineFix.ini (all have [Main] with RealAppId/FakeAppId/BuildId only)
+Our deployed INI files show 3 patterns:
+- =0: Disabled (most games — HOI4, DRG, Noita, etc.)
+- =1: Boolean flag, delay switching to real AppID until after SteamAPI_Init (Bread&Fred, Core Keeper, Lethal Company, Gamble, REPO, The Forest, Valheim)
+- =1500: Millisecond delay (PEAK — Unity Mono + Photon needs longer delay)
+- =602960: Real AppID as value (Barotrauma — different interpretation)
+Conclusion: DelayFakeAppId is our invention, not from reference OnlineFix. Reference patches handle AppID internally in their monolithic DLL.
+
+## R16-Task 2: Build dinput8.dll Proxy
+Status: done
+Created build_dinput8_proxy.py: same architecture as winmm proxy but for dinput8.dll (6 exports).
+Loads real DLL from dinput8_o.dll (renamed original) with System32 fallback.
+Features: dlllist.txt loader, SteamAppId env setup, Mono managed assembly loading, .net/.net.org support.
+Built: dinput8_x64.dll (158,720 bytes), dinput8_x86.dll (131,584 bytes) — both compile clean.
