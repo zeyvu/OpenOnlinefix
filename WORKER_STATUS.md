@@ -244,7 +244,10 @@ Returns fake auth JSON with generated player ID and JWT token.
 Built successfully: winhttp.dll 157 KB.
 
 ## R6-Task 4: Create automated batch test script
-Status: not started
+Status: done
+Created test_all_games.py with 21 games, folder aliases, log parsing.
+Modes: --dry-run, --no-launch, --log-only, --game, --json, --wait.
+Tested: dry run shows 2/21 installed, log-only mode works.
 
 ## R6-Task 5: Improve deploy_game.py
 Status: not started
