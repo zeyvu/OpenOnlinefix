@@ -692,3 +692,13 @@ Protocol: 4-byte LE length + 1-byte type (0x00=control, 0x01=gamedata) + payload
 Message types: register, heartbeat, relay_status, lobby_create/list/join/leave, set_steam_id, lobby_data.
 Tested: register → registered ack, heartbeat → heartbeat_ack, relay_status → 1 player online.
 Server routes P2P packets between players with same AppID. Lobby system with host transfer.
+
+## R14-Task 2: Improve OnlineFix DLL logging
+Status: done
+Changes to build_onlinefix.py:
+- Default build now uses RELEASE_BUILD (vlog suppressed). Use --debug for verbose logs.
+- LoadLibraryA: added counter, suppresses after 20 calls (was unlimited)
+- LoadLibraryW/ExW: raised suppression threshold from 10 to 20
+- RunCallbacks/ManualDispatch tick logs: now every 3000th instead of 300th
+- dlog kept for important messages (hook installed, Goldberg detected, errors)
+Built both: OnlineFix64.dll (250,880 bytes), OnlineFix.dll (199,680 bytes)

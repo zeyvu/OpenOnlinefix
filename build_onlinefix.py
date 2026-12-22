@@ -2428,7 +2428,7 @@ static void try_patch_mm_vtable(void) {{
 }}
 static void __cdecl hooked_RunCallbacks(void) {{
     LONG c = InterlockedIncrement(&g_runcb_count);
-    if (c <= 3 || (c % 300) == 0) dlog("RunCallbacks tick #%ld", c);
+    if (c <= 3 || (c % 3000) == 0) dlog("RunCallbacks tick #%ld", c);
     try_patch_mm_vtable();
     // Pump relay on every RunCallbacks tick (games that don't use ManualDispatch)
     if (pfn_relay_pump) pfn_relay_pump();
@@ -2470,7 +2470,7 @@ static int g_pending_fake_idx = -1;
 
 static void __cdecl hooked_ManualDispatch_RunFrame(INT32 hSteamPipe) {{
     LONG c = InterlockedIncrement(&g_mdrf_count);
-    if (c <= 3 || (c % 300) == 0) dlog("ManualDispatch_RunFrame tick #%ld pipe=%d", c, hSteamPipe);
+    if (c <= 3 || (c % 3000) == 0) dlog("ManualDispatch_RunFrame tick #%ld pipe=%d", c, hSteamPipe);
     try_patch_mm_vtable();
     process_relay_control();
     hook_cs_init();
@@ -2982,10 +2982,13 @@ static HMODULE try_load_steam_api_fallback(void) {{
     return NULL;
 }}
 
+static volatile LONG g_lla_count = 0;
 static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
-    // Log steam-related loads
-    if (lpFileName && (strstr(lpFileName, "steam") || strstr(lpFileName, "Steam")))
-        dlog("LoadLibraryA: '%s'", lpFileName);
+    if (lpFileName && (strstr(lpFileName, "steam") || strstr(lpFileName, "Steam"))) {{
+        LONG n = InterlockedIncrement(&g_lla_count);
+        if (n <= 20) dlog("LoadLibraryA: '%s'", lpFileName);
+        else if (n == 21) dlog("LoadLibraryA: (suppressing further steam load logs)");
+    }}
     if (g_loadA_func) pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE);
     HMODULE r = LoadLibraryA(lpFileName);
     // Fallback: if steam_api DLL not found, search common paths
@@ -3024,8 +3027,8 @@ static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
         WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, narrow, sizeof(narrow), NULL, NULL);
         if (strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot")) {{
             LONG n = InterlockedIncrement(&g_llw_count);
-            if (n <= 10) dlog("LoadLibraryW: '%s'", narrow);
-            else if (n == 11) dlog("LoadLibraryW: (suppressing further steam/godot load logs)");
+            if (n <= 20) dlog("LoadLibraryW: '%s'", narrow);
+            else if (n == 21) dlog("LoadLibraryW: (suppressing further steam/godot load logs)");
         }}
     }}
     if (g_loadW_func) pmem(g_loadW_func, g_loadW_orig, HOOK_SIZE);
@@ -3062,8 +3065,8 @@ static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD 
         WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, narrow, sizeof(narrow), NULL, NULL);
         if (strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot")) {{
             LONG n = InterlockedIncrement(&g_llexw_count);
-            if (n <= 10) dlog("LoadLibraryExW: '%s' flags=0x%lx", narrow, dwFlags);
-            else if (n == 11) dlog("LoadLibraryExW: (suppressing further steam/godot load logs)");
+            if (n <= 20) dlog("LoadLibraryExW: '%s' flags=0x%lx", narrow, dwFlags);
+            else if (n == 21) dlog("LoadLibraryExW: (suppressing further steam/godot load logs)");
         }}
     }}
     if (g_loadExW_func) pmem(g_loadExW_func, g_loadExW_orig, HOOK_SIZE);
@@ -3860,7 +3863,10 @@ def build(arch="x64", release=False):
 
 if __name__ == "__main__":
     arch = "x86" if "--x86" in sys.argv else "x64"
-    release = "--release" in sys.argv
-    if release:
-        print("[*] Release build: verbose logging disabled")
+    debug = "--debug" in sys.argv
+    release = not debug
+    if debug:
+        print("[*] Debug build: verbose logging enabled")
+    else:
+        print("[*] Release build: verbose logging suppressed (use --debug for full logs)")
     build(arch, release=release)
