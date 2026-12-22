@@ -496,3 +496,22 @@ Deployed x64 to: Bread & Fred, Raft, Ravenswatch, RV There Yet, Project Zomboid,
 Deployed x86 to: Overcooked 2, Terraria (2 games)
 PEAK not yet patched (no existing OnlineFix64.dll — handled in Task 4).
 Cleared onlinefix.log on all deployed games for fresh logs.
+
+## R11-Task 2: Patch and analyze new games
+Status: done
+Found 2 new games (4 not yet downloaded):
+
+### Risk of Rain 2 (C:\Games\riskofrain2)
+- Unity Mono, x64, AppID 632360
+- Networking: Facepunch.Steamworks + EOS SDK + PlayFab + Discord SDK
+- Valve steam_api64.dll (250KB)
+- Deployed: hook mode (winmm.dll + OnlineFix64.dll), relay enabled
+- Note: Multiple networking backends — may need EOS/PlayFab handling
+
+### Deep Rock Galactic (C:\Games\deeprockgalactic)
+- UE4, x64, AppID 548430
+- steam_api64.dll in Engine/Binaries/ThirdParty/Steamworks/
+- Game exe: FSD/Binaries/Win64/FSD-Win64-Shipping.exe
+- Deployed: hook mode (winmm.dll next to exe), relay enabled
+
+Not found: crawl, domekeeper, barotrauma, grounded
