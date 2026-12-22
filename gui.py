@@ -218,6 +218,21 @@ def detect_injection_method(exe_path, game_dir):
     # Unity Mono games validate AppID before SteamAPI_Init — need delayed fake AppID
     needs_delay_appid = is_unity_mono
 
+    # Detect EOS (Epic Online Services) SDK
+    has_eos = False
+    eos_sdk_path = None
+    for root, dirs, files in os.walk(game_dir):
+        for f in files:
+            if f.lower() == "eossdk-win64-shipping.dll":
+                has_eos = True
+                eos_sdk_path = os.path.join(root, f)
+                break
+            if f.lower() == "eossdk-win64-shipping_o.dll" and not eos_sdk_path:
+                has_eos = True
+                eos_sdk_path = os.path.join(root, f.replace("_o.dll", ".dll"))
+        if has_eos:
+            break
+
     result = {
         "arch": arch,
         "imports": imports,
@@ -234,6 +249,8 @@ def detect_injection_method(exe_path, game_dir):
         "is_selfcontained_dotnet": is_selfcontained_dotnet,
         "is_unity_mono": is_unity_mono,
         "needs_delay_appid": needs_delay_appid,
+        "has_eos": has_eos,
+        "eos_sdk_path": eos_sdk_path,
     }
 
     has_steam = result["imports_steamapi"] or result["steamapi_exists"]
@@ -687,9 +704,14 @@ class PatchBuilderApp:
             self.oep_rva.set("")
             self.log(f"  Steamstub DRM: NO\n", "ok")
 
-        # Store steamapi path and delay flag for deploy
+        # Store detection result for deploy
+        self._detection_result = info
         self._steamapi_path = info.get("steamapi_path")
         self._needs_delay_appid = info.get("needs_delay_appid", False)
+
+        if info.get("has_eos"):
+            self.log(f"  EOS SDK: DETECTED ({Path(info['eos_sdk_path']).name})\n", "warn")
+            self.log(f"    EOS proxy will be auto-deployed (DeviceId auth bypass)\n", "info")
         if self._needs_delay_appid:
             self.log(f"  Unity Mono: DelayFakeAppId will be enabled\n", "info")
         if info.get("steamapi_in_subdir") and self._steamapi_path:
@@ -1162,7 +1184,7 @@ class PatchBuilderApp:
                 cmd = [sys.executable, str(script_path)]
 
                 # Arch flag varies by script
-                if script == "build_relay_client.py":
+                if script in ("build_relay_client.py", "build_steamapi_proxy.py"):
                     cmd.extend(["--arch", arch])
                 elif arch == "x86":
                     cmd.append("--x86")
@@ -1208,6 +1230,26 @@ class PatchBuilderApp:
                         ok += 1
                 except Exception as e:
                     self.root.after(0, lambda e=e: self.log(f"  Error: {e}\n", "err"))
+
+            # Build EOS proxy if game uses EOS SDK
+            detection = getattr(self, '_detection_result', None)
+            if detection and detection.get("has_eos"):
+                self.root.after(0, lambda: self.log("  Building EOS SDK proxy...\n", "info"))
+                eos_script = Path(__file__).parent / "build_eos_proxy.py"
+                if eos_script.exists():
+                    try:
+                        game_dir_str = self.game_dir.get().strip()
+                        r = subprocess.run(
+                            [sys.executable, "-I", str(eos_script), "--game-dir", game_dir_str],
+                            capture_output=True, text=True, timeout=60,
+                            cwd=str(Path(__file__).parent)
+                        )
+                        self._log_output(r)
+                        if r.returncode == 0:
+                            ok += 1
+                            self.root.after(0, lambda: self.log("  EOS proxy built\n", "ok"))
+                    except Exception as e:
+                        self.root.after(0, lambda e=e: self.log(f"  EOS proxy build error: {e}\n", "warn"))
 
             self.root.after(0, lambda: (
                 self.log(f"\nBuild: {ok}/{len(to_build)} OK\n", "ok" if ok == len(to_build) else "warn"),
@@ -1346,7 +1388,7 @@ class PatchBuilderApp:
                 cmd = [sys.executable, str(SCRIPT_DIR / "build_steamapi_proxy.py"),
                        "--steamapi", original_dll]
                 if arch == "x86":
-                    cmd.append("--x86")
+                    cmd.extend(["--arch", "x86"])
                 if has_stubdrm:
                     cmd.append("--stubdrm")
                 r = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
@@ -2063,6 +2105,62 @@ class PatchBuilderApp:
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
             ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
+            # Deploy EOS proxy if game uses Epic Online Services
+            eos_deployed = False
+            detection = getattr(self, '_detection_result', None)
+            has_eos = detection.get("has_eos", False) if detection else False
+            eos_sdk_path = detection.get("eos_sdk_path") if detection else None
+            if not has_eos:
+                # Fallback scan
+                for root_d, dirs_d, files_d in os.walk(str(game_dir)):
+                    for fd in files_d:
+                        if fd.lower() in ("eossdk-win64-shipping.dll", "eossdk-win64-shipping_o.dll"):
+                            has_eos = True
+                            eos_sdk_path = os.path.join(root_d, fd) if fd.lower() == "eossdk-win64-shipping.dll" else os.path.join(root_d, "EOSSDK-Win64-Shipping.dll")
+                            break
+                    if has_eos:
+                        break
+
+            if has_eos and eos_sdk_path:
+                eos_proxy_src = BUILD_DIR / "EOSSDK-Win64-Shipping.dll"
+                eos_dir = Path(eos_sdk_path).parent
+                eos_original = eos_dir / "EOSSDK-Win64-Shipping_o.dll"
+
+                # Build EOS proxy if not already built
+                if not eos_proxy_src.exists():
+                    self.root.after(0, lambda: self.log("  Building EOS proxy...\n", "info"))
+                    import subprocess as _sp
+                    build_script = Path(__file__).parent / "build_eos_proxy.py"
+                    if build_script.exists():
+                        _sp.run([sys.executable, "-I", str(build_script), "--game-dir", str(game_dir)],
+                                capture_output=True, cwd=str(Path(__file__).parent))
+
+                if eos_proxy_src.exists():
+                    # Backup original
+                    eos_target = Path(eos_sdk_path)
+                    if not eos_original.exists() and eos_target.exists():
+                        shutil.copy2(eos_target, eos_original)
+                        self.root.after(0, lambda: self.log("  Backed up original EOSSDK\n", "ok"))
+                    # Deploy proxy
+                    try:
+                        shutil.copy2(eos_proxy_src, eos_target)
+                        eos_deployed = True
+                        self.root.after(0, lambda s=eos_proxy_src.stat().st_size: self.log(
+                            f"  EOSSDK-Win64-Shipping.dll (EOS proxy, {s:,} bytes)\n", "ok"))
+                    except OSError:
+                        # File locked - try overwrite
+                        try:
+                            eos_target.unlink()
+                            shutil.copy2(eos_proxy_src, eos_target)
+                            eos_deployed = True
+                            self.root.after(0, lambda: self.log("  EOSSDK proxy deployed (forced)\n", "ok"))
+                        except OSError as eos_e:
+                            self.root.after(0, lambda e=eos_e: self.log(f"  EOS proxy deploy failed: {e}\n", "warn"))
+
+                    # Add EOSAuthWrapper to ini
+                    if eos_deployed:
+                        ini += "\n[EOSAuthWrapper]\nDeviceIdAuth=1\n"
+
             (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
             (game_dir / "steam_appid.txt").write_text(fake_id, encoding="ascii")
 
