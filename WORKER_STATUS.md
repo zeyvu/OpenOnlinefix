@@ -427,3 +427,12 @@ Fix: When 14-byte inline hook fails, fall back to 5-byte E9 JMP via install_shor
 - install_short_hook() now handles functions as small as 2 bytes (using CC padding)
 - x86 builds get a fallback try_hook_any() without short-jmp (HOOK_SIZE=6, rarely needed)
 Both x64 and x86 DLLs build successfully.
+
+## R10-Task 2: Fix Core Keeper ReadDirR DirectoryEntry struct
+Status: done
+Changes:
+1. ReadDirR now treats NULL dir as EOF (returns 0 with Name=NULL) instead of error (-1).
+   This prevents NullRef when managed code enumerates missing mod directories.
+2. Added ReadDirR logging to system_native.log for debugging.
+3. Struct layout confirmed correct: natural alignment, Name pointer, NameLength, InodeType.
+Deployed to Core Keeper (both root and Plugins/x86_64). Needs manual launch to test.

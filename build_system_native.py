@@ -287,7 +287,14 @@ typedef struct {
 #define DT_REG     8
 
 __declspec(dllexport) int SystemNative_ReadDirR(void* dir, void* buffer, int bufSize, DirectoryEntry* outputEntry) {
-    if (!dir || !outputEntry) return -1;
+    if (!outputEntry) return -1;
+    if (!dir) {
+        // Treat NULL dir as empty directory (EOF) instead of error
+        outputEntry->Name = NULL;
+        outputEntry->NameLength = 0;
+        outputEntry->InodeType = DT_UNKNOWN;
+        return 0;
+    }
     DirState* state = (DirState*)dir;
     if (!state->hasData) {
         outputEntry->Name = NULL;
@@ -316,6 +323,7 @@ __declspec(dllexport) int SystemNative_ReadDirR(void* dir, void* buffer, int buf
     outputEntry->Name = nameBuf;
     outputEntry->NameLength = nameLen;
     outputEntry->InodeType = (state->findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
+    dlog("ReadDirR: '%s' len=%d type=%d", nameBuf, nameLen, outputEntry->InodeType);
 
     // Advance to next entry
     if (!FindNextFileW(state->dirHandle, &state->findData))
