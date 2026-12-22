@@ -309,7 +309,55 @@ static DWORD WINAPI bypass_thread(LPVOID param) {
     VirtualProtect(jit_addr, 14, old, &old);
     FlushInstructionCache(GetCurrentProcess(), jit_addr, 14);
 
-    dlog("HOOKED LoginWithSteam -> LoginWithCustomID");
+    dlog("HOOKED LoginWithSteam -> LoginWithCustomID (native JIT hook)");
+
+    /* Also try to load Harmony-based managed bypass if available */
+    {
+        MonoAssembly* hbAsm;
+        MonoImage* hbImg;
+        MonoClass* patcherClass;
+        MonoMethod* initMethod;
+        char hbPath[MAX_PATH];
+        char* s2;
+
+        GetModuleFileNameA(NULL, hbPath, MAX_PATH);
+        s2 = strrchr(hbPath, '\\');
+        if (s2) *(s2 + 1) = 0;
+
+        /* Try game root first, then Managed subfolder patterns */
+        strncat(hbPath, "PlayFabHarmonyBypass.dll", sizeof(hbPath) - strlen(hbPath) - 1);
+        hbAsm = (MonoAssembly*)mono_domain_assembly_open(domain, hbPath);
+        if (!hbAsm) {
+            /* Try *_Data/Managed/ path */
+            GetModuleFileNameA(NULL, hbPath, MAX_PATH);
+            s2 = strrchr(hbPath, '\\');
+            if (s2) *(s2 + 1) = 0;
+            strncat(hbPath, "PlayFabHarmonyBypass", sizeof(hbPath) - strlen(hbPath) - 1);
+            hbAsm = (MonoAssembly*)mono_domain_assembly_open(domain, hbPath);
+        }
+        if (hbAsm) {
+            hbImg = (MonoImage*)mono_assembly_get_image(hbAsm);
+            patcherClass = (MonoClass*)mono_class_from_name(hbImg,
+                "PlayFabHarmonyBypass", "PlayFabPatcher");
+            if (patcherClass) {
+                initMethod = (MonoMethod*)mono_class_get_method_from_name(
+                    patcherClass, "Init", 0);
+                if (initMethod) {
+                    MonoObject* exc2 = NULL;
+                    mono_runtime_invoke(initMethod, NULL, NULL, &exc2);
+                    dlog("PlayFabHarmonyBypass.Init() called %s",
+                         exc2 ? "(threw exception)" : "successfully");
+                } else {
+                    dlog("PlayFabHarmonyBypass: Init method not found");
+                }
+            } else {
+                dlog("PlayFabHarmonyBypass: PlayFabPatcher class not found");
+            }
+        } else {
+            dlog("PlayFabHarmonyBypass.dll not found (Harmony bypass not available, using native hook)");
+        }
+    }
+
     return 0;
 }
 

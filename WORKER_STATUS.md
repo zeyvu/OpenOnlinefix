@@ -772,3 +772,19 @@ Rebuilt in R14: OnlineFix64.dll (250,368), OnlineFix.dll (201,728) with:
 Redeployed to 34 games (28 x64, 6 x86). Cleared all logs.
 Also deployed RelayClient64.dll/RelayClient.dll to all patched games.
 Skipped 2: paalworld (not downloaded), sm64coopdx (not Steam).
+
+## R15-Task 5: Implement PlayFab Harmony bypass
+Status: done
+Created build_playfab_harmony.py:
+- Generates PlayFabHarmonyBypass.dll (7,168 bytes) using Harmony 2.x
+- Prefix patch on PlayFabClientAPI.LoginWithSteam → creates LoginWithCustomIDRequest via reflection
+- Compiled against Core Keeper's 0Harmony.dll, PlayFab.dll, netstandard.dll
+Updated build_playfab_bypass.py (native):
+- After JIT hook, tries to load PlayFabHarmonyBypass.dll and call Init()
+- Falls back to native hook if Harmony DLL not present
+- Rebuilt PlayFabBypass.dll (157,184 bytes)
+Deployed both DLLs to Core Keeper:
+- PlayFabBypass.dll → game root (loaded via dlllist.txt)
+- PlayFabHarmonyBypass.dll → Managed/ folder (loaded by native DLL after Mono attach)
+Updated docs/PLAYFAB_BYPASS.md with Approach B: Harmony managed patch.
+Note: actual test requires user to launch game.

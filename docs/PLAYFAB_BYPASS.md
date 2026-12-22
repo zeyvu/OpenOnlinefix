@@ -70,7 +70,26 @@ OnlineFix64.dll
 PlayFabBypass.dll
 ```
 
-### Approach B: Managed C# Assembly — `build_playfab_proxy.py` (R2)
+### Approach B: Harmony Managed Patch — `build_playfab_harmony.py` (R15)
+
+Pure C# DLL using Harmony (shipped with many Unity games) to patch `LoginWithSteam`:
+
+1. Uses Harmony `Prefix` to intercept `PlayFabClientAPI.LoginWithSteam`
+2. Creates `LoginWithCustomIDRequest` with machine-unique ID via reflection
+3. Calls `LoginWithCustomID` and skips original method (returns false)
+4. Loaded by PlayFabBypass.dll (native) after JIT hook is installed
+
+```bash
+python -I build_playfab_harmony.py
+# Output: build/PlayFabHarmonyBypass.dll (7KB)
+python -I build_playfab_harmony.py --deploy "C:\Games\corekeeper\steamapps\common\Core_Keeper"
+```
+
+**Requires**: `0Harmony.dll` in game's Managed folder (Core Keeper ships it).
+**Advantage**: Clean managed-only patch, no JIT byte patching.
+**Limitation**: Needs Harmony installed in game; native approach works without it.
+
+### Approach C: Managed C# Assembly — `build_playfab_proxy.py` (R2)
 
 Generates two components:
 
