@@ -228,6 +228,55 @@ def find_reference_patch(game_dir):
     return None
 
 
+def detect_goldberg(steamapi_path):
+    """Check if a steam_api DLL is Goldberg (>500 exports)."""
+    if not steamapi_path or not Path(steamapi_path).exists():
+        return False, 0
+    try:
+        with open(steamapi_path, 'rb') as f:
+            if f.read(2) != b'MZ':
+                return False, 0
+            f.seek(0x3C)
+            pe_off = struct.unpack('<I', f.read(4))[0]
+            f.seek(pe_off)
+            if f.read(4) != b'PE\x00\x00':
+                return False, 0
+            f.seek(pe_off + 24)
+            magic = struct.unpack('<H', f.read(2))[0]
+            if magic == 0x20b:
+                f.seek(pe_off + 24 + 112)
+            else:
+                f.seek(pe_off + 24 + 96)
+            exp_rva = struct.unpack('<I', f.read(4))[0]
+            if exp_rva == 0:
+                return False, 0
+            num_sec = struct.unpack('<H', (f.seek(pe_off + 6), f.read(2))[1])[0]
+            opt_sz = struct.unpack('<H', (f.seek(pe_off + 20), f.read(2))[1])[0]
+            sec_start = pe_off + 24 + opt_sz
+            for i in range(num_sec):
+                f.seek(sec_start + i * 40 + 8)
+                vs, va, rs, ro = struct.unpack('<IIII', f.read(16))
+                if va <= exp_rva < va + max(vs, rs):
+                    f.seek(ro + (exp_rva - va) + 20)
+                    num_names = struct.unpack('<I', f.read(4))[0]
+                    return num_names > 500, num_names
+        return False, 0
+    except Exception:
+        return False, 0
+
+
+def detect_il2cpp(game_dir):
+    """Check if game uses IL2CPP (GameAssembly.dll present, no Managed/ folder with assemblies)."""
+    gd = Path(game_dir)
+    if (gd / "GameAssembly.dll").exists():
+        return True
+    for d in gd.iterdir():
+        if d.is_dir() and d.name.endswith("_Data"):
+            if (d / "il2cpp_data").exists():
+                return True
+    return False
+
+
 def detect_injection_method(exe_path, game_dir):
     """Determine best injection method. Returns dict with method info."""
     imports = detect_pe_imports(exe_path)
@@ -315,6 +364,9 @@ def detect_injection_method(exe_path, game_dir):
     except Exception:
         pass
 
+    is_goldberg, goldberg_exports = detect_goldberg(steamapi_path)
+    is_il2cpp = detect_il2cpp(game_dir)
+
     result = {
         "arch": arch,
         "imports": imports,
@@ -330,6 +382,9 @@ def detect_injection_method(exe_path, game_dir):
         "is_dotnet": is_dotnet,
         "is_selfcontained_dotnet": is_selfcontained_dotnet,
         "is_unity_mono": is_unity_mono,
+        "is_il2cpp": is_il2cpp,
+        "is_goldberg": is_goldberg,
+        "goldberg_exports": goldberg_exports,
         "needs_delay_appid": needs_delay_appid,
         "has_eos": has_eos,
         "eos_sdk_path": eos_sdk_path,
@@ -813,6 +868,10 @@ class PatchBuilderApp:
         if info.get("has_eos"):
             self.log(f"  EOS SDK: DETECTED ({Path(info['eos_sdk_path']).name})\n", "warn")
             self.log(f"    EOS proxy will be auto-deployed (DeviceId auth bypass)\n", "info")
+        if info.get("is_il2cpp"):
+            self.log(f"  IL2CPP: YES (GameAssembly.dll — native compiled, no managed DLLs)\n", "warn")
+        if info.get("is_goldberg"):
+            self.log(f"  Goldberg: DETECTED ({info['goldberg_exports']} exports) — DLL hooks will auto-skip flat API\n", "info")
         if self._needs_delay_appid:
             self.log(f"  Unity Mono: DelayFakeAppId will be enabled\n", "info")
         if info.get("steamapi_in_subdir") and self._steamapi_path:

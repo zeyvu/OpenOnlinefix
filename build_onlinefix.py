@@ -143,6 +143,12 @@ static void dlog(const char* fmt, ...) {{
     va_end(args);
 }}
 
+#ifdef RELEASE_BUILD
+#define vlog(...) ((void)0)
+#else
+#define vlog dlog
+#endif
+
 static int pmem(BYTE* addr, const BYTE* data, DWORD len) {{
     DWORD old;
     if (!VirtualProtect(addr, len, PAGE_EXECUTE_READWRITE, &old)) return 0;
@@ -545,16 +551,15 @@ static void queue_regular_callback(int cb_id, void* data, int size) {{
 }}
 
 // Process incoming relay control messages (lobby responses)
-static int g_prc_calls = 0;
+static volatile LONG g_prc_calls = 0;
 static void process_relay_control(void) {{
-    // Pump relay client (connect, recv, heartbeat) — no threads needed
-    if (g_prc_calls == 0) dlog("process_relay_control FIRST CALL pump=%p recv=%p connected=%p",
+    LONG n = InterlockedIncrement(&g_prc_calls);
+    if (n == 1) dlog("process_relay_control FIRST CALL pump=%p recv=%p connected=%p",
         pfn_relay_pump, pfn_relay_recv_ctrl, pfn_relay_connected);
     if (pfn_relay_pump) pfn_relay_pump();
     if (!pfn_relay_recv_ctrl) return;
-    g_prc_calls++;
-    if (g_prc_calls <= 5 || (g_prc_calls % 100) == 0)
-        dlog("process_relay_control poll #%d (connected=%d)", g_prc_calls,
+    if (n <= 5 || (n % 1000) == 0)
+        dlog("process_relay_control poll #%ld (connected=%d)", n,
              pfn_relay_connected ? pfn_relay_connected() : -1);
     // Check for deferred set_steam_id (sent before relay was connected)
     if (g_pending_set_steam_id && g_real_steam_id && pfn_relay_connected && pfn_relay_connected() && pfn_relay_control) {{
@@ -2937,12 +2942,16 @@ static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
     return r;
 }}
 
+static volatile LONG g_llw_count = 0;
 static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
     if (lpFileName) {{
         char narrow[512];
         WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, narrow, sizeof(narrow), NULL, NULL);
-        if (strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot"))
-            dlog("LoadLibraryW: '%s'", narrow);
+        if (strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot")) {{
+            LONG n = InterlockedIncrement(&g_llw_count);
+            if (n <= 10) dlog("LoadLibraryW: '%s'", narrow);
+            else if (n == 11) dlog("LoadLibraryW: (suppressing further steam/godot load logs)");
+        }}
     }}
     if (g_loadW_func) pmem(g_loadW_func, g_loadW_orig, HOOK_SIZE);
     HMODULE r = LoadLibraryW(lpFileName);
@@ -2960,7 +2969,7 @@ static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
     if (!r && lpFileName) {{
         char narrow[512];
         WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, narrow, sizeof(narrow), NULL, NULL);
-        if (strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot"))
+        if ((strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot")) && !strstr(narrow, ".dll.dll"))
             dlog("LoadLibraryW FAILED: '%s' err=%lu", narrow, GetLastError());
     }}
     if (r && is_steamclient_w(lpFileName)) {{
@@ -2971,12 +2980,16 @@ static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
     return r;
 }}
 
+static volatile LONG g_llexw_count = 0;
 static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD dwFlags) {{
     if (lpFileName && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {{
         char narrow[512];
         WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, narrow, sizeof(narrow), NULL, NULL);
-        if (strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot"))
-            dlog("LoadLibraryExW: '%s' flags=0x%lx", narrow, dwFlags);
+        if (strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot")) {{
+            LONG n = InterlockedIncrement(&g_llexw_count);
+            if (n <= 10) dlog("LoadLibraryExW: '%s' flags=0x%lx", narrow, dwFlags);
+            else if (n == 11) dlog("LoadLibraryExW: (suppressing further steam/godot load logs)");
+        }}
     }}
     if (g_loadExW_func) pmem(g_loadExW_func, g_loadExW_orig, HOOK_SIZE);
     HMODULE r = LoadLibraryExW(lpFileName, hFile, dwFlags);
@@ -3737,7 +3750,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
 """), "\n".join(f"    {name}=fwd_{name}" for name in STEAMCLIENT_EXPORTS)
 
 
-def build(arch="x64"):
+def build(arch="x64", release=False):
     src, def_content = generate_c_source()
     suffix = "64" if arch == "x64" else ""
     src_path = BUILD_DIR / f"onlinefix{suffix}.c"
@@ -3755,7 +3768,8 @@ def build(arch="x64"):
     dll_name = f"OnlineFix{suffix}.dll"
     dll_path = BUILD_DIR / dll_name
 
-    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo /O2 /LD /GS- /Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib advapi32.lib'
+    defines = "/DRELEASE_BUILD " if release else ""
+    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo /O2 /LD /GS- {defines}/Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib advapi32.lib'
     print(f"[*] Compiling {dll_name} ({arch})...")
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=str(BUILD_DIR))
     if r.returncode != 0:
@@ -3771,4 +3785,7 @@ def build(arch="x64"):
 
 if __name__ == "__main__":
     arch = "x86" if "--x86" in sys.argv else "x64"
-    build(arch)
+    release = "--release" in sys.argv
+    if release:
+        print("[*] Release build: verbose logging disabled")
+    build(arch, release=release)
