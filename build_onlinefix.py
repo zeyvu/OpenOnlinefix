@@ -231,7 +231,20 @@ static BYTE* alloc_near(BYTE* target, SIZE_T size) {{
 // Returns trampoline pointer (call it to invoke original), or NULL on failure.
 static BYTE* install_short_hook(BYTE* target, void* hook_fn) {{
     int size = fn_actual_size(target, 32);
-    if (size < 5) {{ dlog("short_hook: function only %d bytes, need 5", size); return NULL; }}
+    if (size < 2) {{ dlog("short_hook: function only %d bytes, need 2", size); return NULL; }}
+    // For functions 2-4 bytes: try to find CC padding after the function to place a 5-byte relay
+    if (size < 5) {{
+        // Check if we can use INT3 padding after the function for the full 5-byte JMP
+        int total = size;
+        while (total < 5 && target[total] == 0xCC) total++;
+        if (total < 5) {{
+            dlog("short_hook: function only %d bytes (+%d CC), need 5 total", size, total - size);
+            return NULL;
+        }}
+        // We can overwrite the function + CC padding to fit 5 bytes
+        dlog("short_hook: using %d code + %d CC padding = %d bytes for E9 JMP", size, total - size, total);
+        size = total;
+    }}
     BYTE* mem = alloc_near(target, 128);
     if (!mem) {{ dlog("short_hook: alloc_near FAILED for %p", target); return NULL; }}
     dlog("short_hook: target=%p size=%d nearby_mem=%p (delta=%lld)", target, size, mem, (long long)(mem - target));
@@ -292,6 +305,35 @@ static BYTE* install_short_hook(BYTE* target, void* hook_fn) {{
     // Don't NOP remaining bytes — the E9 JMP takes execution away before they run,
     // and NOPing could overwrite the next function if fn_actual_size was too generous
     return tramp;
+}}
+
+// Try 14-byte inline hook first, fall back to 5-byte short-jmp trampoline.
+// Returns 1 if hooked, 0 if skipped. Sets *func_ptr to trampoline or target.
+static int try_hook_any(BYTE* target, void* hook_fn, BYTE* save_buf, BYTE** func_ptr, const char* label) {{
+    if (fn_size_ok(target, HOOK_SIZE)) {{
+        ihook(target, hook_fn, save_buf, func_ptr);
+        dlog("Hooked %s", label);
+        return 1;
+    }}
+    BYTE* tramp = install_short_hook(target, hook_fn);
+    if (tramp) {{
+        *func_ptr = tramp;
+        dlog("Hooked %s (short-jmp trampoline)", label);
+        return 1;
+    }}
+    dlog("SKIPPED %s (function too small for any hook)", label);
+    return 0;
+}}
+#else
+// x86 version: only 14-byte inline hooks, no short-jmp fallback
+static int try_hook_any(BYTE* target, void* hook_fn, BYTE* save_buf, BYTE** func_ptr, const char* label) {{
+    if (fn_size_ok(target, HOOK_SIZE)) {{
+        ihook(target, hook_fn, save_buf, func_ptr);
+        dlog("Hooked %s", label);
+        return 1;
+    }}
+    dlog("SKIPPED %s (function too small for %d-byte hook)", label, HOOK_SIZE);
+    return 0;
 }}
 #endif
 
@@ -2596,42 +2638,38 @@ static void hook_steam_api(HMODULE steam_api) {{
         // But we still need RestartAppIfNecessary (Goldberg returns true = "restart needed")
         // and callback dispatch hooks for relay lobby callbacks.
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RestartAppIfNecessary");
-        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_RestartAppIfNecessary, g_restart_orig, &g_restart_func); dlog("Hooked RestartAppIfNecessary (Goldberg/proxy mode)"); hooked++; }}
+        if (fn) hooked += try_hook_any(fn, hooked_RestartAppIfNecessary, g_restart_orig, &g_restart_func, "RestartAppIfNecessary (Goldberg/proxy)");
         // Also hook CSteamworks.dll wrapper (The Forest uses this instead of steam_api64 directly)
         {{
             HMODULE hCS = GetModuleHandleA("CSteamworks.dll");
             if (!hCS) hCS = GetModuleHandleA("CSteamworks");
             if (hCS) {{
                 BYTE* csfn = (BYTE*)GetProcAddress(hCS, "RestartAppIfNecessary");
-                if (csfn && csfn != fn && fn_size_ok(csfn, HOOK_SIZE)) {{
+                if (csfn && csfn != fn) {{
                     static BYTE g_csrestart_orig[HOOK_SIZE]; static BYTE* g_csrestart_func = NULL;
-                    ihook(csfn, hooked_RestartAppIfNecessary, g_csrestart_orig, &g_csrestart_func);
-                    dlog("Hooked CSteamworks RestartAppIfNecessary at %p", csfn);
-                    hooked++;
+                    hooked += try_hook_any(csfn, hooked_RestartAppIfNecessary, g_csrestart_orig, &g_csrestart_func, "CSteamworks RestartAppIfNecessary");
                 }}
                 BYTE* csisr = (BYTE*)GetProcAddress(hCS, "IsSteamRunning");
-                if (csisr && fn_size_ok(csisr, HOOK_SIZE)) {{
+                if (csisr) {{
                     static BYTE g_csisr_orig[HOOK_SIZE]; static BYTE* g_csisr_func = NULL;
-                    ihook(csisr, hooked_IsSteamRunning, g_csisr_orig, &g_csisr_func);
-                    dlog("Hooked CSteamworks IsSteamRunning at %p", csisr);
-                    hooked++;
+                    hooked += try_hook_any(csisr, hooked_IsSteamRunning, g_csisr_orig, &g_csisr_func, "CSteamworks IsSteamRunning");
                 }}
             }}
         }}
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_IsSteamRunning");
-        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_IsSteamRunning, g_isr_orig, &g_isr_func); dlog("Hooked IsSteamRunning (Goldberg/proxy mode)"); hooked++; }}
+        if (fn) hooked += try_hook_any(fn, hooked_IsSteamRunning, g_isr_orig, &g_isr_func, "IsSteamRunning (Goldberg/proxy)");
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RegisterCallResult");
-        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_RegisterCallResult, g_regcr_orig, &g_regcr_func); dlog("Hooked RegisterCallResult (proxy mode)"); hooked++; }}
+        if (fn) hooked += try_hook_any(fn, hooked_RegisterCallResult, g_regcr_orig, &g_regcr_func, "RegisterCallResult (proxy)");
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RunCallbacks");
-        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_RunCallbacks, g_runcb_orig, &g_runcb_func); dlog("Hooked RunCallbacks (proxy mode)"); hooked++; }}
+        if (fn) hooked += try_hook_any(fn, hooked_RunCallbacks, g_runcb_orig, &g_runcb_func, "RunCallbacks (proxy)");
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_RunFrame");
-        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_ManualDispatch_RunFrame, g_mdrf_orig, &g_mdrf_func); dlog("Hooked ManualDispatch_RunFrame (proxy mode)"); hooked++; }}
+        if (fn) hooked += try_hook_any(fn, hooked_ManualDispatch_RunFrame, g_mdrf_orig, &g_mdrf_func, "ManualDispatch_RunFrame (proxy)");
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_GetNextCallback");
-        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_ManualDispatch_GetNextCallback, g_mdgn_orig, &g_mdgn_func); dlog("Hooked ManualDispatch_GetNextCallback (proxy mode)"); hooked++; }}
+        if (fn) hooked += try_hook_any(fn, hooked_ManualDispatch_GetNextCallback, g_mdgn_orig, &g_mdgn_func, "ManualDispatch_GetNextCallback (proxy)");
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_GetAPICallResult");
-        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_ManualDispatch_GetAPICallResult, g_mdga_orig, &g_mdga_func); dlog("Hooked ManualDispatch_GetAPICallResult (proxy mode)"); hooked++; }}
+        if (fn) hooked += try_hook_any(fn, hooked_ManualDispatch_GetAPICallResult, g_mdga_orig, &g_mdga_func, "ManualDispatch_GetAPICallResult (proxy)");
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_FreeLastCallback");
-        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, &g_mdfl_func); dlog("Hooked ManualDispatch_FreeLastCallback (proxy mode)"); hooked++; }}
+        if (fn) hooked += try_hook_any(fn, hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, &g_mdfl_func, "ManualDispatch_FreeLastCallback (proxy)");
         dlog("Proxy mode: %d callback hooks installed", hooked);
         InterlockedExchange(&g_skip_gpa_redirect, 0);
         return;
@@ -2641,6 +2679,24 @@ static void hook_steam_api(HMODULE steam_api) {{
     BYTE* fn;
     int hooked = 0, skipped = 0;
 
+#ifdef _WIN64
+#define TRY_HOOK(export_name, hook_fn, orig_buf, func_ptr, label) \\
+    fn = (BYTE*)GetProcAddress(steam_api, export_name); \\
+    if (fn) {{ \\
+        if (fn_size_ok(fn, HOOK_SIZE)) {{ \\
+            ihook(fn, hook_fn, orig_buf, &func_ptr); \\
+            dlog("Hooked %s", label); hooked++; \\
+        }} else {{ \\
+            BYTE* _tramp = install_short_hook(fn, hook_fn); \\
+            if (_tramp) {{ \\
+                func_ptr = _tramp; \\
+                dlog("Hooked %s (short-jmp trampoline)", label); hooked++; \\
+            }} else {{ \\
+                dlog("SKIPPED %s (function too small for any hook)", label); skipped++; \\
+            }} \\
+        }} \\
+    }}
+#else
 #define TRY_HOOK(export_name, hook_fn, orig_buf, func_ptr, label) \\
     fn = (BYTE*)GetProcAddress(steam_api, export_name); \\
     if (fn) {{ \\
@@ -2651,6 +2707,7 @@ static void hook_steam_api(HMODULE steam_api) {{
             dlog("SKIPPED %s (function too small for %d-byte hook)", label, HOOK_SIZE); skipped++; \\
         }} \\
     }}
+#endif
 
     TRY_HOOK("SteamAPI_RestartAppIfNecessary", hooked_RestartAppIfNecessary, g_restart_orig, g_restart_func, "RestartAppIfNecessary")
     TRY_HOOK("SteamAPI_ISteamUtils_GetAppID", hooked_GetAppID, g_getappid_orig, g_getappid_func, "GetAppID")

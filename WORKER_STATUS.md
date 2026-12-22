@@ -1,4 +1,4 @@
-# Worker Status — Round 2
+# Worker Status
 Last updated: 2026-12-22
 
 ## Task 1: Reference Patch Analysis
@@ -413,3 +413,17 @@ Created docs/UNITY6_SYSTEM_NATIVE.md covering:
 - All 9 implemented POSIX-to-Win32 function mappings
 - Deployment instructions (auto and manual)
 - Known issues (2 non-fatal NullRefs in mod enumeration)
+
+---
+
+# Round 10
+
+## R10-Task 1: Short-jump trampoline fallback for small functions
+Status: done
+Problem: Functions < 14 bytes in steam_api64.dll (jmp stubs) were skipped entirely.
+Fix: When 14-byte inline hook fails, fall back to 5-byte E9 JMP via install_short_hook().
+- TRY_HOOK macro now tries short-jmp on x64 when fn_size_ok fails
+- try_hook_any() helper function for proxy/Goldberg block
+- install_short_hook() now handles functions as small as 2 bytes (using CC padding)
+- x86 builds get a fallback try_hook_any() without short-jmp (HOOK_SIZE=6, rarely needed)
+Both x64 and x86 DLLs build successfully.
