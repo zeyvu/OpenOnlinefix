@@ -3306,6 +3306,20 @@ static int __cdecl hooked_SteamAPI_Init(void) {{
         }}
     }}
     post_steam_init();
+
+    // Trigger deferred managed assembly loading (Custom.dll etc.)
+    {{
+        HMODULE hWinmm = GetModuleHandleA("winmm.dll");
+        if (hWinmm) {{
+            typedef void (__cdecl *fn_lma)(void);
+            fn_lma pLoadManaged = (fn_lma)GetProcAddress(hWinmm, "LoadManagedAssemblies");
+            if (pLoadManaged) {{
+                dlog("Triggering deferred managed assembly loading...");
+                pLoadManaged();
+            }}
+        }}
+    }}
+
     return r;
 }}
 

@@ -54,6 +54,11 @@ static FILE* g_log = NULL;
 static HMODULE g_real_winmm = NULL;
 static HMODULE g_loaded_dlls[32];
 static int g_loaded_count = 0;
+static char g_game_dir[MAX_PATH] = {{0}};
+
+// Deferred managed assembly loading
+static char g_pending_net_assemblies[8][MAX_PATH];
+static int g_pending_net_count = 0;
 
 {fp_decls}
 
@@ -66,6 +71,56 @@ static void dlog(const char* fmt, ...) {{
     fprintf(g_log, "\\n");
     fflush(g_log);
     va_end(args);
+}}
+
+// Mono API for managed assembly loading
+typedef void* (*fn_mono_domain_get)(void);
+typedef void* (*fn_mono_domain_assembly_open)(void* domain, const char* name);
+static fn_mono_domain_get p_mono_domain_get = NULL;
+static fn_mono_domain_assembly_open p_mono_domain_assembly_open = NULL;
+
+static void try_load_managed_assemblies(void) {{
+    if (g_pending_net_count == 0) return;
+
+    HMODULE hMono = GetModuleHandleA("mono-2.0-bdwgc.dll");
+    if (!hMono) hMono = GetModuleHandleA("mono.dll");
+    if (!hMono) {{
+        dlog("Mono runtime not found, cannot load managed assemblies");
+        return;
+    }}
+
+    p_mono_domain_get = (fn_mono_domain_get)GetProcAddress(hMono, "mono_domain_get");
+    p_mono_domain_assembly_open = (fn_mono_domain_assembly_open)GetProcAddress(hMono, "mono_domain_assembly_open");
+
+    if (!p_mono_domain_get || !p_mono_domain_assembly_open) {{
+        dlog("Mono API functions not found");
+        return;
+    }}
+
+    void* domain = p_mono_domain_get();
+    if (!domain) {{
+        dlog("Mono domain not ready");
+        return;
+    }}
+
+    for (int i = 0; i < g_pending_net_count; i++) {{
+        char dll_path[MAX_PATH];
+        char base[MAX_PATH];
+        strncpy(base, g_pending_net_assemblies[i], MAX_PATH - 1);
+        base[MAX_PATH - 1] = 0;
+        int blen = (int)strlen(base);
+        if (blen > 4 && strcmp(base + blen - 4, ".net") == 0)
+            base[blen - 4] = 0;
+        snprintf(dll_path, MAX_PATH, "%s\\\\%s.dll", g_game_dir, base);
+
+        dlog("Loading managed assembly: %s", dll_path);
+        void* assembly = p_mono_domain_assembly_open(domain, dll_path);
+        if (assembly)
+            dlog("  Managed assembly loaded: %s", base);
+        else
+            dlog("  FAILED to load managed assembly: %s", base);
+    }}
+    g_pending_net_count = 0;
 }}
 
 static void load_real_winmm(void) {{
@@ -103,6 +158,46 @@ static void load_dll_list(const char* dir) {{
             line[--len] = 0;
         if (len == 0) continue;
 
+        // Handle .net.org entries: rename managed DLL to .org backup
+        // e.g. "Raft_Data\\Managed\\PlayFab.net.org" means:
+        //   rename PlayFab.dll -> PlayFab.dll.org (backup original)
+        //   The modified replacement is already deployed as PlayFab.dll
+        if (len > 8 && strcmp(line + len - 8, ".net.org") == 0) {{
+            // Extract base path: strip ".net.org", add ".dll"
+            char managed_path[MAX_PATH];
+            char backup_path[MAX_PATH];
+            strncpy(managed_path, line, len - 8);
+            managed_path[len - 8] = 0;
+
+            char full_managed[MAX_PATH], full_backup[MAX_PATH];
+            snprintf(full_managed, MAX_PATH, "%s\\\\%s.dll", dir, managed_path);
+            snprintf(full_backup, MAX_PATH, "%s\\\\%s.dll.org", dir, managed_path);
+
+            // Only rename if .org backup doesn't exist yet
+            if (GetFileAttributesA(full_backup) == INVALID_FILE_ATTRIBUTES &&
+                GetFileAttributesA(full_managed) != INVALID_FILE_ATTRIBUTES) {{
+                if (MoveFileA(full_managed, full_backup)) {{
+                    dlog("Managed backup: %s -> .org", managed_path);
+                }} else {{
+                    dlog("Managed backup FAILED: %s (err %d)", managed_path, GetLastError());
+                }}
+            }} else {{
+                dlog("Managed skip: %s (already backed up or missing)", managed_path);
+            }}
+            continue;
+        }}
+
+        // Handle .net entries: queue managed assembly for deferred Mono loading
+        // e.g. "Custom.net" means load Custom.dll as managed assembly after Mono init
+        if (len > 4 && strcmp(line + len - 4, ".net") == 0) {{
+            if (g_pending_net_count < 8) {{
+                strncpy(g_pending_net_assemblies[g_pending_net_count], line, MAX_PATH - 1);
+                g_pending_net_count++;
+                dlog("Queued managed assembly: %s", line);
+            }}
+            continue;
+        }}
+
         char dll_path[MAX_PATH];
         snprintf(dll_path, MAX_PATH, "%s\\\\%s", dir, line);
 
@@ -121,6 +216,7 @@ static void load_dll_list(const char* dir) {{
 }}
 
 __declspec(dllexport) void OnlineFix(void) {{ }}
+__declspec(dllexport) void LoadManagedAssemblies(void) {{ try_load_managed_assemblies(); }}
 
 BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
     if (reason == DLL_PROCESS_ATTACH) {{
@@ -158,8 +254,18 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         SetEnvironmentVariableA("SteamGameId", appid);
         dlog("Set SteamAppId=%s", appid);
 
+        // Store game directory for managed assembly loading
+        strncpy(g_game_dir, dir, MAX_PATH - 1);
+
         // Load DLLs from dlllist.txt
         load_dll_list(dir);
+
+        // Try loading managed assemblies (Mono may not be ready yet during DllMain)
+        if (g_pending_net_count > 0) {{
+            // Deferred: Mono isn't initialized during DLL_PROCESS_ATTACH
+            // OnlineFix64.dll will call try_load_managed_assemblies when Mono is ready
+            dlog("Queued %d managed assemblies for deferred loading", g_pending_net_count);
+        }}
 
         dlog("winmm proxy init complete");
     }}
