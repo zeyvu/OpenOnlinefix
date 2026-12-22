@@ -866,3 +866,31 @@ Created docs/PROXY_SELECTION.md covering:
 - DelayFakeAppId patterns: 0 (disabled), 1 (boolean), 1500 (ms), AppID (Barotrauma)
 - Per-game proxy selection table
 - Reference OnlineFix analysis (packed monoliths, no DelayFakeAppId)
+
+---
+# Round 17
+
+## R17-Task 1: Analyze Valheim Reference Patch
+Status: done
+Valheim reference patch structure:
+- winmm.dll (hook mode loader) → OnlineFix64.dll + SteamOverlay64.dll
+- Custom.dll (2.2MB managed .NET assembly) — loaded via `Custom.net` in dlllist.txt
+- steam_api64.dll = Goldberg (1069 exports)
+- BepInEx/core/BepInEx.Preloader.dll (43KB managed) — present but NOT in dlllist.txt (not loaded by patch)
+- dlllist.txt also: backs up com.rlabrecque.steamworks.net.dll and PlayFab.dll (.net.org entries)
+
+Custom.dll decompilation reveals:
+- Author: "Online-Fix.Me" / "0xdeadc0de", targets .NET Framework 4.7.2
+- Uses Harmony 2.x (embedded as resource: "OnlineFix.lib.0Harmony.dll")
+- Init() extracts embedded 0Harmony.dll, loads it, then patches
+- Patches PlayFabClientAPI.LoginWithSteam with a Harmony Prefix
+- Prefix method: calls PlayFabClientAPI.LoginWithCustomID instead, using SteamUser.GetSteamID() as CustomId
+- Returns false (skips original LoginWithSteam entirely)
+- Harmony ID: "ua.onlinefix"
+- Obfuscated strings: XOR encrypted with i^0xAA, Korean Unicode class/method names
+
+This is EXACTLY our approach in PlayFabHarmonyBypass.dll (R15-Task 5)! Key difference:
+- Reference: embeds 0Harmony.dll as resource, extracts at runtime
+- Ours: compiles against game's existing 0Harmony.dll
+- Both use same Harmony Prefix on LoginWithSteam → LoginWithCustomID redirect
+- Both use SteamID as CustomId for anonymous PlayFab auth
