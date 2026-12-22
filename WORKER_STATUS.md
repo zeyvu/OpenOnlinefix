@@ -1,5 +1,5 @@
-# Worker Status
-Last updated: 2026-12-22T00:00
+# Worker Status — Round 2
+Last updated: 2026-12-22
 
 ## Task 1: Reference Patch Analysis
 Status: done
@@ -29,3 +29,25 @@ Notes: Added third-party SDK detection (PlayFab, Photon, EAC, BattlEye, Denuvo),
 Status: done (skeleton)
 Build result: compiles (PhotonCustom.dll 4,608 bytes, PhotonHelper64.dll 146,944 bytes)
 Notes: No Photon DLLs in reference patches. Built skeleton with managed C# bypass + native helper. Full implementation needs a Photon game to test against.
+
+---
+
+# Round 2 Tasks
+
+## R2-Task 1: Patch Lethal Company
+Status: done
+Deploy: hook mode to C:/Games/lethalcompany/steamapps/common/Lethal_Company/
+Result: Game launches, 31 hooks installed (0 skipped), init complete, no crashes.
+Files deployed: winmm.dll (x64 proxy), winmm_o.dll (real), OnlineFix64.dll (247KB), SteamOverlay64.dll, dlllist.txt, steam_appid.txt, OnlineFix.ini (DelayFakeAppId=1). Goldberg steam_api64.dll at Plugins path. Relay disabled (no RelayClient64.dll).
+
+## R2-Task 2: Fix R.E.P.O
+Status: not started
+
+## R2-Task 3: Deploy EOS to Ravenswatch
+Status: not started
+
+## R2-Task 4: Analyze RV There Yet
+Status: not started
+
+## R2-Task 5: Verify all builds
+Status: not started
