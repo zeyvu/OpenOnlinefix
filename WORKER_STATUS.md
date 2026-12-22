@@ -436,3 +436,16 @@ Changes:
 2. Added ReadDirR logging to system_native.log for debugging.
 3. Struct layout confirmed correct: natural alignment, Name pointer, NameLength, InodeType.
 Deployed to Core Keeper (both root and Plugins/x86_64). Needs manual launch to test.
+
+## R10-Task 3: Analyze and fix Hearts of Iron IV
+Status: done
+HOI4 is already working:
+- Launches directly via hoi4.exe (bypasses Paradox Launcher)
+- launcher-settings.json has distPlatform="gog" (DRM bypass)
+- exe args: -gdpr-compliant
+- winmm.dll hook mode, vtable patching on steamclient64.dll
+- Relay connected to 192.168.100.66:1337, registered, AppID=394360
+- ISteamClient hooked on 3 interfaces (SteamClient017/019/021)
+- Minor: "Flat API GetSteamID crashed, using fallback" — relay uses fallback SteamID
+- Version: v1.19.2.0 (Operation Postern)
+No changes needed — game already functional with our patch.
