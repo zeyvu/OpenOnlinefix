@@ -117,6 +117,7 @@ Enabled=1
 
 | Game | Mode | Arch | Engine | Notes |
 |------|------|------|--------|-------|
+| Lethal Company | Hook | x64 | Unity Mono | **MP confirmed** — public lobby joinable, Facepunch.Steamworks + Goldberg |
 | Moon Sweepers | Hook | x64 | Unity IL2CPP | Relay MP, ManualDispatch, 2 players tested |
 | How to Fish | Hook | x64 | Unity Mono | Relay MP, StubDRM bypass, 2 players tested |
 | Stardew Valley | Hook | x64 | .NET 6 | Relay MP, Spacewar invites + LAN both work |
@@ -129,13 +130,12 @@ Enabled=1
 
 | Game | Mode | Arch | Engine | Hooks | Notes |
 |------|------|------|--------|-------|-------|
-| Lethal Company | Hook | x64 | Unity Mono | Goldberg, 6 cb | Facepunch.Steamworks, Netcode, DelayFakeAppId |
 | R.E.P.O | Hook | x64 | Unity Mono | Goldberg, 6 cb | Photon PUN + Facepunch, **Photon CustomAuth fails** (server-side Steam ticket validation) |
 | Ravenswatch | Proxy | x64 | Custom (FMOD) | 6 callback | EOS proxy (651 exports), Goldberg, vtable patched |
 | RV There Yet | Hook | x64 | UE5 | 32/0 skip | EOS proxy (RedpointEOS), 4 vtable patches |
 | The Forest | Hook | x64 | Unity Mono | Goldberg, 6 cb | Pure Steam networking, 55-line log, clean |
-| Core Keeper | Hook | x64 | Unity Mono | Goldberg, 6 cb | Facepunch + PlayFab + PlayFabParty, DelayFakeAppId=0 |
-| Overcooked 2 | Hook | x86 | Unity | 23/0 skip | x86 DllMain crash fixed, Goldberg auto-detected |
+| Core Keeper | Hook | x64 | Unity 6 | Goldberg, 6 cb | Facepunch + PlayFab, **stuck loading** (missing System.Native.dll — game install issue) |
+| Overcooked | Hook | x86 | Unity | Goldberg, 2 cb | x86, 23-line clean log |
 | Phasmophobia | Hook | x64 | Unity IL2CPP | 6 callback | Goldberg auto-detected, Unity Cloud auth blocks online |
 
 ### Single-player patched (launches and plays)
