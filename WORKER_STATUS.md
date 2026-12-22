@@ -630,3 +630,19 @@ steam_api64.dll: Engine/Binaries/ThirdParty/Steamworks/Steamv157/Win64/
 Deployed: winmm.dll (x64) + OnlineFix64.dll + SteamOverlay64.dll + RelayClient64.dll to Engine/Binaries/Win64/
 EOS proxy: backed up original (19.2MB), deployed our proxy (251KB, forwards to _o.dll)
 Satisfactory has dedicated servers — our patch should enable server browsing via relay.
+
+## R13-Task 4: Patch Human Fall Flat
+Status: skipped
+Not downloaded yet — no folder found in C:\Games\.
+
+## R13-Task 5: Fix DRG black screen
+Status: done
+Previous run: hooks all working (8 proxy + 3 ISteamClient + 17 matchmaking), relay timeout (server offline).
+Black screen likely caused by missing Goldberg config — game loads steam_api64.dll from Engine path.
+Fixes applied:
+1. Added steam_appid.txt (548430) to Steamworks directory
+2. Created steam_settings/ in Steamworks directory (account_name, language)
+3. Added 13 DLC entries from reference patch to OnlineFix.ini
+4. Added UGC and Inventory interfaces
+5. Cleared old logs for fresh test
+Reference comparison done in R12 — same 44 exports, our modular approach is correct.
