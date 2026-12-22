@@ -449,3 +449,28 @@ HOI4 is already working:
 - Minor: "Flat API GetSteamID crashed, using fallback" — relay uses fallback SteamID
 - Version: v1.19.2.0 (Operation Postern)
 No changes needed — game already functional with our patch.
+
+## R10-Task 4: Analyze PEAK, Defilade, and remaining games
+Status: done
+
+### PEAK (C:\Games\peak)
+- Unity Mono + Photon PUN + EOS SDK + Steamworks.NET
+- Valve steam_api64.dll (320KB, not Goldberg)
+- DLLs: Photon.dll, PhotonRealtime.dll, EOSSDK-Win64-Shipping.dll, com.rlabrecque.steamworks.net.dll
+- NO patch installed yet
+- Needs: winmm.dll hook mode + PhotonAuthBypass.dll (same as R.E.P.O)
+- Also has EOS SDK — may need EOS auth handling
+
+### Defilade (C:\Games\defilade)
+- Running our patch (not a third-party reference)
+- Godot + GodotSteam, winmm.dll hook mode
+- Relay connected, lobby system working (GetLobbyByIndex returns relay lobbies)
+- Already ✅ confirmed working
+
+### Remaining 🔧 games:
+- **Ravenswatch**: 15 hooks installed, no skips. Relay pump=NULL (not connected). Needs relay config.
+- **RV There Yet**: UE5 + EOS (no Steam API). EOS proxy loaded (651 exports). Relay not configured.
+- **Bread & Fred**: 12 hooks + 22 SKIPPED (function too small). Task 1 short-jmp fix should help.
+- **Overcooked 2**: x86 game, 6 hooks installed. Already patched, needs MP test.
+- **Project Zomboid**: 3 hooks (proxy mode), must launch via ProjectZomboid64.bat. RelayClient loaded.
+- **Terraria**: x86, 10 hooks installed, relay loaded. Needs MP test.
