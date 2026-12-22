@@ -1,6 +1,6 @@
 # OpenOnlineFix — Continuation Guide
 
-**Last updated: 2026-12-20 (session 3, update 2)**  
+**Last updated: 2026-12-22 (session 4)**  
 This guide explains the full architecture, known issues, relay server system, and how to continue development on another Claude account or with a local LLM (Ollama).
 
 ---
@@ -30,8 +30,8 @@ Key build scripts (Python generates C, compiles with MSVC):
 Reference files in other-ofme-games/ — original patches for 6 games to compare against.
 
 CURRENT STATE (2026-12-20):
-- 10 games patched and launching (single player confirmed)
-- Relay multiplayer CONFIRMED working on 4 games: Moon Sweepers, How to Fish, Stardew Valley, Teardown
+- 15 games patched and launching (single player confirmed)
+- Relay multiplayer CONFIRMED working on 6 games: Moon Sweepers, How to Fish, Stardew Valley, Teardown, Gamble With Your Friends, Necesse
 - 4 games online-incompatible: Raft & Valheim (PlayFab auth), Bread & Fred (EOS), Defilade (GodotSteam)
 - OnlineFix64.dll features: GetProcAddress trampoline, 5-byte short JMP hooks, vtable hooks 
   for ISteamMatchmaking (17), ISteamNetworking (6 P2P), ISteamUser, ISteamFriends, 
@@ -42,11 +42,14 @@ CURRENT STATE (2026-12-20):
   Real lobby join (relay for discovery only, then join host's REAL Steam lobby).
 
 RELAY MULTIPLAYER RESULTS:
-  WORKING (4): Moon Sweepers (IL2CPP), How to Fish (Unity Mono), Stardew Valley (.NET 6), Teardown (custom engine, proxy mode)
+  WORKING (6): Moon Sweepers (IL2CPP), How to Fish (Unity Mono), Stardew Valley (.NET 6), 
+               Teardown (custom engine, proxy mode), Gamble With Your Friends (AppID 3892270, Spacewar invites),
+               Necesse (AppID 1169040, P2P LAN + Spacewar invites)
   INCOMPATIBLE (4): Raft (PlayFab), Valheim (PlayFab), Bread & Fred (EOS error 7000), 
                     Defilade (GodotSteam lobby error 15)
   TICKET VERIFICATION (1): Factorio (server-side Steam ticket check rejects Spacewar)
-  NOT YET TESTED (1): Terraria
+  NOT YET TESTED (4): Terraria, R.E.P.O (AppID 3241660), RV There Yet (AppID 3949040),
+                      Ravenswatch (AppID 2071280)
   NOT COMPATIBLE (3): Bodycam (EAC+EOS), PEAK (GDK), Hearts of Iron 4 (needs Paradox launcher)
 
 WHY SOME GAMES DON'T WORK ONLINE:
@@ -56,7 +59,7 @@ WHY SOME GAMES DON'T WORK ONLINE:
   Quick check: search game directory for PlayFab.dll, EOSSDK*.dll, Photon*.dll.
 
 CURRENT PRIORITIES:
-1. Test relay multiplayer on Terraria (last untested game)
+1. Test relay multiplayer on R.E.P.O, RV There Yet, Ravenswatch, Terraria
 2. Collect per-game relay patterns for GUI auto-detection improvements
 3. Build GUI auto-detection improvements based on collected patterns
 
@@ -367,6 +370,31 @@ Games using these backends authenticate Steam tickets server-side. The server se
 8. **x86 build missing matchmaking vtable hooks**: SOLVED — x86 `#else` block was missing `__fastcall` wrappers for 7 vtable functions (InviteUserToLobby, GetLobbyDataCount, GetLobbyDataByIndex, RequestLobbyData, GetLobbyMemberLimit, SetLobbyType, SetLobbyJoinable) and 3 flat API functions (GetLobbyByIndex, GetLobbyMemberByIndex, GetLobbyOwner). Added all with proper `__fastcall` calling convention.
 
 9. **Factorio server-side ticket verification**: NOT FIXABLE — Factorio verifies Steam user tickets server-side. Server sees AppID 480 (Spacewar) and rejects. Same category as PlayFab/EOS games.
+
+---
+
+## Tested Games Registry
+
+| Game | AppID | Engine | Mode | Online Status | Notes |
+|------|-------|--------|------|---------------|-------|
+| Moon Sweepers | — | Unity IL2CPP | Hook | WORKING | Spacewar relay multiplayer confirmed |
+| How to Fish | 4001890 | Unity Mono | Hook | WORKING | Spacewar relay, EXE-swap for DRM |
+| Stardew Valley | 413150 | .NET 6 | Proxy | WORKING | ManualDispatch patching |
+| Teardown | 1167630 | Custom | Proxy | WORKING | Proxy mode hooks callback dispatch |
+| Gamble With Your Friends | 3892270 | — | — | WORKING | Online via Spacewar invites |
+| Necesse | 1169040 | Java | — | WORKING | P2P LAN + Spacewar invites |
+| Terraria | 105600 | .NET/Mono | Proxy | NOT YET TESTED | ManualDispatch patching, x86 |
+| R.E.P.O | 3241660 | Unity | — | NOT YET TESTED | Co-op horror game |
+| RV There Yet | 3949040 | — | — | NOT YET TESTED | — |
+| Ravenswatch | 2071280 | — | — | NOT YET TESTED | Roguelike co-op |
+| Factorio | 427520 | Custom | — | TICKET VERIFY | Server-side Steam ticket check rejects Spacewar |
+| Raft | 648800 | Unity | — | INCOMPATIBLE | PlayFab auth (server-side) |
+| Valheim | 892970 | Unity | — | INCOMPATIBLE | PlayFab auth (server-side) |
+| Bread & Fred | 1607680 | — | Hook | INCOMPATIBLE | EOS error 7000 |
+| Defilade | — | Godot 4.7 | — | INCOMPATIBLE | GodotSteam lobby error 15 |
+| Bodycam | — | — | — | NOT COMPATIBLE | EAC + EOS anti-cheat |
+| PEAK | — | — | — | NOT COMPATIBLE | GDK (Xbox backend) |
+| Hearts of Iron 4 | 394360 | Clausewitz | — | NOT COMPATIBLE | Needs Paradox launcher |
 
 ---
 
