@@ -11,8 +11,10 @@ Notes: Analyzed all 16 game patches in other-ofme-games/. Key discoveries:
 - Output: docs/REFERENCE_PATCH_ANALYSIS.md
 
 ## Task 2: PlayFab Proxy
-Status: in progress
-Notes: Based on Task 1 findings, PlayFab bypass requires managed code injection. Building native proxy DLL as requested but noting it handles the native-level interception only.
+Status: done
+Build result: compiles
+Output: build/Custom.dll (5,632 bytes, managed C# assembly), build/PlayFabHelper64.dll (146,944 bytes, native helper)
+Notes: PlayFab.dll is a managed assembly (no native exports), so built managed code injection bypass instead of native proxy. Both components compile. Documented in docs/PLAYFAB_BYPASS.md.
 
 ## Task 3: OnlineFix Improvements
 Status: not started
