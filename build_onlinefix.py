@@ -205,6 +205,22 @@ static int fn_actual_size(BYTE* fn, int max) {{
     return max;
 }}
 
+// Estimate function boundary by scanning for common function-end patterns.
+// Looks for RET (C3/C2), INT3 padding (CC), or another function prologue.
+static int fn_size_estimate(BYTE* fn, int max_scan) {{
+    int i;
+    for (i = 1; i < max_scan; i++) {{
+        // RET instruction followed by INT3 padding or next function prologue
+        if ((fn[i-1] == 0xC3 || (fn[i-1] == 0xC2 && i >= 3)) &&
+            (fn[i] == 0xCC || fn[i] == 0x55 || fn[i] == 0x48 || fn[i] == 0x40)) {{
+            return i;
+        }}
+        // INT3 padding
+        if (fn[i] == 0xCC && (i == 0 || fn[i-1] != 0xE9)) return i;
+    }}
+    return max_scan;
+}}
+
 #ifdef _WIN64
 // Allocate executable memory within +/- 2GB of target (for 5-byte E9 rel32 JMP)
 static BYTE* alloc_near(BYTE* target, SIZE_T size) {{
@@ -325,14 +341,62 @@ static int try_hook_any(BYTE* target, void* hook_fn, BYTE* save_buf, BYTE** func
     return 0;
 }}
 #else
-// x86 version: only 14-byte inline hooks, no short-jmp fallback
+// x86: 5-byte E9 JMP hook for functions too small for 6-byte inline hook.
+// No need for alloc_near on x86 (E9 rel32 covers full 4GB address space).
+static BYTE* install_short_hook_x86(BYTE* target, void* hook_fn) {{
+    int size = fn_actual_size(target, 32);
+    if (size < 5) {{
+        int total = size;
+        while (total < 5 && target[total] == 0xCC) total++;
+        if (total < 5) {{
+            dlog("short_hook_x86: function only %d bytes (+%d CC), need 5", size, total - size);
+            return NULL;
+        }}
+        dlog("short_hook_x86: using %d code + %d CC padding = %d bytes", size, total - size, total);
+        size = total;
+    }}
+    // Allocate trampoline
+    BYTE* tramp = (BYTE*)VirtualAlloc(NULL, 64, MEM_COMMIT|MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!tramp) {{ dlog("short_hook_x86: VirtualAlloc FAILED"); return NULL; }}
+    // Copy original bytes to trampoline
+    memcpy(tramp, target, size);
+    // Check if copied bytes contain E9 JMP that needs fixup
+    int i;
+    for (i = 0; i < size; i++) {{
+        if (tramp[i] == 0xE9 && i + 5 <= size) {{
+            INT32 rel = *(INT32*)(tramp + i + 1);
+            BYTE* dest = target + i + 5 + rel;
+            INT32 new_rel = (INT32)(dest - (tramp + i + 5));
+            *(INT32*)(tramp + i + 1) = new_rel;
+            break;
+        }}
+    }}
+    // JMP back to original + size
+    tramp[size] = 0xE9;
+    *(INT32*)(tramp + size + 1) = (INT32)((target + size) - (tramp + size + 5));
+    FlushInstructionCache(GetCurrentProcess(), tramp, 64);
+    // Write 5-byte E9 JMP at target
+    BYTE jmp5[5];
+    jmp5[0] = 0xE9;
+    *(INT32*)(jmp5 + 1) = (INT32)((BYTE*)hook_fn - target - 5);
+    pmem(target, jmp5, 5);
+    return tramp;
+}}
+
 static int try_hook_any(BYTE* target, void* hook_fn, BYTE* save_buf, BYTE** func_ptr, const char* label) {{
     if (fn_size_ok(target, HOOK_SIZE)) {{
         ihook(target, hook_fn, save_buf, func_ptr);
         dlog("Hooked %s", label);
         return 1;
     }}
-    dlog("SKIPPED %s (function too small for %d-byte hook)", label, HOOK_SIZE);
+    // Try 5-byte short JMP for smaller functions
+    BYTE* tramp = install_short_hook_x86(target, hook_fn);
+    if (tramp) {{
+        *func_ptr = tramp;
+        dlog("Hooked %s (short-jmp trampoline)", label);
+        return 1;
+    }}
+    dlog("SKIPPED %s (function too small for any hook)", label);
     return 0;
 }}
 #endif
@@ -2677,7 +2741,7 @@ static void hook_steam_api(HMODULE steam_api) {{
 
     dlog("Hooking steam_api at %p (hook mode)", steam_api);
     BYTE* fn;
-    int hooked = 0, skipped = 0;
+    int hooked = 0, skipped = 0, short_jmp = 0;
 
 #ifdef _WIN64
 #define TRY_HOOK(export_name, hook_fn, orig_buf, func_ptr, label) \\
@@ -2690,7 +2754,7 @@ static void hook_steam_api(HMODULE steam_api) {{
             BYTE* _tramp = install_short_hook(fn, hook_fn); \\
             if (_tramp) {{ \\
                 func_ptr = _tramp; \\
-                dlog("Hooked %s (short-jmp trampoline)", label); hooked++; \\
+                dlog("Hooked %s (short-jmp trampoline)", label); hooked++; short_jmp++; \\
             }} else {{ \\
                 dlog("SKIPPED %s (function too small for any hook)", label); skipped++; \\
             }} \\
@@ -2704,7 +2768,13 @@ static void hook_steam_api(HMODULE steam_api) {{
             ihook(fn, hook_fn, orig_buf, &func_ptr); \\
             dlog("Hooked %s", label); hooked++; \\
         }} else {{ \\
-            dlog("SKIPPED %s (function too small for %d-byte hook)", label, HOOK_SIZE); skipped++; \\
+            BYTE* _tramp = install_short_hook_x86(fn, hook_fn); \\
+            if (_tramp) {{ \\
+                func_ptr = _tramp; \\
+                dlog("Hooked %s (short-jmp trampoline)", label); hooked++; short_jmp++; \\
+            }} else {{ \\
+                dlog("SKIPPED %s (function too small for any hook)", label); skipped++; \\
+            }} \\
         }} \\
     }}
 #endif
@@ -2841,7 +2911,7 @@ static void hook_steam_api(HMODULE steam_api) {{
     }}
 
     InterlockedExchange(&g_skip_gpa_redirect, 0);
-    dlog("Hook mode: %d hooked, %d skipped (too small). Stats dir: %s", hooked, skipped, g_stats_dir);
+    dlog("Hook mode: %d hooked (%d via short-jmp), %d skipped (too small). Stats dir: %s", hooked, short_jmp, skipped, g_stats_dir);
 }}
 
 // Hook Steam_TerminateGameConnection in steamclient64.dll (crashes on DNS lookup during shutdown)

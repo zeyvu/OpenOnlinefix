@@ -711,3 +711,12 @@ Scanned all 34 directories in C:\Games\:
 - 4 non-patched: SM64 Coop DX (not Steam), Human Fall Flat (not downloaded), Minecraft Dungeons I+II (no steam_api DLLs)
 - No games with 0 hooks or missing DLLs that should have them
 Created docs/GAME_STATUS.md with full status table, log analysis, and missing DLL report.
+
+## R14-Task 4: Improve hook compatibility
+Status: done
+Changes to build_onlinefix.py:
+- Added fn_size_estimate() for detecting function boundaries (RET+INT3/prologue patterns)
+- Added x86 short-jmp trampoline (install_short_hook_x86) — previously x86 had no fallback
+- x86 TRY_HOOK macro now uses short-jmp fallback like x64 (5-byte E9 JMP, full 4GB range)
+- Added short_jmp counter: summary log now shows "X hooked (Y via short-jmp), Z skipped"
+- Rebuilt: OnlineFix64.dll (250,368 bytes), OnlineFix.dll (201,728 bytes)
