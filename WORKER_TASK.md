@@ -1,79 +1,83 @@
-# Worker Round 14 Task Brief
+# Worker Round 15 Task Brief
 
 ## Context
 Project: `D:\ooo\decompiled\python_reconstruction`
 GitHub: https://github.com/zeyvu/OpenOnlinefix
 
 ### Current State
-- 30+ games installed in `C:\Games\`
-- GUI auto-patcher is fully scan-based (detects engine, arch, SDKs from files)
-- R13 patched Castle Crashers, Noita, Satisfactory, Human Fall Flat, DRG fix
-- Multiplayer confirmed: Lethal Company, The Forest (Steam P2P works)
-- Relay connected=0 is expected (no relay server) — Steam P2P games work without it
+- 32 games installed (new: Human Fall Flat, Golf With Your Friends, Palworld incoming)
+- Relay server built (`tools/relay_server.py`) in R14
+- Log verbosity fixed, hook counting added, game status audited
+- PlayFab Harmony bypass researched — LoginWithCustomID approach documented
+- GUI auto-patcher is fully scan-based, detection tested on all 30 games
 
-### Key Blockers
-- PlayFab auth rejects Goldberg tickets (Raft, Valheim, RoR2, Grounded)
-- Photon CustomAuth rejects Goldberg tickets (R.E.P.O, Phasmophobia)
-- Core Keeper: System.Native ReadDirR still has NullRefs
+### New Games to Patch
+- `C:\Games\humanfallflat\steamapps\common\Human_Fall_Flat\` — Human.exe (Unity, Steam P2P)
+- `C:\Games\golfwithyourfriends\steamapps\common\Golf_With_Your_Friends\` — Golf With Your Friends.exe (Unity, Steam networking)
 
 ---
 
-## Task 1: Build a local relay server
+## Task 1: Patch Human Fall Flat
 
-Games using Steam Networking Sockets need a relay. Build a simple TCP relay server in Python:
-1. Create `tools/relay_server.py` — a TCP server on port 1337
-2. Protocol: 1-byte type + 4-byte length + payload (match RelayClient format in `build_relay_client.py`)
-3. Message types: 0x01=register(steamid+appid), 0x02=heartbeat, 0x03=p2p_data, 0x04=control_msg
-4. Server routes P2P packets between clients registered with same AppID
-5. Control messages: lobby creation, lobby listing, lobby join
-6. Test with `python tools/relay_server.py` — should accept connections on 127.0.0.1:1337
+1. Run detection on `C:\Games\humanfallflat\steamapps\common\Human_Fall_Flat\Human.exe`
+2. Build required DLLs for detected arch/method
+3. Deploy patch files to game directory
+4. Check `onlinefix.log` for hook count and errors
+5. Add to APPID_CACHE in gui.py if AppID not already there
 
-## Task 2: Improve OnlineFix DLL logging
+## Task 2: Patch Golf With Your Friends
 
-The `onlinefix.log` is too verbose (thousands of GPA tick lines). Fix `build_onlinefix.py`:
-1. The `vlog` macro should be completely silent in release builds (it already is with `RELEASE_BUILD`)
-2. Add `RELEASE_BUILD` define to the build command if not already there
-3. Keep `dlog` for important messages (hook installed, Goldberg detected, etc.)
-4. Suppress repeated `LoadLibraryW` / `LoadLibraryExW` log lines after first 20
-5. Suppress `RunCallbacks tick` after first 10
-6. Rebuild both x64 and x86
+1. Run detection on `C:\Games\golfwithyourfriends\steamapps\common\Golf_With_Your_Friends\Golf With Your Friends.exe`
+2. Build required DLLs for detected arch/method
+3. Deploy patch files to game directory
+4. Check `onlinefix.log` for hook count and errors
+5. Add to APPID_CACHE in gui.py if AppID not already there
 
-## Task 3: Check all game logs and fix issues
+## Task 3: Test relay server with patched games
 
-For every game in `C:\Games\*`, check `onlinefix.log` if it exists:
-1. List which games have logs and summarize key info (hooks installed, errors, Goldberg detected)
-2. For games with errors or crashes, document the issue
-3. For games with 0 hooks or missing DLLs, redeploy
-4. Create `docs/GAME_STATUS.md` with a table: Game | Engine | Arch | Hooks | Status | Notes
+1. Start `python tools/relay_server.py` on port 1337
+2. Update OnlineFix.ini in a few patched games to use `Server=127.0.0.1` `Port=1337` `Enabled=1`
+3. Launch one game and check if relay connects (look for "CONNECTED and registered" in onlinefix.log)
+4. If relay doesn't connect, debug the protocol mismatch between RelayClient DLL and relay_server.py
+5. Document results in WORKER_STATUS.md
 
-## Task 4: Improve hook compatibility
+## Task 4: Redeploy all games with improved DLLs
 
-Some games skip hooks because functions are too small. Check `build_onlinefix.py`:
-1. Verify short-jump trampoline fallback works for both x64 and x86
-2. Add a `fn_size_estimate` function that disassembles first bytes to find function boundaries
-3. For functions smaller than 6 bytes (x86) or 14 bytes (x64), try the 2-byte short-jmp approach
-4. Count and log: "X hooks installed, Y skipped (too small), Z via short-jmp trampoline"
+R14 improved logging and hooks. Rebuild and redeploy to ALL games in C:\Games\:
+1. Build OnlineFix64.dll, OnlineFix.dll (x86), winmm_x64.dll, winmm_x86.dll, RelayClient64.dll, RelayClient.dll
+2. For each game that has our patch deployed (has OnlineFix.ini), redeploy the new DLLs
+3. Skip games that don't have our patch (no OnlineFix.ini = not patched)
+4. Log which games were updated
 
-## Task 5: PlayFab managed code bypass (continued from R12)
+## Task 5: Implement PlayFab Harmony bypass
 
-Raft/Valheim/RoR2/Grounded use PlayFab LoginWithSteam — Goldberg ticket is rejected.
-1. Use `python -c "import clr; ..."` or manual PE parsing to list PlayFab.dll exports
-2. Find `LoginWithSteam` and `LoginWithCustomID` method signatures
-3. Research: Harmony patching (inject managed DLL via Mono) to redirect LoginWithSteam -> LoginWithCustomID
-4. If Harmony approach works, create `build_playfab_bypass.py`
-5. Document in `docs/PLAYFAB_BYPASS.md`
+Based on R14 research, implement the actual bypass:
+1. Build the Harmony-based managed DLL that redirects `LoginWithSteam` -> `LoginWithCustomID`
+2. Test on Core Keeper (`C:\Games\corekeeper\steamapps\common\Core_Keeper\`) — it uses PlayFab + Facepunch
+3. If Harmony DLL injection via Mono doorstep works, integrate into deploy flow
+4. If not, document what's blocking and alternative approaches
+5. Update `docs/PLAYFAB_BYPASS.md`
 
-## Task 6: Commit and push
+## Task 6: Fix remaining game issues
 
-1. Update WORKER_STATUS.md
-2. Update README.md game count and status
-3. `git pull --rebase origin main && git push`
+Check `docs/GAME_STATUS.md` and fix what you can:
+1. Raft — redeploy with latest DLLs, check if PlayFab bypass helps
+2. R.E.P.O — Photon auth still fails, check if DelayFakeAppId helps
+3. Core Keeper — check System.Native + Facepunch dllmap + PlayFab status
+4. DRG — still black screen, check if it's a Goldberg config issue at Engine path
+
+## Task 7: Commit and push
+
+1. Update WORKER_STATUS.md with all results
+2. Update README.md game count
+3. Update docs/GAME_STATUS.md with new games
+4. `git pull --rebase origin main && git push`
 
 ---
 
 ## Rules
-- Do NOT modify `gui.py` — coordinator only
-- Do NOT auto-launch games
+- Do NOT modify `gui.py` — coordinator only (EXCEPT adding to APPID_CACHE dict)
+- Do NOT auto-launch games (deploy only, user tests)
 - Write status to `WORKER_STATUS.md` after each task
 - Pull before push: `git pull --rebase origin main`
-- Commit message format: `R14-Task N: description`
+- Commit message format: `R15-Task N: description`
