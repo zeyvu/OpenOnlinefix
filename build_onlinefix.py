@@ -2753,6 +2753,11 @@ static void hook_steam_api(HMODULE steam_api) {{
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_FreeLastCallback");
         if (fn) hooked += try_hook_any(fn, hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, &g_mdfl_func, "ManualDispatch_FreeLastCallback (proxy)");
         dlog("Proxy mode: %d callback hooks installed", hooked);
+        // Remove LoadLibrary hooks in proxy mode — not needed (steam_api already loaded)
+        // and they cause stack overflow on .NET Core games (hundreds of DLL loads)
+        if (g_loadA_func) {{ pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE); g_loadA_func = NULL; dlog("Removed LoadLibraryA hook (proxy mode)"); }}
+        if (g_loadW_func) {{ pmem(g_loadW_func, g_loadW_orig, HOOK_SIZE); g_loadW_func = NULL; dlog("Removed LoadLibraryW hook (proxy mode)"); }}
+        if (g_loadExW_func) {{ pmem(g_loadExW_func, g_loadExW_orig, HOOK_SIZE); g_loadExW_func = NULL; dlog("Removed LoadLibraryExW hook (proxy mode)"); }}
         InterlockedExchange(&g_skip_gpa_redirect, 0);
         return;
     }}
@@ -3073,7 +3078,15 @@ static HMODULE try_load_steam_api_fallback(void) {{
 }}
 
 static volatile LONG g_lla_count = 0;
+static __declspec(thread) int g_lla_depth = 0;
 static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
+    if (g_lla_depth > 0) {{
+        if (g_loadA_func) pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE);
+        HMODULE r = LoadLibraryA(lpFileName);
+        if (g_loadA_func) ihook(g_loadA_func, hk_LoadLibraryA, g_loadA_orig, &g_loadA_func);
+        return r;
+    }}
+    g_lla_depth++;
     if (lpFileName && (strstr(lpFileName, "steam") || strstr(lpFileName, "Steam"))) {{
         LONG n = InterlockedIncrement(&g_lla_count);
         if (n <= 20) dlog("LoadLibraryA: '%s'", lpFileName);
@@ -3107,11 +3120,20 @@ static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
             hook_steamclient_ci(sc);
         }}
     }}
+    g_lla_depth--;
     return r;
 }}
 
 static volatile LONG g_llw_count = 0;
+static __declspec(thread) int g_llw_depth = 0;
 static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
+    if (g_llw_depth > 0) {{
+        if (g_loadW_func) pmem(g_loadW_func, g_loadW_orig, HOOK_SIZE);
+        HMODULE r = LoadLibraryW(lpFileName);
+        if (g_loadW_func) ihook(g_loadW_func, hk_LoadLibraryW, g_loadW_orig, &g_loadW_func);
+        return r;
+    }}
+    g_llw_depth++;
     if (lpFileName) {{
         char narrow[512];
         WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, narrow, sizeof(narrow), NULL, NULL);
@@ -3145,11 +3167,21 @@ static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
         g_real_sc = r;
         hook_steamclient_ci(r);
     }}
+    g_llw_depth--;
     return r;
 }}
 
 static volatile LONG g_llexw_count = 0;
+static __declspec(thread) int g_llexw_depth = 0;
 static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD dwFlags) {{
+    // Recursion guard: if already inside this hook on this thread, call real directly
+    if (g_llexw_depth > 0) {{
+        if (g_loadExW_func) pmem(g_loadExW_func, g_loadExW_orig, HOOK_SIZE);
+        HMODULE r = LoadLibraryExW(lpFileName, hFile, dwFlags);
+        if (g_loadExW_func) ihook(g_loadExW_func, hk_LoadLibraryExW, g_loadExW_orig, &g_loadExW_func);
+        return r;
+    }}
+    g_llexw_depth++;
     if (lpFileName && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {{
         char narrow[512];
         WideCharToMultiByte(CP_ACP, 0, lpFileName, -1, narrow, sizeof(narrow), NULL, NULL);
@@ -3180,6 +3212,7 @@ static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD 
             hook_steamclient_ci(r);
         }}
     }}
+    g_llexw_depth--;
     return r;
 }}
 
