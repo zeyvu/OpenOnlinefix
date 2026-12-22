@@ -285,7 +285,11 @@ Confirmed UnityPlayer.dll imports WINHTTP.dll — approach is correct.
 Updated docs/UNITY_AUTH_BYPASS.md with test results.
 
 ## R7-Task 3: Create Mono Interop Header
-Status: not started
+Status: done
+Created mono_interop.h: reusable C header with Mono embedding API wrappers.
+Functions: mono_find_class, mono_find_method, mono_jit_compile, mono_hook_method,
+mono_get/set_field_value, mono_interop_init, mono_interop_attach_thread.
+Created docs/MONO_INTEROP.md with API reference and usage example.
 
 ## R7-Task 4: Improve test_all_games.py
 Status: not started
