@@ -113,3 +113,32 @@ Created deploy_game.py CLI tool (~370 lines):
 - --check mode to scan logs for errors
 - --no-build to skip compilation
 - Tested on Lethal Company (Unity Mono, Goldberg) and R.E.P.O (Photon PUN)
+
+---
+
+# Round 4 Tasks
+
+## R4-Task 1: Patch The Forest
+Status: done
+AppID: 242760. Unity Mono x64, pure Steam networking. Goldberg already at root (745 exports).
+Deployed via deploy_game.py: winmm.dll, OnlineFix64.dll, SteamOverlay64.dll, config files.
+Result: 23 hooked, 0 skipped, init complete, game runs.
+
+## R4-Task 2: Patch Overcooked 2 (x86)
+Status: not started
+
+## R4-Task 3: Patch Core Keeper (PlayFab)
+Status: not started
+
+## R4-Task 4: Analyze Phasmophobia
+Status: not started
+
+## R4-Task 5: Study Defilade reference
+Status: not started
+
+## R4-Task 6: Update README + game database
+Status: not started
+
+## R4-Task 7: Push to GitHub
+Status: not started
+- Tested on Lethal Company (Unity Mono, Goldberg) and R.E.P.O (Photon PUN)
