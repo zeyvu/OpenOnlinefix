@@ -152,12 +152,19 @@ static int pmem(BYTE* addr, const BYTE* data, DWORD len) {{
     return 1;
 }}
 
-// Check if function is large enough for inline hook (scan for CC padding = function end)
+// Check if function has enough TOTAL space (code + CC padding) for an inline hook.
+// Old version rejected functions shorter than 14 bytes even when CC padding after
+// them provided enough room. Now: count code bytes, then count trailing CC bytes.
+// If code + padding >= need, we can safely overwrite both.
 static int fn_size_ok(BYTE* fn, int need) {{
-    for (int i = 0; i < need; i++) {{
-        if (fn[i] == 0xCC) return 0;  // hit int3 padding = function ended
-    }}
-    return 1;
+    int code_len = 0;
+    // Count code bytes (non-CC)
+    while (code_len < need && fn[code_len] != 0xCC) code_len++;
+    if (code_len >= need) return 1;  // function itself is big enough
+    // Count trailing CC padding
+    int total = code_len;
+    while (total < need && fn[total] == 0xCC) total++;
+    return (total >= need) ? 1 : 0;
 }}
 
 #ifdef _WIN64
