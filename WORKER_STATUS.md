@@ -578,3 +578,27 @@ EOS proxy: deployed at Plugins/x86_64/ (EOSSDK-Win64-Shipping.dll, _o.dll backup
 Has Galaxy64.dll (GOG), kitt*.dll (Xbox), steam_api64.dll (Goldberg 1019 exports)
 Networking: EOS + Steam + GOG (multi-platform game)
 Needs manual launch to verify short-jmp hook count improvement
+
+## R12-Task 4: Check new downloaded games
+Status: done
+
+### Barotrauma (C:\Games\barotrauma)
+- .NET 8 application (coreclr.dll), NOT Unity
+- x64, Facepunch.Steamworks + Lidgren networking
+- steam_api64.dll: Goldberg (1089 exports)
+- AppID: 602960
+- Pure Steam — no PlayFab/EOS/Photon
+- Has DedicatedServer.exe
+- Deployed: hook mode + relay enabled
+
+### Dome Keeper (C:\Games\dunekeeper)
+- Godot engine (domekeeper.pck)
+- x64, PlayFab NATIVE (not managed!) + Steam
+- PlayFab DLLs: PlayFabCore.Win32 (88 exports), PlayFabServices.Win32 (535 exports), PlayFabMultiplayerWin (72 exports), PartyWin (157 exports)
+- steam_api64.dll: Goldberg (1096 exports)
+- AppID: 1637320
+- Imports WINMM.dll directly (our hook target)
+- Deployed: hook mode + relay enabled
+- Note: PlayFab bypass may be needed for MP (native DLLs, not managed)
+
+### Not found: crawl, grounded (not downloaded yet)
