@@ -59,8 +59,21 @@ KNOWN_GAMES = {
     "overcooked 2": (728880, "hook", "Unity x86, pure Steam, Goldberg, 23 hooks, tested OK"),
     "overcooked! 2": (728880, "hook", "Unity x86, pure Steam, Goldberg, 23 hooks, tested OK"),
     "overcooked": (728880, "hook", "Unity x86, pure Steam, Goldberg, 23 hooks, tested OK"),
-    "core keeper": (1621690, "hook", "Unity Mono x64, Facepunch+PlayFab, 31 hooks, tested OK"),
-    "corekeeper": (1621690, "hook", "Unity Mono x64, Facepunch+PlayFab, 31 hooks, tested OK"),
+    "core keeper": (1621690, "hook", "Unity Mono x64, Facepunch+PlayFab, System.Native stub needed"),
+    "corekeeper": (1621690, "hook", "Unity Mono x64, Facepunch+PlayFab, System.Native stub needed"),
+    "deep rock galactic": (548430, "hook", "UE4, pure Steam, Goldberg at Engine path"),
+    "deeprockgalactic": (548430, "hook", "UE4, pure Steam, Goldberg at Engine path"),
+    "drg": (548430, "hook", "UE4, pure Steam, Goldberg at Engine path"),
+    "risk of rain 2": (632360, "hook", "Unity Mono, Facepunch+EOS+PlayFab, heavy third-party"),
+    "riskofrain2": (632360, "hook", "Unity Mono, Facepunch+EOS+PlayFab, heavy third-party"),
+    "ror2": (632360, "hook", "Unity Mono, Facepunch+EOS+PlayFab, heavy third-party"),
+    "barotrauma": (602960, "hook", "Custom engine, Steamworks.NET, Facepunch"),
+    "dome keeper": (1637320, "hook", "Godot, GodotSteam"),
+    "domekeeper": (1637320, "hook", "Godot, GodotSteam"),
+    "grounded": (962130, "hook", "UE4, Xbox GDK+PlayFab"),
+    "crawl": (293780, "hook", "Custom engine, pure Steam"),
+    "sm64 coop dx": (0, "hook", "Custom engine, direct connect"),
+    "sm64coopdx": (0, "hook", "Custom engine, direct connect"),
 }
 
 
@@ -207,6 +220,14 @@ def find_steamapi_dll(game_dir, arch):
             if unity_path.exists():
                 return unity_path
 
+    # UE4: Engine/Binaries/ThirdParty/Steamworks/*/Win64/
+    for root, dirs, files in os.walk(str(gd)):
+        rel = os.path.relpath(root, str(gd)).replace("\\", "/").lower()
+        if "engine/binaries/thirdparty/steamworks" in rel:
+            for f in files:
+                if f.lower() == steamapi.lower():
+                    return Path(root) / f
+
     return None
 
 
@@ -327,6 +348,13 @@ def detect_injection_method(exe_path, game_dir):
     has_eac = False
     has_battleye = False
     has_denuvo = False
+    has_csteamworks = False
+    csteamworks_path = None
+    has_system_native = False
+    has_facepunch = False
+    has_steamworksnet = False
+    mono_config_path = None
+    ue4_steam_path = None
     third_party_details = []
     for root, dirs, files in os.walk(game_dir):
         for f in files:
@@ -339,6 +367,25 @@ def detect_injection_method(exe_path, game_dir):
                 has_eac = True
             if fl == "beclient_x64.dll" or fl == "beclient.dll":
                 has_battleye = True
+            if fl == "csteamworks.dll":
+                has_csteamworks = True
+                csteamworks_path = os.path.join(root, f)
+            if fl == "system.native.dll":
+                has_system_native = True
+            if fl == "facepunch.steamworks.dll" or fl == "facepunch.steamworks.win64.dll":
+                has_facepunch = True
+            if fl == "steamworksmanaged.dll":
+                has_steamworksnet = True
+        # Detect Mono config (for libsteam_api dllmap)
+        for f in files:
+            if f.lower() == "config" and "mono" in root.lower():
+                mono_config_path = os.path.join(root, f)
+        # Detect UE4 Engine path for steam_api
+        rel = os.path.relpath(root, game_dir).replace("\\", "/")
+        if "Engine/Binaries/ThirdParty/Steamworks" in rel or "engine/binaries/thirdparty/steamworks" in rel.lower():
+            for f in files:
+                if f.lower() in ("steam_api64.dll", "steam_api.dll"):
+                    ue4_steam_path = os.path.join(root, f)
     if has_playfab:
         third_party_details.append("PlayFab")
     if has_eos:
@@ -349,6 +396,10 @@ def detect_injection_method(exe_path, game_dir):
         third_party_details.append("EAC")
     if has_battleye:
         third_party_details.append("BattlEye")
+    if has_csteamworks:
+        third_party_details.append("CSteamworks")
+    if has_facepunch:
+        third_party_details.append("Facepunch")
 
     # Detect Denuvo via PE sections (.arch, themida patterns)
     try:
@@ -393,6 +444,13 @@ def detect_injection_method(exe_path, game_dir):
         "has_eac": has_eac,
         "has_battleye": has_battleye,
         "has_denuvo": has_denuvo,
+        "has_csteamworks": has_csteamworks,
+        "csteamworks_path": csteamworks_path,
+        "has_system_native": has_system_native,
+        "has_facepunch": has_facepunch,
+        "has_steamworksnet": has_steamworksnet,
+        "mono_config_path": mono_config_path,
+        "ue4_steam_path": ue4_steam_path,
         "third_party": third_party_details,
     }
 
@@ -874,6 +932,17 @@ class PatchBuilderApp:
             self.log(f"  Goldberg: DETECTED ({info['goldberg_exports']} exports) — DLL hooks will auto-skip flat API\n", "info")
         if self._needs_delay_appid:
             self.log(f"  Unity Mono: DelayFakeAppId will be enabled\n", "info")
+        if info.get("has_csteamworks"):
+            self.log(f"  CSteamworks: DETECTED — OnlineFix hooks CSteamworks.dll exports too\n", "info")
+        if info.get("has_facepunch"):
+            self.log(f"  Facepunch.Steamworks: DETECTED — libsteam_api dllmap will be configured\n", "info")
+        if info.get("has_system_native"):
+            self.log(f"  System.Native: DETECTED (Unity 6 / .NET Core) — stub DLL will be deployed\n", "info")
+        if info.get("ue4_steam_path"):
+            self.log(f"  UE4 Engine path: {info['ue4_steam_path']}\n", "info")
+            self.log(f"    Goldberg + config will be deployed to Engine path too\n", "info")
+        if info.get("mono_config_path"):
+            self.log(f"  Mono config: {info['mono_config_path']}\n", "dim")
         if info.get("steamapi_in_subdir") and self._steamapi_path:
             self.log(f"  steam_api DLL: {self._steamapi_path} (Unity subdirectory)\n", "info")
         elif self._steamapi_path:
@@ -2082,6 +2151,50 @@ class PatchBuilderApp:
                 shutil.copy2(relay_src, game_dir / relay_name)
                 self.root.after(0, lambda n=relay_name: self.log(f"  Deployed {n}\n", "ok"))
 
+            # Auto-deploy System.Native.dll stub (proxy mode too)
+            detection = getattr(self, '_detection_result', None)
+            if detection and detection.get("has_system_native"):
+                sn_src = BUILD_DIR / "System.Native.dll"
+                if not sn_src.exists():
+                    sn_builder = Path(__file__).parent / "build_system_native.py"
+                    if sn_builder.exists():
+                        self.root.after(0, lambda: self.log("  Building System.Native.dll stub...\n", "info"))
+                        import subprocess as _sp
+                        _sp.run([sys.executable, "-I", str(sn_builder)],
+                                capture_output=True, cwd=str(Path(__file__).parent))
+                if sn_src.exists():
+                    for root_d, _, files_d in os.walk(str(game_dir)):
+                        for fd in files_d:
+                            if fd.lower() == "system.native.dll":
+                                target = Path(root_d) / fd
+                                backup = Path(root_d) / "System.Native.dll.orig"
+                                if not backup.exists() and target.exists():
+                                    shutil.copy2(target, backup)
+                                shutil.copy2(sn_src, target)
+                                self.root.after(0, lambda p=root_d: self.log(
+                                    f"  System.Native.dll stub deployed to {Path(p).name}/\n", "ok"))
+                                break
+                        else:
+                            continue
+                        break
+
+            # Auto-configure Mono dllmap for Facepunch.Steamworks (proxy mode)
+            if detection and detection.get("has_facepunch") and detection.get("mono_config_path"):
+                mono_cfg = Path(detection["mono_config_path"])
+                if mono_cfg.exists():
+                    cfg_text = mono_cfg.read_text(encoding="utf-8", errors="replace")
+                    if "libsteam_api" not in cfg_text:
+                        sa_target = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+                        dllmap_entry = f'  <dllmap dll="libsteam_api" target="{sa_target}" />\n'
+                        if "</configuration>" in cfg_text:
+                            cfg_text = cfg_text.replace("</configuration>",
+                                                        dllmap_entry + "</configuration>")
+                        else:
+                            cfg_text += f"\n<configuration>\n{dllmap_entry}</configuration>\n"
+                        mono_cfg.write_text(cfg_text, encoding="utf-8")
+                        self.root.after(0, lambda: self.log(
+                            f"  Mono dllmap: libsteam_api -> {sa_target} (Facepunch fix)\n", "ok"))
+
             # Deploy extra files from reference OnlineFix patch if available
             ref_dir = getattr(self, '_reference_patch_dir', None)
             if ref_dir and ref_dir.exists():
@@ -2331,6 +2444,82 @@ class PatchBuilderApp:
                     # Add EOSAuthWrapper to ini
                     if eos_deployed:
                         ini += "\n[EOSAuthWrapper]\nDeviceIdAuth=1\n"
+
+            # Auto-deploy System.Native.dll stub for Unity 6 / .NET Core games
+            detection = getattr(self, '_detection_result', None)
+            if detection and detection.get("has_system_native"):
+                sn_name = "System.Native.dll"
+                sn_src = BUILD_DIR / sn_name
+                if not sn_src.exists():
+                    sn_builder = Path(__file__).parent / "build_system_native.py"
+                    if sn_builder.exists():
+                        self.root.after(0, lambda: self.log("  Building System.Native.dll stub...\n", "info"))
+                        import subprocess as _sp
+                        _sp.run([sys.executable, "-I", str(sn_builder)],
+                                capture_output=True, cwd=str(Path(__file__).parent))
+                if sn_src.exists():
+                    # Find where to deploy (same dir as the game's System.Native.dll)
+                    for root_d, _, files_d in os.walk(str(game_dir)):
+                        for fd in files_d:
+                            if fd.lower() == "system.native.dll":
+                                target = Path(root_d) / fd
+                                backup = Path(root_d) / "System.Native.dll.orig"
+                                if not backup.exists() and target.exists():
+                                    shutil.copy2(target, backup)
+                                shutil.copy2(sn_src, target)
+                                self.root.after(0, lambda p=root_d: self.log(
+                                    f"  System.Native.dll stub deployed to {Path(p).name}/\n", "ok"))
+                                break
+                        else:
+                            continue
+                        break
+
+            # Auto-configure Mono dllmap for Facepunch.Steamworks (libsteam_api -> steam_api64)
+            if detection and detection.get("has_facepunch") and detection.get("mono_config_path"):
+                mono_cfg = Path(detection["mono_config_path"])
+                if mono_cfg.exists():
+                    cfg_text = mono_cfg.read_text(encoding="utf-8", errors="replace")
+                    if "libsteam_api" not in cfg_text:
+                        sa_target = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+                        dllmap_entry = f'  <dllmap dll="libsteam_api" target="{sa_target}" />\n'
+                        if "</configuration>" in cfg_text:
+                            cfg_text = cfg_text.replace("</configuration>",
+                                                        dllmap_entry + "</configuration>")
+                        else:
+                            cfg_text += f"\n<configuration>\n{dllmap_entry}</configuration>\n"
+                        mono_cfg.write_text(cfg_text, encoding="utf-8")
+                        self.root.after(0, lambda: self.log(
+                            f"  Mono dllmap: libsteam_api -> {sa_target} (Facepunch fix)\n", "ok"))
+                    else:
+                        self.root.after(0, lambda: self.log(
+                            f"  Mono dllmap: libsteam_api already configured\n", "dim"))
+
+            # Auto-deploy Goldberg + config to UE4 Engine path (DRG, etc.)
+            if detection and detection.get("ue4_steam_path"):
+                ue4_path = Path(detection["ue4_steam_path"]).parent
+                ue4_ini = ue4_path / "OnlineFix.ini"
+                if not ue4_ini.exists():
+                    (ue4_path / "OnlineFix.ini").write_text(ini, encoding="ascii")
+                    (ue4_path / "steam_appid.txt").write_text(fake_id, encoding="ascii")
+                    self.root.after(0, lambda p=str(ue4_path): self.log(
+                        f"  UE4 Engine path: deployed config to {Path(p).name}/\n", "ok"))
+                # Deploy OnlineFix DLL to UE4 path too if not there
+                ue4_of = ue4_path / f"OnlineFix{suffix}.dll"
+                of_src = BUILD_DIR / f"OnlineFix{suffix}.dll"
+                if not ue4_of.exists() and of_src.exists():
+                    shutil.copy2(of_src, ue4_of)
+                    self.root.after(0, lambda n=ue4_of.name: self.log(
+                        f"  UE4 Engine path: deployed {n}\n", "ok"))
+
+            # Create steam_settings folder for Goldberg if not present
+            if detection and detection.get("is_goldberg"):
+                steam_settings = game_dir / "steam_settings"
+                if not steam_settings.exists():
+                    steam_settings.mkdir(exist_ok=True)
+                    (steam_settings / "steam_appid.txt").write_text(
+                        self.real_appid.get(), encoding="ascii")
+                    self.root.after(0, lambda: self.log(
+                        f"  Created steam_settings/ for Goldberg\n", "ok"))
 
             (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
             (game_dir / "steam_appid.txt").write_text(fake_id, encoding="ascii")
