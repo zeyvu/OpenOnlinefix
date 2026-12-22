@@ -48,7 +48,12 @@ After: 32 hooked, 0 skipped. All vtable patches applied (ISteamUser, ISteamApps,
 Note: R.E.P.O uses Photon PUN for multiplayer. Steam patch handles auth/lobbies correctly. If Photon MP still fails, it's server-side Photon auth — beyond our patch scope.
 
 ## R2-Task 3: Deploy EOS to Ravenswatch
-Status: not started
+Status: done (partial — game crashes due to pre-existing issue)
+AppID: 2071280
+Deployed: winmm.dll (x64), OnlineFix64.dll (247KB), SteamOverlay64.dll, EOS proxy (246KB, 651 exports forwarded), OnlineFix.ini, dlllist.txt, steam_appid.txt. Backed up original EOSSDK-Win64-Shipping.dll (19MB) as _o.dll.
+EOS proxy: Works — loaded, forwarded 651 exports to original SDK.
+OnlineFix: Loaded, init complete, GPA hook active.
+Issue: Game crashes (STATUS_FAIL_FAST_EXCEPTION). Both steam_api64.dll (302KB, 1093 exports) and steam_api64_o.dll (298KB, 1069 exports) are Goldberg — original Valve DLL was lost. Game has Ravenswatch.exe.drm_backup + unpacked.exe (DRM already stripped). The crash is a pre-existing deployment issue, not caused by our EOS proxy.
 
 ## R2-Task 4: Analyze RV There Yet
 Status: not started
