@@ -94,7 +94,8 @@ All 4 games: no errors, no crashes, all init complete.
 EOS proxy logs clean on both Ravenswatch and RV There Yet.
 
 ## R3-Task 3: Update game database
-Status: not started
+Status: done
+Updated 6 entries in KNOWN_GAMES with actual test results: Lethal Company (31 hooks), R.E.P.O (32 hooks, Photon PUN, DelayFakeAppId), RV There Yet (32 hooks + EOS proxy), Ravenswatch (Goldberg proxy mode + EOS). Gamble With Your Friends and Necesse already had correct entries.
 
 ## R3-Task 4: Update README
 Status: not started
