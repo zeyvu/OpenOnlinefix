@@ -29,6 +29,7 @@ C_SOURCE = r"""
 #include <errno.h>
 #include <direct.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <time.h>
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
@@ -76,6 +77,8 @@ typedef struct {
     WIN32_FIND_DATAW findData;
     int    hasData;
     wchar_t searchPath[MAX_PATH];
+    char   lastNameUtf8[1024];  // persists between ReadDirR calls
+    int    lastNameLen;
 } DirState;
 
 static FILE* logfile = NULL;
@@ -272,43 +275,47 @@ __declspec(dllexport) int SystemNative_GetReadDirRBufferSize(void) {
     return 1024;
 }
 
-// DirectoryEntry struct matching .NET Interop.Sys
-#pragma pack(push, 1)
+// DirectoryEntry struct matching .NET runtime pal_io.h (natural alignment)
 typedef struct {
-    char*   Name;
-    int     NameLength;
-    int     InodeType;  // DT_REG=8, DT_DIR=4, DT_LNK=10, DT_UNKNOWN=0
+    char*   Name;        // 8 bytes on x64, 4 on x86
+    int32_t NameLength;  // without null terminator
+    int32_t InodeType;   // DT_REG=8, DT_DIR=4, DT_LNK=10, DT_UNKNOWN=0
 } DirectoryEntry;
-#pragma pack(pop)
 
 #define DT_UNKNOWN 0
 #define DT_DIR     4
 #define DT_REG     8
 
-__declspec(dllexport) int SystemNative_ReadDirR(void* dir, void* buffer, int bufSize, DirectoryEntry** result) {
-    if (!dir || !result) return -1;
+__declspec(dllexport) int SystemNative_ReadDirR(void* dir, void* buffer, int bufSize, DirectoryEntry* outputEntry) {
+    if (!dir || !outputEntry) return -1;
     DirState* state = (DirState*)dir;
     if (!state->hasData) {
-        *result = NULL;
-        return 0; // End of directory
+        outputEntry->Name = NULL;
+        outputEntry->NameLength = 0;
+        outputEntry->InodeType = DT_UNKNOWN;
+        return 0; // End of directory — managed code checks Name != null
     }
 
-    // Layout in buffer: [DirectoryEntry struct][UTF-8 name string]
-    char* buf = (char*)buffer;
-    DirectoryEntry* entry = (DirectoryEntry*)buf;
-    char* nameBuf = buf + sizeof(DirectoryEntry);
-    int nameSpace = bufSize - (int)sizeof(DirectoryEntry);
-    if (nameSpace <= 0) { *result = NULL; return -1; }
-
-    int nameLen = WideCharToMultiByte(CP_UTF8, 0, state->findData.cFileName, -1, nameBuf, nameSpace, NULL, NULL);
-    if (nameLen <= 0) { *result = NULL; return -1; }
+    // Store name in both DirState (persistent) and buffer (immediate use)
+    // Write to buffer first (what managed code expects)
+    char* nameBuf = (char*)buffer;
+    int nameLen = WideCharToMultiByte(CP_UTF8, 0, state->findData.cFileName, -1,
+                                       nameBuf, bufSize, NULL, NULL);
+    if (nameLen <= 0) {
+        outputEntry->Name = NULL;
+        outputEntry->NameLength = 0;
+        outputEntry->InodeType = DT_UNKNOWN;
+        return -1;
+    }
     nameLen--; // exclude null terminator for NameLength
 
-    entry->Name = nameBuf;
-    entry->NameLength = nameLen;
-    entry->InodeType = (state->findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
+    // Also store in DirState for persistence
+    memcpy(state->lastNameUtf8, nameBuf, nameLen + 1);
+    state->lastNameLen = nameLen;
 
-    *result = entry;
+    outputEntry->Name = nameBuf;
+    outputEntry->NameLength = nameLen;
+    outputEntry->InodeType = (state->findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
 
     // Advance to next entry
     if (!FindNextFileW(state->dirHandle, &state->findData))

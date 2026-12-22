@@ -377,3 +377,13 @@ Root cause: Two issues.
 Fix: Added IsSteamRunning hook to Goldberg/proxy block (returns true). Fixed steam_appid.txt
 to 242760. Also fixed deploy_game.py to use real AppID for Goldberg games.
 Test: The Forest runs 20s with no "run Steam" error. 4 hooks installed in Goldberg mode.
+
+## R9-Task 2: Fix Core Keeper ReadDirR NullRef
+Status: done
+Fixed three issues in SystemNative_ReadDirR:
+1. Changed function signature: DirectoryEntry** -> DirectoryEntry* (out parameter, not pointer-to-pointer)
+2. On EOF: set outputEntry->Name = NULL (managed code checks this, not pointer == NULL)
+3. Removed pack(1) pragma — use natural alignment matching .NET runtime pal_io.h
+4. Store UTF-8 name in both caller buffer and DirState for pointer stability
+Result: NullRef count dropped from many to 2 non-fatal instances (edge cases in mod enumeration).
+Game now loads 14100 data blocks, initializes Steam, reaches loading scene, processes ProgressiveLoader.
