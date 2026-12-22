@@ -339,3 +339,12 @@ Built PhotonAuthBypass.dll (154 KB). Deployed to R.E.P.O via dlllist.txt.
 Result: Hook installed in 1 second. Found PhotonRealtime assembly, AuthenticationValues class,
 and set_AuthType method. Patched to force CustomAuthenticationType.None.
 Updated docs/PHOTON_AUTH_BYPASS.md with test results.
+
+## R8-Task 4: Deploy and Test Unity Auth Proxy on Phasmophobia
+Status: done
+winhttp.dll proxy loads correctly (85 forwarded, 7 hooked).
+Player.log shows: "Request failed: 401, PERMISSION_DENIED" — auth request goes through
+GameAssembly.dll (IL2CPP) → WS2_32 directly, NOT through WinHTTP.
+Key finding: Unity Services Auth SDK in IL2CPP uses SocketsHttpHandler, not WinHTTP.
+The winhttp proxy approach doesn't work for IL2CPP games.
+Updated docs/UNITY_AUTH_BYPASS.md with Round 8 retest results and next steps.

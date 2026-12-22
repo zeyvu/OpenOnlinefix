@@ -102,10 +102,28 @@ Game.exe
 - UnityPlayer.dll confirms WINHTTP.dll import — the proxy approach is correct
 - GameAssembly.dll imports WS2_32.dll (for Photon/Vivox, not HTTP auth)
 
+### Phasmophobia — Round 8 Retest (2026-12-22)
+
+1. winhttp.dll already deployed (160 KB)
+2. Launched game for 18 seconds
+
+**Result:**
+- `unity_auth_proxy.log`: "Unity Auth Proxy loaded (85 forwarded, 7 hooked)" — still loading
+- Player.log shows: `[Authentication]: Request failed: 401, PERMISSION_DENIED`
+- Auth request goes through GameAssembly.dll (IL2CPP) → WS2_32, **not** through WinHTTP
+- Phasmophobia uses Unity Services Authentication SDK with direct socket calls
+- The winhttp.dll proxy cannot intercept these requests
+
+**Key Finding:**
+The Unity auth SDK in IL2CPP games does NOT use WinHTTP for HTTP requests. It uses
+the .NET `HttpClient` → `SocketsHttpHandler` path compiled into GameAssembly.dll, which
+calls WS2_32 directly. The winhttp proxy approach only works for games that use
+`UnityWebRequest` backed by WinHTTP (older Unity versions / Mono builds).
+
 **Next steps:**
-- Keep game running longer (>30s) to reach auth phase
-- Monitor with `--log` after longer session to see intercepted URLs
-- May need to also intercept `WinHttpSetOption` for SSL certificate bypass
+- Need a different approach for IL2CPP games: ws2_32 proxy or memory patching
+- Could intercept at DNS level (redirect unity auth endpoints to localhost)
+- Could patch GameAssembly.dll to skip auth validation
 
 ## Files
 
