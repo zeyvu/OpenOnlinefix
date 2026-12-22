@@ -1,79 +1,81 @@
-# Worker Task Brief — Round 8
+# Worker Task Brief — Round 9
 
 ## Context
-Round 7 complete. Two new bugs found during game testing:
+Round 8 complete. Games still have issues despite fixes:
 
-1. **The Forest** — Shows "need to run Steam" even though Steam IS running. Root cause: in Goldberg mode we skip ALL flat API hooks including `SteamAPI_RestartAppIfNecessary`. Goldberg's implementation returns true (restart needed) instead of false. Our hook returns false (no restart needed). Need to hook RestartAppIfNecessary even in Goldberg mode.
+1. **The Forest** — Still shows "run Steam first" even though RestartAppIfNecessary is hooked and log confirms it fires. Goldberg may be failing SteamAPI_Init, or steam_appid.txt mismatch.
 
-2. **Core Keeper** — Stuck on loading screen. Root cause: `System.Native.dll` is missing from the game install. This is a .NET native runtime library needed by Unity 6 (.NET Core). Without it, `System.IO.File.Exists`, `System.Guid.NewGuid`, etc. crash. The game can't get past the loading screen.
+2. **Core Keeper** — Gets past System.Native crash but NullReferenceException in `FileSystemEntry.Initialize` during `ReadDirR`. DirectoryEntry struct format wrong. Steam initializes, 14k data blocks load, game crashes during file enumeration.
 
-**What works:**
-- Lethal Company: **MP CONFIRMED** — public lobby, another player joined
-- Overcooked (x86): 23-line clean log, Goldberg, 2 hooks
-- Terraria (x86): 29-line clean log, Goldberg, 6 hooks
+3. **R.E.P.O** — Photon auth hook installed, need to verify bypass works.
+
+4. **Phasmophobia** — winhttp.dll loads, 401 PERMISSION_DENIED on auth.
 
 ## RULES
 - Do NOT modify `gui.py` — coordinator owns it
 - Do NOT modify `README.md` — coordinator owns it
+- You ARE allowed to modify `build_onlinefix.py` for Task 1 only
+- You ARE allowed to modify `build_system_native.py` for Task 2 only
 - Always read a file before editing it
-- Commit each task separately with prefix `R8-Task N:`
+- Commit each task separately with prefix `R9-Task N:`
 - Push all commits at the end
 
 ## Tasks
 
-### Task 1: Fix RestartAppIfNecessary in Goldberg Mode
-**File to modify: `build_onlinefix.py`** (coordinator grants permission for THIS specific fix)
+### Task 1: Debug The Forest "Run Steam" Error
+RestartAppIfNecessary hook IS installed (log confirms). But game still says "run Steam". Investigate:
 
-In the `hook_steam_api()` function, the Goldberg/proxy mode path (around line 2595) skips all flat API hooks and only hooks callbacks. But `SteamAPI_RestartAppIfNecessary` MUST be hooked even in Goldberg mode because Goldberg returns `true` (restart needed) which causes The Forest to show "run Steam first".
+1. Read `build_onlinefix.py` — check `hooked_RestartAppIfNecessary` returns 0 (false = no restart)
+2. Check The Forest's output_log.txt at `C:\Games\theforest\steamapps\common\The_Forest\TheForest_Data\output_log.txt` or `%USERPROFILE%\AppData\LocalLow\SKS\TheForest\` for Steam errors
+3. Check `steam_appid.txt` in game root — if it says 480 but Goldberg needs 242760, Init may fail
+4. Check OnlineFix.ini: `DelayFakeAppId=1` means env var starts as 242760 then switches to 480. But `steam_appid.txt` may override
+5. If Goldberg Init fails, hook SteamAPI_Init/SteamAPI_InitSafe in Goldberg mode too (force return true)
+6. **Critical**: Check if the "run Steam" message comes from RestartAppIfNecessary or from SteamAPI_Init returning false. Add dlog inside hooked_RestartAppIfNecessary to confirm it actually fires
 
-Fix: In the Goldberg/proxy mode block (after `if (is_proxy_mode() || is_goldberg_api)`), add a hook for `SteamAPI_RestartAppIfNecessary` BEFORE the callback hooks. Our `hooked_RestartAppIfNecessary` returns `false` (no restart needed).
+Game path: `C:\Games\theforest\steamapps\common\The_Forest\`
 
-Look at the existing TRY_HOOK for RestartAppIfNecessary in the hook mode block below — do the same thing in the Goldberg block. The global variables `g_restart_orig`, `g_restart_func`, and `hooked_RestartAppIfNecessary` already exist.
+### Task 2: Fix Core Keeper ReadDirR NullRef
+`SystemNative_ReadDirR` returns DirectoryEntry but FileSystemEntry.Initialize crashes. Fix the struct:
 
-Test: Deploy to The Forest (`C:\Games\theforest\steamapps\common\The_Forest\`) and launch. Should no longer show "run Steam" error.
+The .NET runtime (dotnet/runtime pal_io.c) defines:
+```c
+struct DirectoryEntry {
+    char*   Name;        // UTF-8 name pointer
+    int32_t NameLength;  // without null terminator  
+    int32_t InodeType;   // DT_REG=8, DT_DIR=4, DT_LNK=10
+};
+```
 
-### Task 2: Fix Core Keeper System.Native
-Core Keeper uses Unity 6000.0 (Unity 6) with .NET Core runtime. It needs `System.Native.dll` which is missing.
+The `result` out-param should point to a `DirectoryEntry` inside the buffer. Check:
+1. Is the struct properly packed? Use `#pragma pack(push, 4)` or natural alignment
+2. Does `Name` point to valid memory that outlives the call? (must be inside buffer)
+3. On EOF, `*result` must be NULL and return 0
+4. On error, return errno value
+5. Test: rebuild, deploy to `C:\Games\corekeeper\steamapps\common\Core_Keeper\`, launch, check Player.log
 
-Steps:
-1. Check if `System.Native.dll` exists in another Unity 6 game or in the Unity install
-2. If not found anywhere, check if Core Keeper's `CoreKeeper_Data/Managed/` has other `System.*` .NET Core DLLs that suggest what version is needed
-3. Try to find `System.Native.dll` online or build it from .NET runtime sources
-4. If found, copy it to Core Keeper's directory (try `CoreKeeper_Data/Plugins/x86_64/` or the game root)
-5. Test: deploy our patch and launch, check if loading screen progresses
-6. Document findings
-
-Game path: `C:\Games\corekeeper\steamapps\common\Core_Keeper\`
-
-### Task 3: Deploy and Test Photon Auth Bypass on R.E.P.O
-You built `build_photon_auth_bypass.py` in Round 7. Now deploy and test it:
-
-1. Build the PhotonAuthBypass DLL
-2. Deploy to R.E.P.O (`C:\Games\repo\steamapps\common\REPO\`)
-3. Launch game briefly (15s)
-4. Check logs — did it intercept Photon auth? Did CustomAuthenticationFailed go away?
+### Task 3: Verify R.E.P.O Photon Bypass Actually Works
+1. Check if PhotonAuthBypass.dll is loaded (check onlinefix.log or a separate log)
+2. Launch R.E.P.O, try to go online
+3. Check if CustomAuthenticationFailed error is gone
+4. If still failing: the bypass needs to run BEFORE PhotonNetwork.ConnectUsingSettings. Check timing
 5. Document results in `docs/PHOTON_AUTH_BYPASS.md`
 
-### Task 4: Deploy and Test Unity Auth Proxy on Phasmophobia
-You deployed winhttp.dll in Round 7 but may not have launched the game. Test it now:
+Game path: `C:\Games\repo\steamapps\common\REPO\`
 
-1. Verify winhttp.dll is in Phasmophobia directory
-2. Launch Phasmophobia briefly (15s)
-3. Check `unity_auth_proxy.log` and Player.log
-4. Did it intercept Unity auth requests? Did the game get further?
-5. Update `docs/UNITY_AUTH_BYPASS.md` with results
+### Task 4: Improve deploy_game.py for Unity 6
+Update `deploy_game.py` to auto-handle Unity 6 games:
+1. Detect Unity 6 (version 6000.x) from globalgamemanagers or boot.config
+2. Auto-build and deploy System.Native.dll when Unity 6 detected
+3. Auto-add `libsteam_api → steam_api64.dll` dllmap when Facepunch.Steamworks.dll exists in Managed/
+4. Auto-add `System.Native → System.Native.dll` dllmap for Windows
 
-Game path: `C:\Games\phasmophobia\steamapps\common\Phasmophobia\`
-
-### Task 5: Scan Game Installs for Missing Files
-Create a simple script `check_game_health.py` that scans a game directory and reports:
-1. Missing DLLs that the EXE imports (use PE import table)
-2. Whether steam_api/steam_api64 is present (original or Goldberg)
-3. Whether our patch files are deployed and up to date
-4. Whether OnlineFix.ini exists and has correct AppID
-5. Any `.dll.dll` files or other corruption signs
-
-Test on Core Keeper and The Forest.
+### Task 5: Document Unity 6 Fixes
+Create `docs/UNITY6_SYSTEM_NATIVE.md`:
+- Why Unity 6 needs System.Native.dll on Windows (Mono BCL P/Invoke)
+- Functions implemented (60+)
+- Deployment: game root + Plugins/x86_64/ + Mono dllmap
+- The libsteam_api mapping for Facepunch.Steamworks
+- Known issues (ReadDirR, file enumeration)
 
 ### Task 6: Push to GitHub
-Commit all tasks and push. Update `WORKER_STATUS.md` with Round 8 results.
+Commit all tasks and push. Update `WORKER_STATUS.md` with Round 9 results.
