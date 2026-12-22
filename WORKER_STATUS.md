@@ -670,3 +670,14 @@ Fix: Name now points to DirState->lastNameUtf8 (persistent across calls).
 The .NET runtime reads Name after ReadDirR returns — pointer must remain valid.
 Also copies to caller buffer for compatibility.
 Rebuilt System.Native.dll (175,616 bytes), deployed to Core Keeper root + Plugins.
+
+## R13-Task 9: PlayFab LoginWithCustomID bypass research
+Status: done
+Confirmed PlayFab.dll (Raft) contains all LoginWith* methods as managed .NET:
+- LoginWithSteam (current, rejected with Goldberg)
+- LoginWithCustomID (our target — anonymous auth with device-unique ID)
+- Plus 15 other platform-specific Login methods
+Key finding: LoginWithCustomID requires NO server-side ticket validation.
+PlayFabBypass.dll (R12) hooks LoginWithSteam JIT → redirects to LoginWithCustomID.
+Works for managed PlayFab (Raft, Valheim, RoR2). Native PlayFab (Dome Keeper) needs different approach.
+Updated docs/PLAYFAB_BYPASS.md with method inventory and affected games table.

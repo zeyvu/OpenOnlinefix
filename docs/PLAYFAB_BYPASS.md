@@ -47,33 +47,39 @@ No client-side hook can change what Valve tells PlayFab's servers. The original 
 
 ## Our Implementation
 
-### Build Script: `build_playfab_proxy.py`
+### Approach A: Native Mono Hook — `build_playfab_bypass.py` (R12)
+
+Native DLL using Mono embedding API to hook `LoginWithSteam` at JIT level:
+
+1. Waits for Mono domain + PlayFab assembly to load
+2. Finds `PlayFabClientAPI.LoginWithSteam` and `LoginWithCustomID` methods
+3. JIT-compiles `LoginWithSteam` to get native address
+4. Writes 14-byte absolute JMP to our hook function
+5. Hook creates `LoginWithCustomIDRequest` with device-unique ID
+6. Calls `LoginWithCustomID` instead of `LoginWithSteam`
+
+```bash
+python -I build_playfab_bypass.py
+# Output: build/PlayFabBypass.dll (156KB)
+```
+
+Deploy via dlllist.txt (same as PhotonAuthBypass.dll):
+```
+SteamOverlay64.dll
+OnlineFix64.dll
+PlayFabBypass.dll
+```
+
+### Approach B: Managed C# Assembly — `build_playfab_proxy.py` (R2)
 
 Generates two components:
 
 1. **Custom.dll** (managed C# assembly) — PlayFab auth bypass loaded via Mono injection
 2. **PlayFabHelper64.dll** (native DLL) — Optional helper, loaded via dlllist.txt
 
-### Usage
-
 ```bash
-# Build only
 python -I build_playfab_proxy.py
-
-# Build + scan game
-python -I build_playfab_proxy.py --game-dir "C:\Games\Raft"
-
-# Build + deploy
-python -I build_playfab_proxy.py --game-dir "C:\Games\Raft" --deploy
-```
-
-### Build Output
-
-```
-build/Custom.dll            — Managed PlayFab bypass assembly
-build/PlayFabHelper64.dll   — Native helper DLL
-build/PlayFabBypass.cs      — Generated C# source
-build/playfab_helper.c      — Generated C source
+# Output: build/Custom.dll + build/PlayFabHelper64.dll
 ```
 
 ### Deployment
@@ -93,12 +99,33 @@ When deployed to a game directory:
 BypassAuth=1
 ```
 
+## PlayFab.dll Method Inventory (from Raft)
+
+All `LoginWith*` methods confirmed in PlayFab.dll (966KB managed assembly):
+
+| Method | Request Type | Use Case |
+|--------|-------------|----------|
+| `LoginWithSteam` | `LoginWithSteamRequest` | Current auth (rejected with Goldberg) |
+| `LoginWithCustomID` | `LoginWithCustomIDRequest` | **Our target** — anonymous, device-unique ID |
+| `LoginWithPlayFab` | `LoginWithPlayFabRequest` | Username/password (not useful) |
+| `LoginWithEmailAddress` | `LoginWithEmailAddressRequest` | Email auth (not useful) |
+| `LoginWithAndroidDeviceID` | ... | Mobile only |
+| `LoginWithIOSDeviceID` | ... | Mobile only |
+| `LoginWithXbox` | ... | Console only |
+| `LoginWithPSN` | ... | Console only |
+| `LoginWithOpenIdConnect` | ... | External IdP |
+
+**Key insight**: `LoginWithCustomID` creates a PlayFab account with an arbitrary string as the identifier. No server-side ticket validation — just creates/logs in with whatever ID we provide. This is the correct bypass target.
+
 ## Affected Games
 
-| Game | AppID | PlayFab DLLs | Custom.dll Size | Status |
-|------|-------|-------------|-----------------|--------|
-| Raft | 648800 | PlayFab.dll (966KB) | 2,202,624 | Server-side auth blocks online |
-| Valheim | 892970 | (via BepInEx/mods) | 2,202,624 | Server-side auth blocks online |
+| Game | AppID | PlayFab Type | Bypass Tool | Status |
+|------|-------|-------------|-------------|--------|
+| Raft | 648800 | Managed (.NET/Mono) | PlayFabBypass.dll | Built, needs test |
+| Valheim | 892970 | Managed (.NET/Mono) | PlayFabBypass.dll | Built, needs test |
+| Risk of Rain 2 | 632360 | Managed (.NET/Mono) | PlayFabBypass.dll | Built, needs test |
+| Dome Keeper | 1637320 | **Native** (not managed!) | Needs native proxy | Not started |
+| Grounded | 962130 | Native + Xbox GDK | Needs native proxy | Not started |
 
 ## Technical Notes
 
@@ -106,12 +133,12 @@ BypassAuth=1
 - `Custom.net` entry loads `Custom.dll` into the Mono runtime
 - Both Raft and Valheim use the **exact same** `Custom.dll` binary (2,202,624 bytes)
 - The original OnlineFix `Custom.dll` is a managed assembly (imports only `mscoree.dll`)
-- Our generated `Custom.dll` is much smaller (~5KB) as it's a minimal bypass framework
-- Full PlayFab auth bypass would require reverse-engineering the original `Custom.dll`
+- Our PlayFabBypass.dll (156KB native) hooks at JIT level — simpler than a full managed replacement
+- Dome Keeper uses native PlayFab DLLs (PlayFabCore.Win32.dll etc.) — requires native proxy approach
 
 ## Limitations
 
-1. **Online multiplayer will NOT work** — PlayFab server-side auth rejects Spacewar tickets
-2. Our `Custom.dll` provides the bypass framework but not the full PlayFab API shim
-3. The original OnlineFix `Custom.dll` (2.2MB) contains much more comprehensive patches
+1. `LoginWithCustomID` bypass only works for **managed** (Mono) PlayFab games
+2. Native PlayFab games (Dome Keeper, Grounded) need a different approach (DLL proxy or HTTP intercept)
+3. The original OnlineFix `Custom.dll` (2.2MB) may do more than just auth redirect
 4. Games using IL2CPP (compiled to native) instead of Mono cannot use managed injection
