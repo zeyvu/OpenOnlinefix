@@ -2605,6 +2605,8 @@ static void hook_steam_api(HMODULE steam_api) {{
         // and callback dispatch hooks for relay lobby callbacks.
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RestartAppIfNecessary");
         if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_RestartAppIfNecessary, g_restart_orig, &g_restart_func); dlog("Hooked RestartAppIfNecessary (Goldberg/proxy mode)"); hooked++; }}
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_IsSteamRunning");
+        if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_IsSteamRunning, g_isr_orig, &g_isr_func); dlog("Hooked IsSteamRunning (Goldberg/proxy mode)"); hooked++; }}
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RegisterCallResult");
         if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_RegisterCallResult, g_regcr_orig, &g_regcr_func); dlog("Hooked RegisterCallResult (proxy mode)"); hooked++; }}
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RunCallbacks");

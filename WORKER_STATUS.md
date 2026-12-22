@@ -364,3 +364,16 @@ Supports --all flag to check all games in C:\Games.
 ## R8-Task 6: Push to GitHub
 Status: done
 All Round 8 tasks complete.
+
+---
+
+# Round 9
+
+## R9-Task 1: Debug The Forest "Run Steam" Error
+Status: done
+Root cause: Two issues.
+1. steam_appid.txt had 480 (Spacewar) — Goldberg needs real AppID (242760) for SteamAPI_Init
+2. SteamAPI_IsSteamRunning not hooked in Goldberg mode — game checked it and got false
+Fix: Added IsSteamRunning hook to Goldberg/proxy block (returns true). Fixed steam_appid.txt
+to 242760. Also fixed deploy_game.py to use real AppID for Goldberg games.
+Test: The Forest runs 20s with no "run Steam" error. 4 hooks installed in Goldberg mode.

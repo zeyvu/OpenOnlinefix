@@ -275,9 +275,10 @@ def deploy(info, appid, relay_server="", relay_port="1337", relay_enabled=False,
     dlllist.write_text(content, encoding="ascii")
     print(f"[+] Created dlllist.txt")
 
-    # 6. steam_appid.txt
-    (deploy_dir / "steam_appid.txt").write_text("480", encoding="ascii")
-    print(f"[+] Created steam_appid.txt")
+    # 6. steam_appid.txt — Goldberg needs real AppID, hook mode uses 480
+    sa_appid = str(appid) if info.get("steamapi_is_goldberg") else "480"
+    (deploy_dir / "steam_appid.txt").write_text(sa_appid, encoding="ascii")
+    print(f"[+] Created steam_appid.txt ({sa_appid})")
 
     # 7. OnlineFix.ini
     delay = "1" if info.get("needs_delay_appid") else "0"
