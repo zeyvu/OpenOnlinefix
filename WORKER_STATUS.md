@@ -646,3 +646,19 @@ Fixes applied:
 4. Added UGC and Inventory interfaces
 5. Cleared old logs for fresh test
 Reference comparison done in R12 — same 44 exports, our modular approach is correct.
+
+## R13-Task 6: Patch remaining downloaded games
+Status: done
+- Dome Keeper: already patched in R12 (hook mode + relay)
+- Barotrauma: already patched in R12 (hook mode + relay)
+- Grounded: not downloaded
+- Crawl: not downloaded
+
+## R13-Task 7: Rebuild and redeploy ALL games with latest DLL
+Status: done
+Rebuilt: OnlineFix64.dll (252,928), OnlineFix.dll (201,728), winmm_x64.dll (175,104), winmm_x86.dll (150,528).
+Deployed to 27 games total:
+- 22 x64 games: OnlineFix64.dll + winmm.dll updated
+- 4 x86 games: OnlineFix.dll + winmm.dll updated (Terraria, Castle Crashers, Noita, Overcooked 2)
+- Teardown: proxy mode, OnlineFix64.dll only
+- Cleared all onlinefix.log files for fresh logs on next launch
