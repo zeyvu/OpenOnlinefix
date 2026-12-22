@@ -788,3 +788,24 @@ Deployed both DLLs to Core Keeper:
 - PlayFabHarmonyBypass.dll → Managed/ folder (loaded by native DLL after Mono attach)
 Updated docs/PLAYFAB_BYPASS.md with Approach B: Harmony managed patch.
 Note: actual test requires user to launch game.
+
+## R15-Task 6: Fix remaining game issues
+Status: done
+Raft:
+- Deployed PlayFabBypass.dll (157,184 bytes) for LoginWithSteam → LoginWithCustomID redirect
+- Updated dlllist.txt with PlayFabBypass.dll entry
+- PlayFab auth bypass now active (needs in-game test)
+R.E.P.O:
+- Already has DelayFakeAppId=1 and PhotonAuthBypass.dll deployed
+- Photon CustomAuth rejection is server-side, cannot fix client-side
+- Config is correct, no changes needed
+Core Keeper:
+- Fixed: set DelayFakeAppId=1 (Unity Mono needs this)
+- System.Native.dll (175,616 bytes) deployed to both root and Plugins/x86_64
+- PlayFabBypass.dll + PlayFabHarmonyBypass.dll both deployed
+- Has 0Harmony.dll, PlayFab.dll, PlayFabMultiplayerSDK.dll, PlayFabParty.dll
+DRG:
+- Fixed: steam_appid.txt in game dir changed from 480 → 548430 (Goldberg needs real AppID)
+- Fixed: relay server changed from 192.168.100.66 → 127.0.0.1
+- Goldberg at Engine/Binaries/ThirdParty/Steamworks/ path with 13 DLC entries
+- Black screen may be related to DRM or Goldberg version mismatch (needs user test)
