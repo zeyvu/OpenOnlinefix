@@ -515,3 +515,11 @@ Found 2 new games (4 not yet downloaded):
 - Deployed: hook mode (winmm.dll next to exe), relay enabled
 
 Not found: crawl, domekeeper, barotrauma, grounded
+
+## R11-Task 3: Fix Ravenswatch relay connection
+Status: done
+Root causes:
+1. RelayClient64.dll was missing — deployed it
+2. OnlineFix.ini had Relay disabled (Server=, Port=, Enabled=false)
+Fix: Deployed RelayClient64.dll, set Relay Server=192.168.100.66 Port=1337 Enabled=1.
+Cleared old logs. Needs manual launch to verify relay connects.
