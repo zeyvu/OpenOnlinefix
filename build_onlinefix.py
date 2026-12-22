@@ -559,7 +559,7 @@ static void process_relay_control(void) {{
     if (pfn_relay_pump) pfn_relay_pump();
     if (!pfn_relay_recv_ctrl) return;
     if (n <= 5 || (n % 1000) == 0)
-        dlog("process_relay_control poll #%ld (connected=%d)", n,
+        vlog("process_relay_control poll #%ld (connected=%d)", n,
              pfn_relay_connected ? pfn_relay_connected() : -1);
     // Check for deferred set_steam_id (sent before relay was connected)
     if (g_pending_set_steam_id && g_real_steam_id && pfn_relay_connected && pfn_relay_connected() && pfn_relay_control) {{
@@ -2797,7 +2797,7 @@ static void* __cdecl hk_real_CreateInterface(const char* name, int* returnCode) 
     void* result = ((fn_t)g_ci_func)(name, returnCode);
     if (g_ci_func) ihook(g_ci_func, hk_real_CreateInterface, g_ci_orig, &g_ci_func);
 
-    dlog("steamclient CreateInterface('%s') -> %p", name, result);
+    vlog("steamclient CreateInterface('%s') -> %p", name, result);
     if (result && name && strstr(name, "SteamClient")) {{
         hook_steamclient_vtable(result);
     }}
@@ -3251,9 +3251,9 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {{
     // during our own hook_steam_api (where we need the real addresses).
     if (!g_steam_api_mod) g_steam_api_mod = GetModuleHandleA(STEAMAPI_DLL);
     if (g_steam_api_mod && hModule == g_steam_api_mod && !g_skip_gpa_redirect) {{
-        // Log ALL Steam function lookups for diagnostics
+        // Log Steam function lookups (verbose only — these fire hundreds of times)
         if (strncmp(lpProcName, "SteamAPI_", 9) == 0 || strncmp(lpProcName, "SteamInternal_", 14) == 0)
-            dlog("GPA STEAM: %s (ready=%d, inited=%d)", lpProcName, (int)g_gpa_ready, (int)g_steam_inited);
+            vlog("GPA STEAM: %s (ready=%d, inited=%d)", lpProcName, (int)g_gpa_ready, (int)g_steam_inited);
         // SteamAPI_Init — intercept via GPA in case inline hook missed it
         if (strcmp(lpProcName, "SteamAPI_Init") == 0 && !g_steam_inited) {{
             dlog("GPA REDIRECT: SteamAPI_Init -> hooked");
@@ -3263,100 +3263,100 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {{
             dlog("GPA REDIRECT: SteamAPI_InitFlat -> hooked");
             return (FARPROC)(void*)hooked_SteamAPI_Init;
         }}
-        // RunCallbacks / ManualDispatch — the game calls these every frame
+        // RunCallbacks / ManualDispatch — resolved once, cached by the game
         if (strcmp(lpProcName, "SteamAPI_RunCallbacks") == 0) {{
-            dlog("GPA REDIRECT: SteamAPI_RunCallbacks -> hooked (%p -> %p)", result, hooked_RunCallbacks);
+            vlog("GPA REDIRECT: SteamAPI_RunCallbacks -> hooked");
             return (FARPROC)(void*)hooked_RunCallbacks;
         }}
         if (strcmp(lpProcName, "SteamAPI_ManualDispatch_RunFrame") == 0) {{
-            dlog("GPA REDIRECT: ManualDispatch_RunFrame -> hooked (%p -> %p)", result, hooked_ManualDispatch_RunFrame);
+            vlog("GPA REDIRECT: ManualDispatch_RunFrame -> hooked");
             return (FARPROC)(void*)hooked_ManualDispatch_RunFrame;
         }}
         if (strcmp(lpProcName, "SteamAPI_RegisterCallResult") == 0) {{
-            dlog("GPA REDIRECT: RegisterCallResult -> hooked (%p -> %p)", result, hooked_RegisterCallResult);
+            vlog("GPA REDIRECT: RegisterCallResult -> hooked");
             return (FARPROC)(void*)hooked_RegisterCallResult;
         }}
         if (strcmp(lpProcName, "SteamAPI_ManualDispatch_GetNextCallback") == 0) {{
-            dlog("GPA REDIRECT: ManualDispatch_GetNextCallback -> hooked");
+            vlog("GPA REDIRECT: ManualDispatch_GetNextCallback -> hooked");
             return (FARPROC)(void*)hooked_ManualDispatch_GetNextCallback;
         }}
         if (strcmp(lpProcName, "SteamAPI_ManualDispatch_GetAPICallResult") == 0) {{
-            dlog("GPA REDIRECT: ManualDispatch_GetAPICallResult -> hooked");
+            vlog("GPA REDIRECT: ManualDispatch_GetAPICallResult -> hooked");
             return (FARPROC)(void*)hooked_ManualDispatch_GetAPICallResult;
         }}
         if (strcmp(lpProcName, "SteamAPI_ManualDispatch_FreeLastCallback") == 0) {{
-            dlog("GPA REDIRECT: ManualDispatch_FreeLastCallback -> hooked");
+            vlog("GPA REDIRECT: ManualDispatch_FreeLastCallback -> hooked");
             return (FARPROC)(void*)hooked_ManualDispatch_FreeLastCallback;
         }}
 
         // === Flat API matchmaking redirects ===
         // IL2CPP/Steamworks.NET uses these instead of vtable calls
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_RequestLobbyList") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_RequestLobbyList");
+            vlog("GPA REDIRECT: ISteamMatchmaking_RequestLobbyList");
             return (FARPROC)(void*)vt_mm_RequestLobbyList;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_GetLobbyByIndex") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyByIndex");
+            vlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyByIndex");
             return (FARPROC)(void*)flat_mm_GetLobbyByIndex;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_CreateLobby") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_CreateLobby");
+            vlog("GPA REDIRECT: ISteamMatchmaking_CreateLobby");
             return (FARPROC)(void*)vt_mm_CreateLobby;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_JoinLobby") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_JoinLobby");
+            vlog("GPA REDIRECT: ISteamMatchmaking_JoinLobby");
             return (FARPROC)(void*)vt_mm_JoinLobby;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_LeaveLobby") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_LeaveLobby");
+            vlog("GPA REDIRECT: ISteamMatchmaking_LeaveLobby");
             return (FARPROC)(void*)vt_mm_LeaveLobby;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_GetNumLobbyMembers") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_GetNumLobbyMembers");
+            vlog("GPA REDIRECT: ISteamMatchmaking_GetNumLobbyMembers");
             return (FARPROC)(void*)vt_mm_GetNumLobbyMembers;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyMemberByIndex");
+            vlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyMemberByIndex");
             return (FARPROC)(void*)flat_mm_GetLobbyMemberByIndex;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_GetLobbyData") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyData");
+            vlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyData");
             return (FARPROC)(void*)vt_mm_GetLobbyData;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_SetLobbyData") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_SetLobbyData");
+            vlog("GPA REDIRECT: ISteamMatchmaking_SetLobbyData");
             return (FARPROC)(void*)vt_mm_SetLobbyData;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_GetLobbyDataCount") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyDataCount");
+            vlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyDataCount");
             return (FARPROC)(void*)vt_mm_GetLobbyDataCount;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_GetLobbyDataByIndex") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyDataByIndex");
+            vlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyDataByIndex");
             return (FARPROC)(void*)vt_mm_GetLobbyDataByIndex;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyMemberLimit");
+            vlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyMemberLimit");
             return (FARPROC)(void*)vt_mm_GetLobbyMemberLimit;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_RequestLobbyData") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_RequestLobbyData");
+            vlog("GPA REDIRECT: ISteamMatchmaking_RequestLobbyData");
             return (FARPROC)(void*)vt_mm_RequestLobbyData;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_InviteUserToLobby") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_InviteUserToLobby");
+            vlog("GPA REDIRECT: ISteamMatchmaking_InviteUserToLobby");
             return (FARPROC)(void*)vt_mm_InviteUserToLobby;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_SetLobbyType") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_SetLobbyType");
+            vlog("GPA REDIRECT: ISteamMatchmaking_SetLobbyType");
             return (FARPROC)(void*)vt_mm_SetLobbyType;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_SetLobbyJoinable") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_SetLobbyJoinable");
+            vlog("GPA REDIRECT: ISteamMatchmaking_SetLobbyJoinable");
             return (FARPROC)(void*)vt_mm_SetLobbyJoinable;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_GetLobbyOwner") == 0) {{
-            dlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyOwner");
+            vlog("GPA REDIRECT: ISteamMatchmaking_GetLobbyOwner");
             return (FARPROC)(void*)flat_mm_GetLobbyOwner;
         }}
     }}
@@ -3382,7 +3382,7 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {{
         }} __except(EXCEPTION_EXECUTE_HANDLER) {{
             dlog("GPA: exception in heavy work (code=0x%08X)", GetExceptionCode());
         }}
-        if (gc <= 3) dlog("GPA heavy work DONE (tick %ld)", gc);
+        if (gc <= 3) vlog("GPA heavy work DONE (tick %ld)", gc);
     }}
 
     InterlockedExchange(&g_in_gpa, 0);
