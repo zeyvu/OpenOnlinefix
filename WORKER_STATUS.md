@@ -731,3 +731,14 @@ Researched Harmony patching alternative:
 - Decision: keep native approach as default, Harmony as optional for BepInEx users
 Documented method signatures (LoginWithSteamRequest → LoginWithCustomIDRequest).
 Updated docs/PLAYFAB_BYPASS.md with Harmony research and method signatures.
+
+---
+# Round 15
+
+## R15-Task 1: Patch Human Fall Flat
+Status: done
+Game: x86 Unity Mono, pure Steam (no PlayFab/EOS/Photon).
+UnityPlayer.dll imports WINMM → hook mode works.
+steam_api.dll already Goldberg (842 exports).
+Deployed: winmm.dll, OnlineFix.dll (201,728 bytes), SteamOverlay.dll, steam_settings/, OnlineFix.ini.
+AppID 477160 already in APPID_CACHE.
