@@ -309,3 +309,14 @@ Summary table and key insight about server-side vs local validation.
 Status: done
 Pushed 6 commits (c726f62..ff6d7ad) to origin/main.
 All Round 7 tasks complete.
+
+---
+
+# Round 8
+
+## R8-Task 1: Fix RestartAppIfNecessary in Goldberg Mode
+Status: done
+Added SteamAPI_RestartAppIfNecessary hook to the Goldberg/proxy mode block in build_onlinefix.py.
+Goldberg returns true (restart needed), our hook returns false (no restart needed).
+Test: Deployed to The Forest — log shows "Hooked RestartAppIfNecessary (Goldberg/proxy mode)", 3 hooks installed.
+Game reaches main menu without "need to run Steam" error.
