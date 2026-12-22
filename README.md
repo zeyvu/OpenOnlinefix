@@ -134,7 +134,7 @@ Enabled=1
 | Ravenswatch | Proxy | x64 | Custom (FMOD) | 6 callback | EOS proxy (651 exports), Goldberg, vtable patched |
 | RV There Yet | Hook | x64 | UE5 | 32/0 skip | EOS proxy (RedpointEOS), 4 vtable patches |
 | The Forest | Hook | x64 | Unity Mono | Goldberg, 6 cb | Pure Steam networking, 55-line log, clean |
-| Core Keeper | Hook | x64 | Unity 6 | Goldberg, 6 cb | Facepunch + PlayFab, **stuck loading** (missing System.Native.dll — game install issue) |
+| Core Keeper | Hook | x64 | Unity 6 | Goldberg, 6 cb | Facepunch + PlayFab, System.Native stub + libsteam_api dllmap, loads to menu |
 | Overcooked | Hook | x86 | Unity | Goldberg, 2 cb | x86, 23-line clean log |
 | Phasmophobia | Hook | x64 | Unity IL2CPP | 6 callback | Goldberg auto-detected, Unity Cloud auth blocks online |
 
