@@ -2490,9 +2490,26 @@ static void try_patch_mm_vtable(void) {{
         dlog("VirtualProtect failed for mm vtable");
     }}
 }}
+static volatile LONG g_managed_loaded = 0;
+static void try_trigger_managed_loading(void) {{
+    if (g_managed_loaded) return;
+    if (InterlockedCompareExchange(&g_managed_loaded, 1, 0) != 0) return;
+    HMODULE hWinmm = GetModuleHandleA("winmm.dll");
+    if (hWinmm) {{
+        typedef void (__cdecl *fn_lma)(void);
+        fn_lma pLoadManaged = (fn_lma)GetProcAddress(hWinmm, "LoadManagedAssemblies");
+        if (pLoadManaged) {{
+            dlog("Triggering deferred managed assembly loading from RunCallbacks...");
+            pLoadManaged();
+        }}
+    }}
+}}
+
 static void __cdecl hooked_RunCallbacks(void) {{
     LONG c = InterlockedIncrement(&g_runcb_count);
     if (c <= 3 || (c % 3000) == 0) dlog("RunCallbacks tick #%ld", c);
+    // Trigger managed assembly loading on first callback tick
+    if (c == 1) try_trigger_managed_loading();
     try_patch_mm_vtable();
     // Pump relay on every RunCallbacks tick (games that don't use ManualDispatch)
     if (pfn_relay_pump) pfn_relay_pump();
@@ -2535,6 +2552,7 @@ static int g_pending_fake_idx = -1;
 static void __cdecl hooked_ManualDispatch_RunFrame(INT32 hSteamPipe) {{
     LONG c = InterlockedIncrement(&g_mdrf_count);
     if (c <= 3 || (c % 3000) == 0) dlog("ManualDispatch_RunFrame tick #%ld pipe=%d", c, hSteamPipe);
+    if (c == 1) try_trigger_managed_loading();
     try_patch_mm_vtable();
     process_relay_control();
     hook_cs_init();
@@ -2985,6 +3003,8 @@ static void hook_steamclient_ci(HMODULE sc) {{
     }}
     // Also store for lazy loading
     g_real_sc = sc;
+    // Trigger managed assembly loading early (before game's PlayFab auth)
+    try_trigger_managed_loading();
 }}
 
 // LoadLibrary hooks

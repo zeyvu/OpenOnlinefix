@@ -73,11 +73,78 @@ static void dlog(const char* fmt, ...) {{
     va_end(args);
 }}
 
-// Mono API for managed assembly loading
+// Mono API for managed assembly loading + initialization
 typedef void* (*fn_mono_domain_get)(void);
 typedef void* (*fn_mono_domain_assembly_open)(void* domain, const char* name);
+typedef void* (*fn_mono_assembly_get_image)(void* assembly);
+typedef void* (*fn_mono_class_from_name)(void* image, const char* ns, const char* name);
+typedef void  (*fn_mono_runtime_class_init)(void* vtable);
+typedef void* (*fn_mono_class_vtable)(void* domain, void* klass);
+typedef void* (*fn_mono_method_desc_new)(const char* name, int include_ns);
+typedef void* (*fn_mono_method_desc_search_in_image)(void* desc, void* image);
+typedef void  (*fn_mono_method_desc_free)(void* desc);
+typedef void* (*fn_mono_runtime_invoke)(void* method, void* obj, void** params, void** exc);
+
 static fn_mono_domain_get p_mono_domain_get = NULL;
 static fn_mono_domain_assembly_open p_mono_domain_assembly_open = NULL;
+static fn_mono_assembly_get_image p_mono_assembly_get_image = NULL;
+static fn_mono_class_from_name p_mono_class_from_name = NULL;
+static fn_mono_runtime_class_init p_mono_runtime_class_init = NULL;
+static fn_mono_class_vtable p_mono_class_vtable = NULL;
+static fn_mono_method_desc_new p_mono_method_desc_new = NULL;
+static fn_mono_method_desc_search_in_image p_mono_method_desc_search_in_image = NULL;
+static fn_mono_method_desc_free p_mono_method_desc_free = NULL;
+static fn_mono_runtime_invoke p_mono_runtime_invoke = NULL;
+
+static void try_invoke_assembly_init(void* domain, void* assembly, const char* base_name) {{
+    if (!p_mono_assembly_get_image) return;
+    void* image = p_mono_assembly_get_image(assembly);
+    if (!image) {{ dlog("  Could not get image from assembly"); return; }}
+
+    // Try known init class names: OnlineFix, Plugin, Loader, Patcher
+    const char* try_classes[] = {{ "OnlineFix", "Plugin", "Loader", "Patcher", "Main", NULL }};
+    // Also try with empty namespace and common namespaces
+    const char* try_ns[] = {{ "", "OnlineFix", NULL }};
+
+    for (int ni = 0; try_ns[ni]; ni++) {{
+        for (int ci = 0; try_classes[ci]; ci++) {{
+            void* klass = p_mono_class_from_name(image, try_ns[ni], try_classes[ci]);
+            if (klass) {{
+                dlog("  Found class: %s%s%s", try_ns[ni], try_ns[ni][0] ? "." : "", try_classes[ci]);
+                // Trigger static constructor by initializing the vtable
+                if (p_mono_class_vtable && p_mono_runtime_class_init) {{
+                    void* vt = p_mono_class_vtable(domain, klass);
+                    if (vt) {{
+                        dlog("  Running static constructor...");
+                        p_mono_runtime_class_init(vt);
+                        dlog("  Static constructor executed");
+                    }}
+                }}
+            }}
+        }}
+    }}
+
+    // Also search for and invoke specific init methods
+    if (p_mono_method_desc_new && p_mono_method_desc_search_in_image && p_mono_runtime_invoke) {{
+        const char* try_methods[] = {{ ":InitWithBeepInEx()", ":Initialize()", ":Init()", ":Awake()", ":Start()", NULL }};
+        for (int mi = 0; try_methods[mi]; mi++) {{
+            void* desc = p_mono_method_desc_new(try_methods[mi], 0);
+            if (desc) {{
+                void* method = p_mono_method_desc_search_in_image(desc, image);
+                p_mono_method_desc_free(desc);
+                if (method) {{
+                    dlog("  Found method %s, invoking...", try_methods[mi]);
+                    void* exc = NULL;
+                    p_mono_runtime_invoke(method, NULL, NULL, &exc);
+                    if (exc) dlog("  Method invocation threw exception");
+                    else dlog("  Method invoked successfully");
+                }}
+            }}
+        }}
+    }}
+
+    dlog("  Assembly init complete");
+}}
 
 static void try_load_managed_assemblies(void) {{
     if (g_pending_net_count == 0) return;
@@ -91,6 +158,14 @@ static void try_load_managed_assemblies(void) {{
 
     p_mono_domain_get = (fn_mono_domain_get)GetProcAddress(hMono, "mono_domain_get");
     p_mono_domain_assembly_open = (fn_mono_domain_assembly_open)GetProcAddress(hMono, "mono_domain_assembly_open");
+    p_mono_assembly_get_image = (fn_mono_assembly_get_image)GetProcAddress(hMono, "mono_assembly_get_image");
+    p_mono_class_from_name = (fn_mono_class_from_name)GetProcAddress(hMono, "mono_class_from_name");
+    p_mono_runtime_class_init = (fn_mono_runtime_class_init)GetProcAddress(hMono, "mono_runtime_class_init");
+    p_mono_class_vtable = (fn_mono_class_vtable)GetProcAddress(hMono, "mono_class_vtable");
+    p_mono_method_desc_new = (fn_mono_method_desc_new)GetProcAddress(hMono, "mono_method_desc_new");
+    p_mono_method_desc_search_in_image = (fn_mono_method_desc_search_in_image)GetProcAddress(hMono, "mono_method_desc_search_in_image");
+    p_mono_method_desc_free = (fn_mono_method_desc_free)GetProcAddress(hMono, "mono_method_desc_free");
+    p_mono_runtime_invoke = (fn_mono_runtime_invoke)GetProcAddress(hMono, "mono_runtime_invoke");
 
     if (!p_mono_domain_get || !p_mono_domain_assembly_open) {{
         dlog("Mono API functions not found");
@@ -102,6 +177,11 @@ static void try_load_managed_assemblies(void) {{
         dlog("Mono domain not ready");
         return;
     }}
+
+    dlog("Mono API loaded: image=%p class=%p vtable=%p clinit=%p desc=%p search=%p invoke=%p",
+         p_mono_assembly_get_image, p_mono_class_from_name, p_mono_class_vtable,
+         p_mono_runtime_class_init, p_mono_method_desc_new,
+         p_mono_method_desc_search_in_image, p_mono_runtime_invoke);
 
     for (int i = 0; i < g_pending_net_count; i++) {{
         char dll_path[MAX_PATH];
@@ -115,9 +195,10 @@ static void try_load_managed_assemblies(void) {{
 
         dlog("Loading managed assembly: %s", dll_path);
         void* assembly = p_mono_domain_assembly_open(domain, dll_path);
-        if (assembly)
+        if (assembly) {{
             dlog("  Managed assembly loaded: %s", base);
-        else
+            try_invoke_assembly_init(domain, assembly, base);
+        }} else
             dlog("  FAILED to load managed assembly: %s", base);
     }}
     g_pending_net_count = 0;
@@ -260,10 +341,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         // Load DLLs from dlllist.txt
         load_dll_list(dir);
 
-        // Try loading managed assemblies (Mono may not be ready yet during DllMain)
         if (g_pending_net_count > 0) {{
-            // Deferred: Mono isn't initialized during DLL_PROCESS_ATTACH
-            // OnlineFix64.dll will call try_load_managed_assemblies when Mono is ready
             dlog("Queued %d managed assemblies for deferred loading", g_pending_net_count);
         }}
 
