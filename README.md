@@ -84,6 +84,7 @@ Enabled=1
 ├── build_overlay.py          # Steam overlay loader DLL
 ├── build_version_proxy.py    # version.dll proxy (alt loader)
 ├── build_emu_mode.py         # GBE emulator mode
+├── build_eos_proxy.py        # EOS SDK proxy DLL builder
 ├── build_all.py              # Build all DLLs at once
 ├── relay_server.py           # Relay multiplayer server
 ├── tools/
@@ -91,40 +92,68 @@ Enabled=1
 ├── docs/
 │   ├── TECHNICAL_REFERENCE.md
 │   ├── CONTINUATION_GUIDE.md
+│   ├── THIRD_PARTY_BYPASS.md
+│   ├── RELAY_SERVER.md
 │   └── ONLINEFIX_DECOMPILATION_GUIDE.md
+├── other-ofme-games/         # Reference OnlineFix patches (14 games)
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
 ## Tested Games
 
-### Working (patch + single player confirmed)
+### Online multiplayer confirmed (6 games)
 
-| Game | Mode | Arch | Engine | Status | Notes |
-|------|------|------|--------|--------|-------|
-| Moon Sweepers | Hook | x64 | Unity IL2CPP | ✅ Relay MP confirmed | ManualDispatch, 2 players tested |
-| How to Fish | Hook | x64 | Unity Mono | ✅ Relay MP confirmed | StubDRM bypass, 2 players tested |
-| Stardew Valley | Hook | x64 | .NET 6 | ✅ Relay MP confirmed | 2 players tested, Spacewar invites + LAN both work, no lobby browser (invite/code only) |
-| Factorio | Hook | x64 | Custom | ✅ Patch works | Server-side ticket verification blocks relay MP |
-| Teardown | Proxy | x64 | Custom | ✅ Relay MP confirmed | Steamstub DRM, proxy mode. Public matches work |
-| Terraria | Proxy | x86 | .NET | ✅ Patch works | ManualDispatch callback patching. Relay MP not yet tested |
-| Project Zomboid | Hook | x64 | Java | ✅ Patch works | Must launch via .bat, not EXE |
-
-### Patch works, online multiplayer incompatible (third-party auth)
-
-| Game | Mode | Arch | Engine | Issue |
+| Game | Mode | Arch | Engine | Notes |
 |------|------|------|--------|-------|
-| Raft | Hook | x64 | Unity Mono | PlayFab auth rejects Spacewar (480) tickets server-side |
-| Valheim | Hook | x64 | Unity Mono | PlayFab auth rejects Spacewar (480) tickets server-side |
-| Bread & Fred | Hook | x64 | Unity Mono | Multiplayer uses EOS (Epic Online Services), error 7000 |
-| Defilade | Hook | x64 | Godot 4.7 | GodotSteam lobby error 15 (AccessDenied). Needs deeper integration |
-| Hearts of Iron IV | Proxy | x64 | Clausewitz | Paradox launcher required. Game exits without launcher |
+| Moon Sweepers | Hook | x64 | Unity IL2CPP | Relay MP, ManualDispatch, 2 players tested |
+| How to Fish | Hook | x64 | Unity Mono | Relay MP, StubDRM bypass, 2 players tested |
+| Stardew Valley | Hook | x64 | .NET 6 | Relay MP, Spacewar invites + LAN both work |
+| Teardown | Proxy | x64 | Custom | Relay MP, Steamstub DRM, public matches work |
+| Gamble With Your Friends | Hook | x64 | Unity | Spacewar invites, online confirmed |
+| Necesse | Hook | x64 | Java | P2P LAN + Spacewar invites, online confirmed |
+
+### Single-player patched (launches and plays)
+
+| Game | Mode | Arch | Engine | Notes |
+|------|------|------|--------|-------|
+| Terraria | Proxy | x86 | .NET | ManualDispatch callback patching, Spacewar 480 |
+| Bread & Fred | Hook | x64 | Unity + EOS | EOS proxy built, reaches multiplayer lobby |
+| Factorio | Hook | x64 | Custom | Server-side ticket verification blocks relay MP |
+| Project Zomboid | Hook | x64 | Java | Must launch via .bat, not EXE |
+| Hearts of Iron IV | Proxy | x64 | Clausewitz | Paradox launcher required |
+| R.E.P.O | — | x64 | Unity | Installed, needs testing |
+| RV There Yet | — | x64 | — | Installed, needs testing |
+| Ravenswatch | — | x64 | — | Installed, needs testing |
+
+### Third-party backend games (need proxy DLLs)
+
+| Game | Backend | Status | Notes |
+|------|---------|--------|-------|
+| Raft | PlayFab | Proxy in development | PlayFab auth rejects Spacewar tickets |
+| Valheim | PlayFab | Proxy in development | PlayFab auth rejects Spacewar tickets |
+| Bodycam | EOS + EAC | EOS proxy built, EAC bypass partial | UE5, "Connection to Steam FAILED" |
+| Lethal Company | Photon | Installed, needs analysis | Unity + Photon networking |
+| Core Keeper | Steam P2P | Downloading | Unity, good baseline test |
+| Phasmophobia | Photon | Downloading | Unity + Photon PUN |
+| The Forest | Steam P2P | Downloading | Unity + Bolt networking |
 
 ### Not compatible
 
 | Game | Arch | Reason |
 |------|------|--------|
-| Bodycam | x64 | Unreal Engine 5 + EasyAntiCheat + EOS. Different approach entirely |
-| PEAK | x64 | Microsoft GDK (Xbox/MS Store), not Steam. Uses wdapp + xsapi.dll |
+| Defilade | x64 | GodotSteam lobby error 15 (AccessDenied) |
+| PEAK | x64 | Microsoft GDK (Xbox/MS Store), not Steam |
+
+## Third-Party Backend Support
+
+Beyond Steam API hooks, OpenOnlineFix includes proxy DLLs for games that use third-party online services:
+
+| Backend | Proxy DLL | Status | Games |
+|---------|-----------|--------|-------|
+| **EOS** (Epic Online Services) | `EOSSDK-Win64-Shipping.dll` | Built, working | Bread & Fred, Bodycam |
+| **PlayFab** (Microsoft) | `PlayFabParty.dll` | In development | Raft, Valheim |
+| **Photon** (Exit Games) | TBD | Planned | Lethal Company, Phasmophobia |
+| **EAC** (Easy Anti-Cheat) | Launcher bypass + stubs | Partial | Bodycam |
 
 ## Patching Patterns
 
