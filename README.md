@@ -85,6 +85,9 @@ Enabled=1
 ├── build_version_proxy.py    # version.dll proxy (alt loader)
 ├── build_emu_mode.py         # GBE emulator mode
 ├── build_eos_proxy.py        # EOS SDK proxy DLL builder
+├── build_playfab_proxy.py    # PlayFab auth bypass builder (managed C#)
+├── build_photon_proxy.py     # Photon proxy builder (skeleton)
+├── deploy_game.py            # CLI deployment automation
 ├── build_all.py              # Build all DLLs at once
 ├── relay_server.py           # Relay multiplayer server
 ├── tools/
@@ -94,8 +97,10 @@ Enabled=1
 │   ├── CONTINUATION_GUIDE.md
 │   ├── THIRD_PARTY_BYPASS.md
 │   ├── RELAY_SERVER.md
+│   ├── PLAYFAB_BYPASS.md
+│   ├── REFERENCE_PATCH_ANALYSIS.md
 │   └── ONLINEFIX_DECOMPILATION_GUIDE.md
-├── other-ofme-games/         # Reference OnlineFix patches (14 games)
+├── other-ofme-games/         # Reference OnlineFix patches (16 games)
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
@@ -112,6 +117,15 @@ Enabled=1
 | Gamble With Your Friends | Hook | x64 | Unity | Spacewar invites, online confirmed |
 | Necesse | Hook | x64 | Java | P2P LAN + Spacewar invites, online confirmed |
 
+### Launches and hooks work (needs MP test)
+
+| Game | Mode | Arch | Engine | Hooks | Notes |
+|------|------|------|--------|-------|-------|
+| Lethal Company | Hook | x64 | Unity Mono | 31/0 skip | Facepunch.Steamworks, Netcode, DelayFakeAppId |
+| R.E.P.O | Hook | x64 | Unity Mono | 32/0 skip | Photon PUN, DelayFakeAppId, all vtable patches |
+| Ravenswatch | Proxy | x64 | Custom (FMOD) | 6 callback | EOS proxy (651 exports), Goldberg, vtable patched |
+| RV There Yet | Hook | x64 | UE5 | 32/0 skip | EOS proxy (RedpointEOS), 4 vtable patches |
+
 ### Single-player patched (launches and plays)
 
 | Game | Mode | Arch | Engine | Notes |
@@ -121,21 +135,16 @@ Enabled=1
 | Factorio | Hook | x64 | Custom | Server-side ticket verification blocks relay MP |
 | Project Zomboid | Hook | x64 | Java | Must launch via .bat, not EXE |
 | Hearts of Iron IV | Proxy | x64 | Clausewitz | Paradox launcher required |
-| R.E.P.O | — | x64 | Unity | Installed, needs testing |
-| RV There Yet | — | x64 | — | Installed, needs testing |
-| Ravenswatch | — | x64 | — | Installed, needs testing |
 
 ### Third-party backend games (need proxy DLLs)
 
 | Game | Backend | Status | Notes |
 |------|---------|--------|-------|
-| Raft | PlayFab | Proxy in development | PlayFab auth rejects Spacewar tickets |
-| Valheim | PlayFab | Proxy in development | PlayFab auth rejects Spacewar tickets |
+| Raft | PlayFab | Managed bypass built | PlayFab auth rejects Spacewar tickets |
+| Valheim | PlayFab | Managed bypass built | PlayFab auth rejects Spacewar tickets |
 | Bodycam | EOS + EAC | EOS proxy built, EAC bypass partial | UE5, "Connection to Steam FAILED" |
-| Lethal Company | Photon | Installed, needs analysis | Unity + Photon networking |
-| Core Keeper | Steam P2P | Downloading | Unity, good baseline test |
-| Phasmophobia | Photon | Downloading | Unity + Photon PUN |
-| The Forest | Steam P2P | Downloading | Unity + Bolt networking |
+| Content Warning | Photon | Skeleton proxy | Unity + Photon PUN |
+| Phasmophobia | Photon | Skeleton proxy | Unity + Photon PUN |
 
 ### Not compatible
 
@@ -150,9 +159,9 @@ Beyond Steam API hooks, OpenOnlineFix includes proxy DLLs for games that use thi
 
 | Backend | Proxy DLL | Status | Games |
 |---------|-----------|--------|-------|
-| **EOS** (Epic Online Services) | `EOSSDK-Win64-Shipping.dll` | Built, working | Bread & Fred, Bodycam |
-| **PlayFab** (Microsoft) | `PlayFabParty.dll` | In development | Raft, Valheim |
-| **Photon** (Exit Games) | TBD | Planned | Lethal Company, Phasmophobia |
+| **EOS** (Epic Online Services) | `EOSSDK-Win64-Shipping.dll` | Built, tested | Bread & Fred, Bodycam, Ravenswatch, RV There Yet |
+| **PlayFab** (Microsoft) | `Custom.dll` (managed C#) | Built | Raft, Valheim |
+| **Photon** (Exit Games) | `PhotonCustom.dll` (managed C#) | Skeleton | R.E.P.O, Content Warning, Phasmophobia |
 | **EAC** (Easy Anti-Cheat) | Launcher bypass + stubs | Partial | Bodycam |
 
 ## Patching Patterns

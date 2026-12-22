@@ -98,7 +98,8 @@ Status: done
 Updated 6 entries in KNOWN_GAMES with actual test results: Lethal Company (31 hooks), R.E.P.O (32 hooks, Photon PUN, DelayFakeAppId), RV There Yet (32 hooks + EOS proxy), Ravenswatch (Goldberg proxy mode + EOS). Gamble With Your Friends and Necesse already had correct entries.
 
 ## R3-Task 4: Update README
-Status: not started
+Status: done
+Added new "Launches and hooks work" section with Lethal Company (31 hooks), R.E.P.O (32 hooks), Ravenswatch (proxy+EOS), RV There Yet (32 hooks+EOS). Updated third-party table (EOS tested on 4 games, PlayFab managed bypass built, Photon skeleton). Updated project structure with new files.
 
 ## R3-Task 5: Create deploy_game.py
 Status: not started
