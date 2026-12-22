@@ -198,7 +198,10 @@ Added steam_settings/ deployment from templates/ for Goldberg games.
 Tested --scan on The Forest and Core Keeper, --status on Overcooked 2.
 
 ## R5-Task 4: Document all game results
-Status: not started
+Status: done
+Created docs/GAME_RESULTS.md: comprehensive table of all 22 games tested.
+8 online confirmed, 6 hooks working, 6 SP patched, 1 crash, 1 incompatible.
+Includes per-game details, engine/backend breakdowns, and known issues list.
 
 ## R5-Task 5: Add GDK stub support
 Status: not started
