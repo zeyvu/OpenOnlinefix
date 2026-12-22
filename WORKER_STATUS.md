@@ -763,3 +763,12 @@ Protocol confirmed compatible: RelayClient64.dll ↔ relay_server.py.
 Configured relay for Lethal Company + The Forest (Server=127.0.0.1, Enabled=1).
 Deployed RelayClient64.dll to both games, added to dlllist.txt.
 Note: actual in-game relay test requires user to launch game.
+
+## R15-Task 4: Redeploy all games with improved DLLs
+Status: done
+Rebuilt in R14: OnlineFix64.dll (250,368), OnlineFix.dll (201,728) with:
+- Release build (vlog suppressed), LoadLibrary suppression, reduced tick logging
+- x86 short-jmp trampoline support, hook counting
+Redeployed to 34 games (28 x64, 6 x86). Cleared all logs.
+Also deployed RelayClient64.dll/RelayClient.dll to all patched games.
+Skipped 2: paalworld (not downloaded), sm64coopdx (not Steam).
