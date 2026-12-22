@@ -24,6 +24,38 @@ BUILD_DIR = SCRIPT_DIR / "build"
 
 STEAMLESS_CLI = SCRIPT_DIR / "tools" / "Steamless" / "Steamless.CLI.exe"
 
+# Known game database: maps game name (lowercase) to (AppID, mode, notes)
+KNOWN_GAMES = {
+    "moon sweepers": (5335510, "hook", "Unity IL2CPP, relay multiplayer confirmed"),
+    "moonsweepers": (5335510, "hook", "Unity IL2CPP, relay multiplayer confirmed"),
+    "how to fish": (4001890, "hook", "Unity Mono, Steamstub DRM, relay confirmed"),
+    "stardew valley": (413150, "proxy", ".NET 6, ManualDispatch patching, relay confirmed"),
+    "teardown": (1167630, "proxy", "Custom engine, Steamstub DRM, relay confirmed"),
+    "terraria": (105600, "proxy", ".NET/Mono x86, ManualDispatch patching"),
+    "raft": (648800, "hook", "Unity Mono, PlayFab auth (online incompatible)"),
+    "valheim": (892970, "hook", "Unity Mono, PlayFab + BepInEx (online incompatible)"),
+    "bread & fred": (1607680, "hook", "Unity x86, EOS proxy needed for online"),
+    "bread and fred": (1607680, "hook", "Unity x86, EOS proxy needed for online"),
+    "factorio": (427520, "hook", "Custom engine, server-side ticket verification"),
+    "defilade": (5246700, "hook", "Godot 4.7, GodotSteam lobby issues"),
+    "bodycam": (2406770, "hook", "UE5, EOS + EAC (online incompatible)"),
+    "hearts of iron iv": (394360, "proxy", "Clausewitz engine, Paradox launcher"),
+    "hearts of iron 4": (394360, "proxy", "Clausewitz engine, Paradox launcher"),
+    "hoi4": (394360, "proxy", "Clausewitz engine, Paradox launcher"),
+    "project zomboid": (108600, "proxy", "Java game"),
+    "lethal company": (1966720, "hook", "Unity Netcode, relay compatible"),
+    "r.e.p.o": (3241660, "hook", "Unity co-op horror"),
+    "r.e.p.o.": (3241660, "hook", "Unity co-op horror"),
+    "repo": (3241660, "hook", "Unity co-op horror"),
+    "rv there yet": (3949040, "hook", "UE5"),
+    "ravenswatch": (2071280, "hook", "Roguelike co-op"),
+    "gamble with your friends": (3892270, "hook", "Spacewar invites, relay confirmed"),
+    "necesse": (1169040, "hook", "Java, P2P LAN + Spacewar invites, relay confirmed"),
+    "content warning": (2881650, "hook", "Unity, Photon networking"),
+    "phasmophobia": (739630, "hook", "Unity, Photon networking"),
+    "peak": (0, "hook", "Xbox GDK (not Steam), incompatible"),
+}
+
 
 def detect_pe_arch(filepath):
     """Detect PE architecture. Returns 'x86', 'x64', or None."""
@@ -233,6 +265,49 @@ def detect_injection_method(exe_path, game_dir):
         if has_eos:
             break
 
+    # Detect third-party multiplayer SDKs
+    has_playfab = False
+    has_photon = False
+    has_eac = False
+    has_battleye = False
+    has_denuvo = False
+    third_party_details = []
+    for root, dirs, files in os.walk(game_dir):
+        for f in files:
+            fl = f.lower()
+            if fl == "playfab.dll" or fl.startswith("playfabparty"):
+                has_playfab = True
+            if fl.startswith("photon") and fl.endswith(".dll"):
+                has_photon = True
+            if fl == "easyanticheat_x64.dll" or fl == "easyanticheat_x86.dll" or fl == "easyanticheat.dll":
+                has_eac = True
+            if fl == "beclient_x64.dll" or fl == "beclient.dll":
+                has_battleye = True
+    if has_playfab:
+        third_party_details.append("PlayFab")
+    if has_eos:
+        third_party_details.append("EOS")
+    if has_photon:
+        third_party_details.append("Photon")
+    if has_eac:
+        third_party_details.append("EAC")
+    if has_battleye:
+        third_party_details.append("BattlEye")
+
+    # Detect Denuvo via PE sections (.arch, themida patterns)
+    try:
+        import pefile
+        pe_obj = pefile.PE(str(exe_path))
+        for sect in pe_obj.sections:
+            sect_name = sect.Name.decode(errors='replace').rstrip('\x00')
+            if sect_name in ('.arch', '.denuvo'):
+                has_denuvo = True
+                third_party_details.append("Denuvo")
+                break
+        pe_obj.close()
+    except Exception:
+        pass
+
     result = {
         "arch": arch,
         "imports": imports,
@@ -251,6 +326,12 @@ def detect_injection_method(exe_path, game_dir):
         "needs_delay_appid": needs_delay_appid,
         "has_eos": has_eos,
         "eos_sdk_path": eos_sdk_path,
+        "has_playfab": has_playfab,
+        "has_photon": has_photon,
+        "has_eac": has_eac,
+        "has_battleye": has_battleye,
+        "has_denuvo": has_denuvo,
+        "third_party": third_party_details,
     }
 
     has_steam = result["imports_steamapi"] or result["steamapi_exists"]
@@ -709,6 +790,19 @@ class PatchBuilderApp:
         self._steamapi_path = info.get("steamapi_path")
         self._needs_delay_appid = info.get("needs_delay_appid", False)
 
+        # Show detected third-party SDKs
+        third_party = info.get("third_party", [])
+        if third_party:
+            tp_str = " + ".join(third_party)
+            self.log(f"  Third-party: {tp_str}\n", "warn")
+            if info.get("has_playfab"):
+                self.log(f"    PlayFab: server-side auth may block online multiplayer\n", "dim")
+            if info.get("has_eac"):
+                self.log(f"    EAC: Easy Anti-Cheat detected — online may not work\n", "dim")
+            if info.get("has_battleye"):
+                self.log(f"    BattlEye: anti-cheat detected — online may not work\n", "dim")
+            if info.get("has_denuvo"):
+                self.log(f"    Denuvo: DRM detected — may need additional bypass\n", "dim")
         if info.get("has_eos"):
             self.log(f"  EOS SDK: DETECTED ({Path(info['eos_sdk_path']).name})\n", "warn")
             self.log(f"    EOS proxy will be auto-deployed (DeviceId auth bypass)\n", "info")
@@ -761,6 +855,17 @@ class PatchBuilderApp:
 
     def _auto_appid_search(self, game_name, gen=0):
         """Background: auto-search Steam for AppID by game name."""
+        # Check local game database first (instant, no network)
+        db_entry = KNOWN_GAMES.get(game_name.lower())
+        if db_entry and db_entry[0] > 0:
+            appid, mode, notes = db_entry
+            if gen == self._detect_gen:
+                self.root.after(0, lambda a=appid, n=notes: (
+                    self.real_appid.set(str(a)),
+                    self.log(f"  AppID: {a} (from database: {n})\n", "ok"),
+                ))
+            return
+
         results = search_steam_appid(game_name)
         if gen != self._detect_gen:
             return

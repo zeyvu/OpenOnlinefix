@@ -22,7 +22,8 @@ Build result: compiles (247,808 bytes, 44 exports)
 Notes: Added ISteamApps vtable hooks (slots 2,3,4,7,10,12), ISteamUser UserHasLicenseForApp (slot 19), timing fix for early vtable patching during SteamAPI_Init.
 
 ## Task 4: GUI Improvements
-Status: not started
+Status: done
+Notes: Added third-party SDK detection (PlayFab, Photon, EAC, BattlEye, Denuvo), display in GUI log, game database with 28 entries for instant AppID lookup, auto-proxy for .NET already existed.
 
 ## Task 5: Photon Proxy
 Status: not started
