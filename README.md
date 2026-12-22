@@ -98,6 +98,7 @@ Enabled=1
 ├── build_all.py              # Build all DLLs at once
 ├── relay_server.py           # Relay multiplayer server
 ├── tools/
+│   ├── relay_server.py       # Local relay server (TCP, port 1337)
 │   └── Steamless/            # Steamless CLI for DRM unpacking
 ├── docs/
 │   ├── TECHNICAL_REFERENCE.md
@@ -105,6 +106,7 @@ Enabled=1
 │   ├── THIRD_PARTY_BYPASS.md
 │   ├── RELAY_SERVER.md
 │   ├── PLAYFAB_BYPASS.md
+│   ├── GAME_STATUS.md
 │   ├── REFERENCE_PATCH_ANALYSIS.md
 │   ├── REFERENCE_PATCH_COMPARISON.md
 │   ├── GAME_RESULTS.md
