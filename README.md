@@ -91,9 +91,10 @@ Enabled=1
 ├── build_unity_auth_proxy.py # Unity Cloud Auth bypass (winhttp.dll proxy, 92 exports)
 ├── build_system_native.py    # System.Native.dll stub for Unity 6 games
 ├── build_photon_auth_bypass.py # Photon Auth bypass for Mono games (R.E.P.O, PEAK)
+├── build_playfab_bypass.py   # PlayFab auth bypass (native Mono hook, LoginWithSteam→LoginWithCustomID)
 ├── deploy_game.py            # CLI deployment automation (scan/status/clean/kill/log/all)
 ├── check_game_health.py      # Game directory health scanner
-├── test_all_games.py         # Automated batch test for all 25 games
+├── test_all_games.py         # Automated batch test for all 27 games
 ├── build_all.py              # Build all DLLs at once
 ├── relay_server.py           # Relay multiplayer server
 ├── tools/
@@ -111,12 +112,13 @@ Enabled=1
 │   ├── UNITY_AUTH_BYPASS.md
 │   ├── UNITY6_SYSTEM_NATIVE.md
 │   ├── PHOTON_AUTH_BYPASS.md
+│   ├── DRG_ANALYSIS.md
 │   └── ONLINEFIX_DECOMPILATION_GUIDE.md
 ├── other-ofme-games/         # Reference OnlineFix patches (16 games)
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Game Status (25 games)
+## Game Status (27 games)
 
 ### ✅ Online multiplayer confirmed (9 games)
 
@@ -132,7 +134,7 @@ Enabled=1
 | 8 | The Forest | Hook | x64 | Unity Mono | CSteamworks hook, public lobby works |
 | 9 | Hearts of Iron IV | Hook | x64 | Clausewitz | Launches via hoi4.exe, relay connected, vtable patched |
 
-### 🔧 Hooks work, needs fix or MP test (12 games)
+### 🔧 Hooks work, needs fix or MP test (14 games)
 
 | # | Game | Mode | Arch | Engine | Hooks | Issue |
 |---|------|------|------|--------|-------|-------|
@@ -140,7 +142,7 @@ Enabled=1
 | 11 | Core Keeper | Hook | x64 | Unity 6 | Goldberg, 6 cb | System.Native stub, loads to menu, 2 non-fatal NullRefs |
 | 12 | Ravenswatch | Hook | x64 | Custom (FMOD) | 15 hooks | EOS proxy (651 exports), relay now configured |
 | 13 | RV There Yet | Hook | x64 | UE5 | EOS only | EOS proxy (RedpointEOS), no Steam API |
-| 14 | Bread & Fred | Hook | x64 | Unity + EOS | 12 + 22 skip | EOS proxy, rebuilt with short-jmp trampolines |
+| 14 | Bread & Fred | Hook | x64 | Unity + EOS | 12 + 22 skip | EOS proxy, rebuilt with short-jmp, config fixed |
 | 15 | Overcooked 2 | Hook | x86 | Unity | 6 hooks | x86, hooks installed, needs MP test |
 | 16 | Phasmophobia | Hook | x64 | Unity IL2CPP | Goldberg, 6 cb | Unity Cloud auth blocks online |
 | 17 | Project Zomboid | Hook | x64 | Java | 3 hooks | Must launch via .bat, relay loaded |
@@ -148,20 +150,22 @@ Enabled=1
 | 19 | Factorio | Hook | x64 | Custom | Hooks work | Server-side ticket verification blocks relay MP |
 | 20 | PEAK | Hook | x64 | Unity Mono | Patched | Photon + EOS + Steamworks.NET, PhotonAuthBypass deployed |
 | 21 | Risk of Rain 2 | Hook | x64 | Unity Mono | Patched | Facepunch + EOS + PlayFab + Discord, needs test |
+| 22 | Deep Rock Galactic | Hook | x64 | UE4 | 8 proxy + vtable | Pure Steam, Goldberg (1019 exp), needs MP test |
+| 23 | Barotrauma | Hook | x64 | .NET 8 | Patched | Facepunch.Steamworks, Goldberg (1089 exp), needs test |
 
 ### 🔨 Needs work (2 games)
 
 | # | Game | Mode | Arch | Engine | Issue |
 |---|------|------|------|--------|-------|
-| 22 | Deep Rock Galactic | Hook | x64 | UE4 | Patched, needs test |
-| 23 | Valheim | Hook | x64 | Unity | PlayFab Party + Xbox GDK, 16 hooks skipped |
+| 24 | Valheim | Hook | x64 | Unity | PlayFab Party + Xbox GDK, 16 hooks skipped |
+| 25 | Dome Keeper | Hook | x64 | Godot | Native PlayFab (not managed), needs PlayFab bypass |
 
 ### ❌ Blocked (2 games)
 
 | # | Game | Arch | Reason |
 |---|------|------|--------|
-| 24 | Bodycam | x64 | EAC bypass needed + EOS auth |
-| 25 | Raft | x64 | PlayFab Party auth rejects Spacewar tickets, 16 hooks skipped |
+| 26 | Bodycam | x64 | EAC bypass needed + EOS auth |
+| 27 | Raft | x64 | PlayFab Party auth rejects Spacewar tickets, 16 hooks skipped |
 
 ## Third-Party Backend Support
 
@@ -171,7 +175,7 @@ Beyond Steam API hooks, OpenOnlineFix includes proxy DLLs for games that use thi
 |---------|-----------|--------|-------|
 | **EOS** (Epic Online Services) | `EOSSDK-Win64-Shipping.dll` | Built, tested | Bread & Fred, Bodycam, Ravenswatch, RV There Yet, PEAK, Risk of Rain 2 |
 | **Photon** (Exit Games) | `PhotonAuthBypass.dll` (native Mono hook) | Working | R.E.P.O, PEAK |
-| **PlayFab** (Microsoft) | `Custom.dll` (managed C#) | Built | Raft, Valheim |
+| **PlayFab** (Microsoft) | `PlayFabBypass.dll` (native Mono hook) + `Custom.dll` (managed C#) | Built | Raft, Valheim, Dome Keeper |
 | **EAC** (Easy Anti-Cheat) | Launcher bypass + stubs | Partial | Bodycam |
 | **Unity 6** (System.Native) | `System.Native.dll` (POSIX-to-Win32 stub) | Working | Core Keeper |
 | **Unity Auth** (Unity Cloud) | `winhttp.dll` proxy (92 exports) | Skeleton | Phasmophobia |
