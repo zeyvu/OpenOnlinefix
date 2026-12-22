@@ -85,7 +85,13 @@ Fix: Moved broken proxy aside, restored real Goldberg from steam_api64_o.dll, cr
 Result: Game runs! Proxy mode detected (6 callback hooks), ISteamClient vtable hooked (3 interfaces), ISteamUser patched (BLoggedOn->true), ISteamMatchmaking patched (17 hooks), EOS proxy loaded (651 exports, platform created).
 
 ## R3-Task 2: Check all game logs
-Status: not started
+Status: done
+All 4 games: no errors, no crashes, all init complete.
+- Lethal Company: Hook mode, 31 hooked/0 skipped, 67-line log
+- R.E.P.O: Hook mode, 32 hooked/0 skipped, 69-line log
+- Ravenswatch: Proxy mode, 6 callback hooks, 2 vtable patches, EOS proxy OK (EOS_Platform_Create intercepted)
+- RV There Yet: Hook mode, 32 hooked/0 skipped, 4 vtable patches, EOS proxy OK (651 exports)
+EOS proxy logs clean on both Ravenswatch and RV There Yet.
 
 ## R3-Task 3: Update game database
 Status: not started
