@@ -614,3 +614,10 @@ Deployed: winmm.dll (x86), OnlineFix.dll (x86), SteamOverlay.dll, RelayClient.dl
 Note: castle.exe does NOT import WINMM.dll directly (imports DINPUT8/WINHTTP/D3D9/steam_api).
 winmm.dll may still load via system DLL chain. If not, need version.dll proxy or PE import patch.
 Pure Steam, 4-player online co-op.
+
+## R13-Task 2: Patch and deploy Noita
+Status: done
+AppID: 881100. x86, custom C++ (Lua+SDL2+FMOD), Goldberg (966 exports).
+noita.exe imports WINMM.dll directly — hook mode works.
+Deployed: winmm.dll (x86), OnlineFix.dll (x86), SteamOverlay.dll, RelayClient.dll, relay enabled.
+Noita has limited native MP (mod-based), but patch ensures Steam API hooks work.
