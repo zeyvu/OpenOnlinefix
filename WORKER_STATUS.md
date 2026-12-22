@@ -56,7 +56,10 @@ OnlineFix: Loaded, init complete, GPA hook active.
 Issue: Game crashes (STATUS_FAIL_FAST_EXCEPTION). Both steam_api64.dll (302KB, 1093 exports) and steam_api64_o.dll (298KB, 1069 exports) are Goldberg — original Valve DLL was lost. Game has Ravenswatch.exe.drm_backup + unpacked.exe (DRM already stripped). The crash is a pre-existing deployment issue, not caused by our EOS proxy.
 
 ## R2-Task 4: Analyze RV There Yet
-Status: not started
+Status: done
+Deployed: hook mode + EOS proxy to Ride/Binaries/Win64/ and RedpointEOS/.
+Result: Game runs! 32 hooked, 0 skipped. All vtable patches applied. EOS proxy loaded (651 exports). Watcher found steam_api64.dll (Goldberg, 1078 exports) after 1200ms at Engine path.
+Analysis: Reference 11.9MB OnlineFix64.dll embeds everything — our modular approach (247KB + 246KB EOS proxy) achieves the same result with standard DLLs. No SteamOverlay needed per reference (only OnlineFix64.dll in dlllist). steam_api64.dll at Engine path is already Goldberg.
 
 ## R2-Task 5: Verify all builds
 Status: not started
