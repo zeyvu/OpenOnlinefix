@@ -542,3 +542,15 @@ Updated README.md:
 - Ravenswatch status updated (relay now configured)
 - Bread & Fred note updated (rebuilt with short-jmp)
 All changes committed and pushed.
+
+---
+
+# Round 12
+
+## R12-Task 1: Build PlayFab anonymous auth bypass
+Status: done
+Created build_playfab_bypass.py: generates PlayFabBypass.dll (156 KB) using Mono embedding API.
+Hooks PlayFabClientAPI.LoginWithSteam at JIT level, redirects to LoginWithCustomID with device-unique ID.
+Background thread waits for Mono domain + PlayFab assembly to load, then patches JIT-compiled method.
+Uses same approach as PhotonAuthBypass.dll (Mono embedding + 14-byte absolute JMP hook).
+Build output: build/PlayFabBypass.dll (156,160 bytes)
