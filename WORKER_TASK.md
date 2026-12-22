@@ -59,10 +59,44 @@ The GUI auto-patcher is now fully scan-based. It detects CSteamworks, System.Nat
 4. Check if DRG needs mod.io auth (`ModIOAuth.exe` in reference patch at `other-ofme-games/deeprockgalactic/`)
 5. Compare reference OnlineFix64.dll exports with ours — reference is 11.9MB vs our 253KB
 
-## Task 6: Commit and push
+## Task 6: Patch remaining downloaded games
 
-1. Update WORKER_STATUS.md
-2. Update README.md game count (now 29+ games)
+Check `C:\Games\` for these and patch any that exist:
+- Dome Keeper: Godot + GodotSteam, AppID 1637320
+- Barotrauma: Custom engine, Steamworks.NET, AppID 602960
+- Grounded: UE4 + Xbox GDK + PlayFab, AppID 962130
+- Crawl: Custom engine, pure Steam, AppID 293780
+
+For each: find EXE, detect arch, deploy winmm + OnlineFix + config.
+
+## Task 7: Rebuild and redeploy to ALL games with latest DLL
+
+The OnlineFix DLL and winmm proxy have been updated many times. Make sure ALL installed games have the latest build:
+1. Run `python -I build_onlinefix.py` to get fresh x64 and x86 builds
+2. Run `python -I build_winmm_proxy.py` to get fresh winmm proxies
+3. For EVERY game folder in `C:\Games\*\steamapps\common\*`, check if our patch files exist and redeploy with latest versions
+4. Clear old `onlinefix.log` files so we get fresh logs on next launch
+
+## Task 8: Core Keeper ReadDirR fix
+
+Core Keeper still has 4 NullRefs in FileSystemEntry.Initialize from System.Native ReadDirR.
+1. Read `build_system_native.py` — the DirectoryEntry struct alignment may be wrong
+2. The struct should be: `{ char* Name; int32 NameLength; int32 InodeType; }` — verify padding
+3. Fix NULL handling: if `readdir_r` returns NULL entry, return -1 (EOF) not error
+4. Rebuild and deploy to Core Keeper at `C:\Games\corekeeper\steamapps\common\Core_Keeper`
+
+## Task 9: PlayFab LoginWithCustomID bypass research
+
+Raft, Valheim, RoR2, Grounded all use PlayFab with LoginWithSteam that rejects Goldberg tickets.
+1. Read PlayFab.dll managed exports (it's .NET) — find LoginWithSteam and LoginWithCustomID methods
+2. Research: can we hook the HTTP layer to change the auth method?
+3. Document findings in `docs/PLAYFAB_BYPASS.md`
+4. If possible, build a managed DLL that patches PlayFab calls at runtime
+
+## Task 10: Commit and push
+
+1. Update WORKER_STATUS.md with ALL results
+2. Update README.md — add new games, update game count
 3. `git pull --rebase origin main && git push`
 
 ---
