@@ -169,5 +169,31 @@ Updated gui.py KNOWN_GAMES: added The Forest (242760), Overcooked 2 (728880), Co
 Updated README.md: Defilade moved to "Online confirmed" (relay lobbies work), The Forest and Core Keeper added to "Launches and hooks work", Overcooked 2 to "Single-player patched", Phasmophobia updated with crash status. Total: 8 online confirmed, 8 hooks working, 6 single-player.
 
 ## R4-Task 7: Push to GitHub
+Status: done
+Pushed 6 commits (a50ec94..4402788) to origin/main.
+All Round 4 tasks complete.
+
+---
+
+# Round 5 Tasks
+
+## R5-Task 1: Scan ALL reference patches — comparison table
+Status: done
+Scanned all 16 reference patches in other-ofme-games/.
+Created docs/REFERENCE_PATCH_COMPARISON.md with comprehensive comparison table.
+Key findings: all reference OnlineFix DLLs are 7-13 MB (ours 248 KB), all use [Hashes] integrity checks, none have DelayFakeAppId, PEAK uses GDK not Steam, Bodycam has EOSAuthWrapper with DeviceIdAuth.
+
+## R5-Task 2: Create steam_settings templates
 Status: not started
-- Tested on Lethal Company (Unity Mono, Goldberg) and R.E.P.O (Photon PUN)
+
+## R5-Task 3: Improve deploy_game.py
+Status: not started
+
+## R5-Task 4: Document all game results
+Status: not started
+
+## R5-Task 5: Add GDK stub support
+Status: not started
+
+## R5-Task 6: Commit and push
+Status: not started
