@@ -621,3 +621,12 @@ AppID: 881100. x86, custom C++ (Lua+SDL2+FMOD), Goldberg (966 exports).
 noita.exe imports WINMM.dll directly — hook mode works.
 Deployed: winmm.dll (x86), OnlineFix.dll (x86), SteamOverlay.dll, RelayClient.dll, relay enabled.
 Noita has limited native MP (mod-based), but patch ensures Steam API hooks work.
+
+## R13-Task 3: Patch and deploy Satisfactory
+Status: done
+AppID: 526870. UE5 x64, Goldberg (1059 exports), EOS SDK (670 exports, 19.2MB original).
+Game exe: Engine/Binaries/Win64/FactoryGameSteam-Win64-Shipping.exe
+steam_api64.dll: Engine/Binaries/ThirdParty/Steamworks/Steamv157/Win64/
+Deployed: winmm.dll (x64) + OnlineFix64.dll + SteamOverlay64.dll + RelayClient64.dll to Engine/Binaries/Win64/
+EOS proxy: backed up original (19.2MB), deployed our proxy (251KB, forwards to _o.dll)
+Satisfactory has dedicated servers — our patch should enable server browsing via relay.
