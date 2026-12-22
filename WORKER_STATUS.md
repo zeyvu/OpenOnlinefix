@@ -184,7 +184,10 @@ Created docs/REFERENCE_PATCH_COMPARISON.md with comprehensive comparison table.
 Key findings: all reference OnlineFix DLLs are 7-13 MB (ours 248 KB), all use [Hashes] integrity checks, none have DelayFakeAppId, PEAK uses GDK not Steam, Bodycam has EOSAuthWrapper with DeviceIdAuth.
 
 ## R5-Task 2: Create steam_settings templates
-Status: not started
+Status: done
+Created templates/steam_settings/ with: steam_appid.txt, account_name.txt, language.txt, configs.app.ini, configs.user.ini.
+Created templates/README.md documenting the template files and per-game notes.
+No reference patches include steam_settings/ — original OnlineFix handles Goldberg config internally.
 
 ## R5-Task 3: Improve deploy_game.py
 Status: not started
