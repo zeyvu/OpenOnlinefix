@@ -1,83 +1,37 @@
-# Worker Round 15 Task Brief
+# Round 16 — Worker Task
 
-## Context
-Project: `D:\ooo\decompiled\python_reconstruction`
-GitHub: https://github.com/zeyvu/OpenOnlinefix
+## Task 1: Analyze Reference Patches for DelayFakeAppId
+- Check how reference OnlineFix handles AppID faking for games that crash with Spacewar (480)
+- Run `strings` on these reference DLLs and grep for delay/appid/fake/switch:
+  - `other-ofme-games/defilade/OnlineFix64.dll`
+  - `other-ofme-games/heartsofiron4/OnlineFix64.dll`
+  - `other-ofme-games/stardewvalley/OnlineFix64.dll`
+  - `other-ofme-games/valheim/OnlineFix64.dll`
+- Check if any reference OnlineFix.ini files use `DelayFakeAppId > 0`
+- Document how reference OnlineFix handles delayed AppID switching
 
-### Current State
-- 32 games installed (new: Human Fall Flat, Golf With Your Friends, Palworld incoming)
-- Relay server built (`tools/relay_server.py`) in R14
-- Log verbosity fixed, hook counting added, game status audited
-- PlayFab Harmony bypass researched — LoginWithCustomID approach documented
-- GUI auto-patcher is fully scan-based, detection tested on all 30 games
+## Task 2: Build dinput8.dll Proxy
+- Create `build_dinput8_proxy.py` similar to `build_winmm_proxy.py` but for dinput8.dll
+- Get exports from `C:\Windows\SysWOW64\dinput8.dll` (x86) and `C:\Windows\System32\dinput8.dll` (x64)
+- Forward all exports to real dinput8.dll (renamed `dinput8_o.dll`)
+- DllMain: set SteamAppId, read dlllist.txt, load DLLs (same as winmm proxy)
+- Support both x86 and x64 via `--x86` flag
+- Test compile both architectures
 
-### New Games to Patch
-- `C:\Games\humanfallflat\steamapps\common\Human_Fall_Flat\` — Human.exe (Unity, Steam P2P)
-- `C:\Games\golfwithyourfriends\steamapps\common\Golf_With_Your_Friends\` — Golf With Your Friends.exe (Unity, Steam networking)
+## Task 3: Analyze version.dll as Universal Proxy
+- version.dll is loaded by almost every Windows program (~17 exports)
+- Get exports from `C:\Windows\System32\version.dll` and `SysWOW64\version.dll`
+- Check which problem games import version.dll: Castle Crashers, Noita, Human Fall Flat, Barotrauma
+- If most import it, create `build_version_proxy.py`
 
----
+## Task 4: Update GUI Auto-Detection
+- In `gui.py`, update `detect_injection_method()` to handle games that don't import winmm.dll
+- Check PE imports for winmm.dll first, then dinput8.dll, then version.dll
+- Set proxy DLL name based on what the game imports
+- DO NOT change overall GUI structure or add new buttons
 
-## Task 1: Patch Human Fall Flat
+## Task 5: Document Findings
+- Create `docs/PROXY_SELECTION.md` with proxy DLL selection guide
+- Include DelayFakeAppId findings from Task 1
 
-1. Run detection on `C:\Games\humanfallflat\steamapps\common\Human_Fall_Flat\Human.exe`
-2. Build required DLLs for detected arch/method
-3. Deploy patch files to game directory
-4. Check `onlinefix.log` for hook count and errors
-5. Add to APPID_CACHE in gui.py if AppID not already there
-
-## Task 2: Patch Golf With Your Friends
-
-1. Run detection on `C:\Games\golfwithyourfriends\steamapps\common\Golf_With_Your_Friends\Golf With Your Friends.exe`
-2. Build required DLLs for detected arch/method
-3. Deploy patch files to game directory
-4. Check `onlinefix.log` for hook count and errors
-5. Add to APPID_CACHE in gui.py if AppID not already there
-
-## Task 3: Test relay server with patched games
-
-1. Start `python tools/relay_server.py` on port 1337
-2. Update OnlineFix.ini in a few patched games to use `Server=127.0.0.1` `Port=1337` `Enabled=1`
-3. Launch one game and check if relay connects (look for "CONNECTED and registered" in onlinefix.log)
-4. If relay doesn't connect, debug the protocol mismatch between RelayClient DLL and relay_server.py
-5. Document results in WORKER_STATUS.md
-
-## Task 4: Redeploy all games with improved DLLs
-
-R14 improved logging and hooks. Rebuild and redeploy to ALL games in C:\Games\:
-1. Build OnlineFix64.dll, OnlineFix.dll (x86), winmm_x64.dll, winmm_x86.dll, RelayClient64.dll, RelayClient.dll
-2. For each game that has our patch deployed (has OnlineFix.ini), redeploy the new DLLs
-3. Skip games that don't have our patch (no OnlineFix.ini = not patched)
-4. Log which games were updated
-
-## Task 5: Implement PlayFab Harmony bypass
-
-Based on R14 research, implement the actual bypass:
-1. Build the Harmony-based managed DLL that redirects `LoginWithSteam` -> `LoginWithCustomID`
-2. Test on Core Keeper (`C:\Games\corekeeper\steamapps\common\Core_Keeper\`) — it uses PlayFab + Facepunch
-3. If Harmony DLL injection via Mono doorstep works, integrate into deploy flow
-4. If not, document what's blocking and alternative approaches
-5. Update `docs/PLAYFAB_BYPASS.md`
-
-## Task 6: Fix remaining game issues
-
-Check `docs/GAME_STATUS.md` and fix what you can:
-1. Raft — redeploy with latest DLLs, check if PlayFab bypass helps
-2. R.E.P.O — Photon auth still fails, check if DelayFakeAppId helps
-3. Core Keeper — check System.Native + Facepunch dllmap + PlayFab status
-4. DRG — still black screen, check if it's a Goldberg config issue at Engine path
-
-## Task 7: Commit and push
-
-1. Update WORKER_STATUS.md with all results
-2. Update README.md game count
-3. Update docs/GAME_STATUS.md with new games
-4. `git pull --rebase origin main && git push`
-
----
-
-## Rules
-- Do NOT modify `gui.py` — coordinator only (EXCEPT adding to APPID_CACHE dict)
-- Do NOT auto-launch games (deploy only, user tests)
-- Write status to `WORKER_STATUS.md` after each task
-- Pull before push: `git pull --rebase origin main`
-- Commit message format: `R15-Task N: description`
+Write summary to this file when done.
