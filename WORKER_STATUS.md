@@ -894,3 +894,41 @@ This is EXACTLY our approach in PlayFabHarmonyBypass.dll (R15-Task 5)! Key diffe
 - Ours: compiles against game's existing 0Harmony.dll
 - Both use same Harmony Prefix on LoginWithSteam → LoginWithCustomID redirect
 - Both use SteamID as CustomId for anonymous PlayFab auth
+
+## R17-Task 2: Analyze Bread and Fred Reference Patch
+Status: done
+Reference patch structure:
+- x86 Unity Mono game, AppID 1607680
+- winmm.dll hook mode → SteamOverlay32.dll + OnlineFix.dll (x86)
+- Two copies of steam_api.dll: root (Goldberg, 1019 exports) + Plugins/x86/ (also Goldberg, 1019 exports)
+- No PlayFab/EOS/Photon — pure Steam networking
+- Simple patch: just hook mode + Goldberg
+- Has [Hashes] section with integrity check (key 1337 = special)
+- Game installed at C:/Games/breadandfred/steamapps/common/Bread__Fred/
+- Already patched by us in R12 (EOS proxy + relay), dlllist.txt: 34 hooks, some skipped pre-short-jmp
+- Reference is minimal — no extra DLLs or config needed beyond our standard deployment
+
+## R17-Task 3: Decompile Valheim Custom.dll PlayFab Bypass
+Status: done
+Full decompilation saved to docs/valheim_custom_decompiled.cs.
+Decoded obfuscated strings (XOR i^0xAA):
+- String[1] = "winhttp.dll" (unused reference)
+- String[2] = "OnlineFix.lib.0Harmony.dll" (embedded resource name)
+- String[3] = "LoginWithSteam" (target method)
+- String[6] = "ua.onlinefix" (Harmony ID)
+- String[7] = "Prefix" (patch method name)
+
+Reference vs Our approach comparison:
+| Aspect | Reference Custom.dll | Our PlayFabBypass.cs |
+|--------|---------------------|---------------------|
+| Method | Harmony Prefix intercept | Polling + direct API call |
+| Timing | Intercepts actual LoginWithSteam call | Races to call LoginWithCustomID before game |
+| CustomId | SteamUser.GetSteamID() | MachineName+UserName hash |
+| Fallback | MessageBox + exit on failure | LoginWithAndroidDeviceID, then fake login |
+| Dependencies | Embeds 0Harmony.dll as resource | Requires game's 0Harmony.dll or native Mono hook |
+| Complexity | ~50 lines effective | ~300 lines with fallbacks |
+
+The reference Harmony Prefix approach is superior — it intercepts the exact call point.
+Our PlayFabHarmonyBypass.dll (R15) already matches this approach (Harmony Prefix on LoginWithSteam).
+Both should work for Raft: Raft has PlayFab.dll (managed) with LoginWithSteam/LoginWithCustomID methods.
+Key adaptation for Raft: needs 0Harmony.dll deployed (Raft doesn't ship with it — must embed or bundle).
