@@ -17,7 +17,9 @@ Output: build/Custom.dll (5,632 bytes, managed C# assembly), build/PlayFabHelper
 Notes: PlayFab.dll is a managed assembly (no native exports), so built managed code injection bypass instead of native proxy. Both components compile. Documented in docs/PLAYFAB_BYPASS.md.
 
 ## Task 3: OnlineFix Improvements
-Status: not started
+Status: done
+Build result: compiles (247,808 bytes, 44 exports)
+Notes: Added ISteamApps vtable hooks (slots 2,3,4,7,10,12), ISteamUser UserHasLicenseForApp (slot 19), timing fix for early vtable patching during SteamAPI_Init.
 
 ## Task 4: GUI Improvements
 Status: not started
