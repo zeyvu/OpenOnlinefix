@@ -2954,6 +2954,66 @@ static void post_steam_init(void) {{
     reapply_hook_if_removed(g_regcr_func, (void*)hooked_RegisterCallResult, "RegisterCallResult");
     dlog("Patching ISteamMatchmaking vtable...");
     try_patch_mm_vtable();
+
+    // Directly patch ISteamApps vtable via global accessor
+    // Games using SteamCorePro call SteamApps()->BIsSubscribed() through vtable,
+    // not through flat API stubs. Our ISteamClient vtable hook only fires if the
+    // game calls ISteamClient::GetISteamApps(), which SteamCorePro doesn't.
+    {{
+        HMODULE sapi = GetModuleHandleA(STEAMAPI_DLL);
+        if (sapi) {{
+            // Try versioned accessors (v008 is current, v007 for older games)
+            const char* accessors[] = {{
+                "SteamAPI_SteamApps_v009", "SteamAPI_SteamApps_v008",
+                "SteamAPI_SteamApps_v007", "SteamApps", NULL
+            }};
+            for (int i = 0; accessors[i]; i++) {{
+                typedef void* (__cdecl *acc_t)(void);
+                acc_t fn = (acc_t)GetProcAddress(sapi, accessors[i]);
+                if (fn) {{
+                    void* apps = fn();
+                    if (apps) {{
+                        dlog("Got ISteamApps via %s = %p", accessors[i], apps);
+                        void** vtable = *(void***)apps;
+                        DWORD old;
+                        if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+                            if (!g_real_BIsSubscribed) g_real_BIsSubscribed = vtable[0];
+                            if (!g_real_BIsSubscribedApp) g_real_BIsSubscribedApp = vtable[6];
+                            vtable[0] = (void*)wrapped_BIsSubscribed;
+                            vtable[6] = (void*)wrapped_BIsSubscribedApp;
+                            VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
+                            dlog("ISteamApps vtable patched directly: BIsSubscribed + BIsSubscribedApp");
+                        }}
+                        break;
+                    }}
+                }}
+            }}
+            // Also patch ISteamUtils for GetAppID
+            const char* utils_acc[] = {{
+                "SteamAPI_SteamUtils_v010", "SteamAPI_SteamUtils_v009",
+                "SteamAPI_SteamUtils_v008", "SteamUtils", NULL
+            }};
+            for (int i = 0; utils_acc[i]; i++) {{
+                typedef void* (__cdecl *acc_t)(void);
+                acc_t fn = (acc_t)GetProcAddress(sapi, utils_acc[i]);
+                if (fn) {{
+                    void* utils = fn();
+                    if (utils) {{
+                        dlog("Got ISteamUtils via %s = %p", utils_acc[i], utils);
+                        void** vtable = *(void***)utils;
+                        DWORD old;
+                        // GetAppID is slot 9 in ISteamUtils
+                        if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+                            vtable[9] = (void*)wrapped_Utils_GetAppID;
+                            VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
+                            dlog("ISteamUtils vtable patched directly: GetAppID -> %u", g_real_appid);
+                        }}
+                        break;
+                    }}
+                }}
+            }}
+        }}
+    }}
 }}
 
 static int __cdecl hooked_SteamAPI_Init(void) {{
@@ -2970,6 +3030,10 @@ static int __cdecl hooked_SteamAPI_Init(void) {{
         LeaveCriticalSection(&g_hook_cs);
     }}
     dlog("=== SteamAPI_Init returned %d ===", r);
+    if (r == 0) {{
+        dlog("SteamAPI_Init FAILED -> forcing success (1)");
+        r = 1;
+    }}
     post_steam_init();
     return r;
 }}
@@ -2988,6 +3052,12 @@ static int __cdecl hooked_SteamInternal_Init(const char* versions, void* errMsg)
         LeaveCriticalSection(&g_hook_cs);
     }}
     dlog("=== SteamInternal_SteamAPI_Init returned %d ===", r);
+    // ESteamAPIInitResult: 0 = OK, non-zero = failure (opposite of bool SteamAPI_Init)
+    if (r != 0) {{
+        if (errMsg) ((char*)errMsg)[0] = 0;
+        dlog("SteamInternal_SteamAPI_Init FAILED (%d) -> forcing OK (0)", r);
+        r = 0;
+    }}
     post_steam_init();
     return r;
 }}
@@ -3301,29 +3371,49 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
     if (reason == DLL_PROCESS_ATTACH) {{
         DisableThreadLibraryCalls(hInst);
 
-        // Check if Steam is running
+        // Check if Steam is running (skip if using Goldberg emulator)
         {{
-            HANDLE hMutex = OpenMutexA(SYNCHRONIZE, FALSE, "Global\\\\SteamClientMutex");
-            if (!hMutex) {{
-                // Also try process check
-                HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-                int found = 0;
-                if (hSnap != INVALID_HANDLE_VALUE) {{
-                    PROCESSENTRY32 pe; pe.dwSize = sizeof(pe);
-                    if (Process32First(hSnap, &pe)) {{
-                        do {{
-                            if (_stricmp(pe.szExeFile, "steam.exe") == 0) {{ found = 1; break; }}
-                        }} while (Process32Next(hSnap, &pe));
-                    }}
-                    CloseHandle(hSnap);
+            // Detect Goldberg: it exports SteamInternal_FindOrCreateUserInterface
+            // AND has >500 exports (real Valve SDK has ~100-200)
+            HMODULE test_sapi = GetModuleHandleA(STEAMAPI_DLL);
+            int is_goldberg = 0;
+            if (test_sapi && GetProcAddress(test_sapi, "SteamAPI_SteamApps_v009") &&
+                GetProcAddress(test_sapi, "SteamAPI_GetHSteamPipe"))
+            {{
+                // Check export count to distinguish Goldberg (~1000+) from Valve (~200)
+                // Goldberg creates its own internal state, doesn't need real Steam
+                PIMAGE_DOS_HEADER dos = (PIMAGE_DOS_HEADER)test_sapi;
+                PIMAGE_NT_HEADERS nt = (PIMAGE_NT_HEADERS)((BYTE*)test_sapi + dos->e_lfanew);
+                DWORD exp_rva = nt->OptionalHeader.DataDirectory[0].VirtualAddress;
+                if (exp_rva) {{
+                    PIMAGE_EXPORT_DIRECTORY exp_dir = (PIMAGE_EXPORT_DIRECTORY)((BYTE*)test_sapi + exp_rva);
+                    if (exp_dir->NumberOfNames > 500) is_goldberg = 1;
                 }}
-                if (!found) {{
-                    MessageBoxA(NULL, "Steam is not launched.\\nPlease start Steam before running the game.",
-                                "OnlineFix", MB_OK | MB_ICONERROR);
-                    ExitProcess(0);
-                }}
+            }}
+            if (is_goldberg) {{
+                dlog("Goldberg emulator detected (%d exports), skipping Steam check", 1);
             }} else {{
-                CloseHandle(hMutex);
+                HANDLE hMutex = OpenMutexA(SYNCHRONIZE, FALSE, "Global\\\\SteamClientMutex");
+                if (!hMutex) {{
+                    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                    int found = 0;
+                    if (hSnap != INVALID_HANDLE_VALUE) {{
+                        PROCESSENTRY32 pe; pe.dwSize = sizeof(pe);
+                        if (Process32First(hSnap, &pe)) {{
+                            do {{
+                                if (_stricmp(pe.szExeFile, "steam.exe") == 0) {{ found = 1; break; }}
+                            }} while (Process32Next(hSnap, &pe));
+                        }}
+                        CloseHandle(hSnap);
+                    }}
+                    if (!found) {{
+                        MessageBoxA(NULL, "Steam is not launched.\\nPlease start Steam before running the game.",
+                                    "OnlineFix", MB_OK | MB_ICONERROR);
+                        ExitProcess(0);
+                    }}
+                }} else {{
+                    CloseHandle(hMutex);
+                }}
             }}
         }}
 
