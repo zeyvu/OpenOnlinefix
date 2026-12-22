@@ -83,6 +83,9 @@ APPID_CACHE = {
     "satisfactory": (526870, "hook", "UE5 x64, EOS SDK, dedicated servers"),
     "human fall flat": (477160, "hook", "Unity, Steam P2P networking"),
     "human: fall flat": (477160, "hook", "Unity, Steam P2P networking"),
+    "humanfallflat": (477160, "hook", "Unity x86 Mono, Steam P2P networking"),
+    "golf with your friends": (431240, "hook", "Unity IL2CPP x64, pure Steam, Steamworks.NET"),
+    "golfwithyourfriends": (431240, "hook", "Unity IL2CPP x64, pure Steam, Steamworks.NET"),
 }
 
 

@@ -742,3 +742,10 @@ UnityPlayer.dll imports WINMM → hook mode works.
 steam_api.dll already Goldberg (842 exports).
 Deployed: winmm.dll, OnlineFix.dll (201,728 bytes), SteamOverlay.dll, steam_settings/, OnlineFix.ini.
 AppID 477160 already in APPID_CACHE.
+
+## R15-Task 2: Patch Golf With Your Friends
+Status: done
+Game: x64 Unity IL2CPP, pure Steam (Steamworks.NET, no PlayFab/EOS/Photon).
+steam_api64.dll already Goldberg (1069 exports).
+Deployed: winmm.dll (175,104), OnlineFix64.dll (250,368), SteamOverlay64.dll, steam_settings/.
+AppID 431240, added to APPID_CACHE + humanfallflat alias.
