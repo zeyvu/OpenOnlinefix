@@ -113,11 +113,38 @@ Comprehensive results from all games tested with OpenOnlineFix.
 |---------|-------|--------|
 | None (pure Steam) | 12 | All work |
 | EOS | 3 | Proxy built, intercepting EOS_Platform_Create |
-| Photon PUN | 3 | 2 work (Content Warning, R.E.P.O), 1 crashes (Phasmophobia IL2CPP) |
+| Photon PUN | 3 | All hook, R.E.P.O has CustomAuthenticationFailed, Phasmophobia has Unity Cloud auth failure |
 | PlayFab | 3 | Managed bypass built, auth rejection on Spacewar tickets |
 | GodotSteam | 1 | Works via relay lobbies |
 | Vivox | 1 | Voice chat in Phasmophobia, not yet tested |
 | Xbox GDK | 1 | Not compatible, needs dedicated proxy |
+
+## Automated Test Results (Round 7)
+
+Run via `python -I test_all_games.py --log-only` on 2026-12-22:
+
+| Game | Installed | Log Status | Goldberg | Hooks |
+|------|-----------|------------|----------|-------|
+| Moon Sweepers | Yes | OK | No | 8 |
+| Stardew Valley | Yes | No log | - | - |
+| Teardown | Yes | No log | - | - |
+| Terraria | Yes | OK | Yes (6cb) | 10 |
+| Lethal Company | Yes | OK | Yes (6cb) | 10 |
+| R.E.P.O | Yes | OK | Yes (6cb) | 10 |
+| Defilade | Yes | OK | No | 10 |
+| Core Keeper | Yes | OK | Yes (6cb) | 10 |
+| Phasmophobia | Yes | OK | Yes (6cb) | 14 |
+| Ravenswatch | Yes | OK | No | 17 |
+| RV There Yet | Yes | OK | No | 32 |
+| Gamble With Friends | Yes | OK | No | 10 |
+| Necesse | Yes | OK | No | 10 |
+| Factorio | Yes | OK | No | 10 |
+| Project Zomboid | Yes | OK | No | 3 |
+| Hearts of Iron IV | Yes | OK | No | 9 |
+| The Forest | Yes | OK | Yes (2cb) | 6 |
+
+**15/17 installed games show OK status with working hooks.**
+Stardew Valley and Teardown: no log (need redeploy or proxy mode doesn't generate onlinefix.log).
 
 ## Known Issues
 

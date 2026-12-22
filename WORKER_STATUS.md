@@ -292,7 +292,11 @@ mono_get/set_field_value, mono_interop_init, mono_interop_attach_thread.
 Created docs/MONO_INTEROP.md with API reference and usage example.
 
 ## R7-Task 4: Improve test_all_games.py
-Status: not started
+Status: done
+Added Goldberg detection, callback hook count, auth failure parsing.
+Added --deploy-first flag. Fixed game directory search (C:\Games\<name>\steamapps\common\).
+Added underscore variant matching for folder names.
+Log-only test: 17/21 installed, 15/17 OK with hooks. Updated GAME_RESULTS.md.
 
 ## R7-Task 5: Document Third-Party Auth Patterns
 Status: not started

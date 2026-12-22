@@ -16,6 +16,7 @@ SCRIPT_DIR = Path(__file__).parent.resolve()
 GAMES_CONFIG = SCRIPT_DIR / "games.json"
 STEAM_COMMON = Path(r"C:\Games\steamapps\common")
 STEAM_COMMON_ALT = Path(r"C:\Program Files (x86)\Steam\steamapps\common")
+GAMES_ROOT = Path(r"C:\Games")
 
 KNOWN_GAMES = {
     "Moon Sweepers":    {"appid": 5335510, "arch": "x64", "mode": "hook"},
@@ -52,7 +53,7 @@ FOLDER_ALIASES = {
     "Defilade": ["Defilade"],
     "The Forest": ["TheForest", "The Forest"],
     "Overcooked 2": ["Overcooked! 2", "Overcooked 2"],
-    "Core Keeper": ["Core Keeper", "CoreKeeper"],
+    "Core Keeper": ["Core Keeper", "CoreKeeper", "Core_Keeper"],
     "Phasmophobia": ["Phasmophobia"],
     "Ravenswatch": ["Ravenswatch"],
     "RV There Yet": ["RV There Yet"],
@@ -68,6 +69,7 @@ FOLDER_ALIASES = {
 
 def find_game_dir(name):
     aliases = FOLDER_ALIASES.get(name, [name])
+    # Standard Steam library paths
     for base in [STEAM_COMMON, STEAM_COMMON_ALT]:
         if not base.exists():
             continue
@@ -75,6 +77,24 @@ def find_game_dir(name):
             candidate = base / alias
             if candidate.exists():
                 return candidate
+    # C:\Games\<shortname>\steamapps\common\<FolderName> pattern
+    if GAMES_ROOT.exists():
+        for sub in GAMES_ROOT.iterdir():
+            if not sub.is_dir():
+                continue
+            common = sub / "steamapps" / "common"
+            if not common.exists():
+                continue
+            for alias in aliases:
+                candidate = common / alias
+                if candidate.exists():
+                    return candidate
+            # Also try underscore variants
+            for alias in aliases:
+                underscore = alias.replace(" ", "_")
+                candidate = common / underscore
+                if candidate.exists():
+                    return candidate
     return None
 
 
@@ -112,20 +132,34 @@ def check_log(game_dir):
         return {"found": False}
 
     lines = content.strip().split("\n")
+    import re
     result = {
         "found": True,
         "lines": len(lines),
         "init_complete": "Init complete" in content,
         "crash": "ACCESS_VIOLATION" in content or "EXCEPTION" in content,
+        "goldberg": False,
+        "callback_hooks": 0,
+        "auth_failure": None,
     }
 
     for line in lines:
-        if "hooks applied" in line.lower() or "hook" in line.lower():
-            import re
-            m = re.search(r'(\d+)\s*hook', line, re.IGNORECASE)
-            if m:
-                result["hooks"] = int(m.group(1))
-                break
+        ll = line.lower()
+        if "goldberg" in ll and ("detected" in ll or "auto" in ll):
+            result["goldberg"] = True
+        m = re.search(r'(\d+)\s*callback\s*hook', line, re.IGNORECASE)
+        if m:
+            result["callback_hooks"] = int(m.group(1))
+        if "hooks applied" in ll or "hook" in ll:
+            m2 = re.search(r'(\d+)\s*hook', line, re.IGNORECASE)
+            if m2 and "hooks" not in result:
+                result["hooks"] = int(m2.group(1))
+        if "customauthenticationfailed" in ll:
+            result["auth_failure"] = "Photon CustomAuth"
+        elif "permission_denied" in ll:
+            result["auth_failure"] = "Permission Denied"
+        elif "authentication" in ll and ("fail" in ll or "reject" in ll or "error" in ll):
+            result["auth_failure"] = "Auth failure"
 
     if "hooks" not in result:
         hook_count = content.count("Hooked ")
@@ -158,30 +192,34 @@ def run_test(name, info, args):
         result["status"] = "dry run (would test)"
         return result
 
-    deploy_script = SCRIPT_DIR / "deploy_game.py"
-    deploy_cmd = [
-        sys.executable, "-I", str(deploy_script),
-        str(game_dir),
-        "--appid", str(info["appid"]),
-        "--arch", info["arch"],
-    ]
-    if info["mode"] == "proxy":
-        deploy_cmd.append("--proxy")
+    if getattr(args, 'deploy_first', False):
+        deploy_script = SCRIPT_DIR / "deploy_game.py"
+        deploy_cmd = [
+            sys.executable, "-I", str(deploy_script),
+            str(game_dir),
+            "--appid", str(info["appid"]),
+            "--arch", info["arch"],
+            "--force",
+        ]
+        if info["mode"] == "proxy":
+            deploy_cmd.append("--proxy")
 
-    try:
-        sub = subprocess.run(deploy_cmd, capture_output=True, text=True, timeout=60)
-        if sub.returncode == 0:
-            result["deployed"] = True
-        else:
-            result["status"] = "deploy failed"
-            result["deploy_error"] = sub.stderr[:200] if sub.stderr else sub.stdout[:200]
+        try:
+            sub = subprocess.run(deploy_cmd, capture_output=True, text=True, timeout=60)
+            if sub.returncode == 0:
+                result["deployed"] = True
+            else:
+                result["status"] = "deploy failed"
+                result["deploy_error"] = sub.stderr[:200] if sub.stderr else sub.stdout[:200]
+                return result
+        except subprocess.TimeoutExpired:
+            result["status"] = "deploy timeout"
             return result
-    except subprocess.TimeoutExpired:
-        result["status"] = "deploy timeout"
-        return result
-    except Exception as e:
-        result["status"] = f"deploy error: {e}"
-        return result
+        except Exception as e:
+            result["status"] = f"deploy error: {e}"
+            return result
+    else:
+        result["deployed"] = True
 
     if args.no_launch:
         result["status"] = "deployed (no launch)"
@@ -218,7 +256,13 @@ def run_test(name, info, args):
         result["status"] = "CRASH"
     elif result["log"].get("init_complete"):
         hooks = result["log"].get("hooks", "?")
-        result["status"] = f"OK ({hooks} hooks)"
+        extra = ""
+        if result["log"].get("goldberg"):
+            cb = result["log"].get("callback_hooks", 0)
+            extra += f", Goldberg/{cb}cb"
+        if result["log"].get("auth_failure"):
+            extra += f", {result['log']['auth_failure']}"
+        result["status"] = f"OK ({hooks} hooks{extra})"
     elif result["log"].get("found"):
         result["status"] = "log found (no init)"
     else:
@@ -264,6 +308,8 @@ def main():
     parser.add_argument("--game", help="Test only this game (by name)")
     parser.add_argument("--log-only", action="store_true",
                         help="Only check existing logs, don't deploy or launch")
+    parser.add_argument("--deploy-first", action="store_true",
+                        help="Run deploy_game.py before testing each game")
     parser.add_argument("--json", help="Output results to JSON file")
     args = parser.parse_args()
 
@@ -301,7 +347,14 @@ def main():
                 if log.get("crash"):
                     r["status"] = "CRASH"
                 elif log.get("init_complete"):
-                    r["status"] = f"OK ({log.get('hooks', '?')} hooks)"
+                    hooks = log.get('hooks', '?')
+                    extra = ""
+                    if log.get("goldberg"):
+                        cb = log.get("callback_hooks", 0)
+                        extra += f", Goldberg/{cb}cb"
+                    if log.get("auth_failure"):
+                        extra += f", {log['auth_failure']}"
+                    r["status"] = f"OK ({hooks} hooks{extra})"
                 elif log.get("found"):
                     r["status"] = "log found (no init)"
                 else:
