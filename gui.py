@@ -37,7 +37,7 @@ KNOWN_GAMES = {
     "bread & fred": (1607680, "hook", "Unity x86, EOS proxy needed for online"),
     "bread and fred": (1607680, "hook", "Unity x86, EOS proxy needed for online"),
     "factorio": (427520, "hook", "Custom engine, server-side ticket verification"),
-    "defilade": (5246700, "hook", "Godot 4.7, GodotSteam lobby issues"),
+    "defilade": (5246700, "hook", "Godot 4.7, GodotSteam, relay lobbies work, 10/32 hooked"),
     "bodycam": (2406770, "hook", "UE5, EOS + EAC (online incompatible)"),
     "hearts of iron iv": (394360, "proxy", "Clausewitz engine, Paradox launcher"),
     "hearts of iron 4": (394360, "proxy", "Clausewitz engine, Paradox launcher"),
@@ -52,8 +52,15 @@ KNOWN_GAMES = {
     "gamble with your friends": (3892270, "hook", "Spacewar invites, relay confirmed"),
     "necesse": (1169040, "hook", "Java, P2P LAN + Spacewar invites, relay confirmed"),
     "content warning": (2881650, "hook", "Unity, Photon networking"),
-    "phasmophobia": (739630, "hook", "Unity, Photon networking"),
+    "phasmophobia": (739630, "hook", "Unity IL2CPP x64, Photon+Vivox, 32 hooks but ACCESS_VIOLATION crash"),
     "peak": (0, "hook", "Xbox GDK (not Steam), incompatible"),
+    "the forest": (242760, "hook", "Unity Mono x64, pure Steam, 23 hooks, tested OK"),
+    "theforest": (242760, "hook", "Unity Mono x64, pure Steam, 23 hooks, tested OK"),
+    "overcooked 2": (728880, "hook", "Unity x86, pure Steam, Goldberg, 5 hooks (x86 DLL init issue)"),
+    "overcooked! 2": (728880, "hook", "Unity x86, pure Steam, Goldberg, 5 hooks (x86 DLL init issue)"),
+    "overcooked": (728880, "hook", "Unity x86, pure Steam, Goldberg, 5 hooks (x86 DLL init issue)"),
+    "core keeper": (1621690, "hook", "Unity Mono x64, Facepunch+PlayFab, 31 hooks, tested OK"),
+    "corekeeper": (1621690, "hook", "Unity Mono x64, Facepunch+PlayFab, 31 hooks, tested OK"),
 }
 
 

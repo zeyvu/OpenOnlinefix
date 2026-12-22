@@ -164,7 +164,9 @@ GodotSteam lobby error 15 from earlier was likely before relay was enabled.
 Godot games have many tiny Goldberg stubs → need smaller hook technique (5-byte JMP+trampoline) in future.
 
 ## R4-Task 6: Update README + game database
-Status: not started
+Status: done
+Updated gui.py KNOWN_GAMES: added The Forest (242760), Overcooked 2 (728880), Core Keeper (1621690), updated Defilade and Phasmophobia entries.
+Updated README.md: Defilade moved to "Online confirmed" (relay lobbies work), The Forest and Core Keeper added to "Launches and hooks work", Overcooked 2 to "Single-player patched", Phasmophobia updated with crash status. Total: 8 online confirmed, 8 hooks working, 6 single-player.
 
 ## R4-Task 7: Push to GitHub
 Status: not started

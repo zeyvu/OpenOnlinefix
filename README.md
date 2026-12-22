@@ -106,7 +106,7 @@ Enabled=1
 
 ## Tested Games
 
-### Online multiplayer confirmed (6 games)
+### Online multiplayer confirmed (8 games)
 
 | Game | Mode | Arch | Engine | Notes |
 |------|------|------|--------|-------|
@@ -116,6 +116,7 @@ Enabled=1
 | Teardown | Proxy | x64 | Custom | Relay MP, Steamstub DRM, public matches work |
 | Gamble With Your Friends | Hook | x64 | Unity | Spacewar invites, online confirmed |
 | Necesse | Hook | x64 | Java | P2P LAN + Spacewar invites, online confirmed |
+| Defilade | Hook | x64 | Godot 4.7 | GodotSteam, relay lobbies (CreateLobby/RequestLobbyList) |
 
 ### Launches and hooks work (needs MP test)
 
@@ -125,12 +126,15 @@ Enabled=1
 | R.E.P.O | Hook | x64 | Unity Mono | 32/0 skip | Photon PUN, DelayFakeAppId, all vtable patches |
 | Ravenswatch | Proxy | x64 | Custom (FMOD) | 6 callback | EOS proxy (651 exports), Goldberg, vtable patched |
 | RV There Yet | Hook | x64 | UE5 | 32/0 skip | EOS proxy (RedpointEOS), 4 vtable patches |
+| The Forest | Hook | x64 | Unity Mono | 23/0 skip | Pure Steam networking, Goldberg (745 exports) |
+| Core Keeper | Hook | x64 | Unity Mono | 31/0 skip | Facepunch + PlayFab + PlayFabParty, DelayFakeAppId=0 |
 
 ### Single-player patched (launches and plays)
 
 | Game | Mode | Arch | Engine | Notes |
 |------|------|------|--------|-------|
 | Terraria | Proxy | x86 | .NET | ManualDispatch callback patching, Spacewar 480 |
+| Overcooked 2 | Hook | x86 | Unity | Goldberg (690 exports), 5 hooks (x86 DLL init issue) |
 | Bread & Fred | Hook | x64 | Unity + EOS | EOS proxy built, reaches multiplayer lobby |
 | Factorio | Hook | x64 | Custom | Server-side ticket verification blocks relay MP |
 | Project Zomboid | Hook | x64 | Java | Must launch via .bat, not EXE |
@@ -144,13 +148,12 @@ Enabled=1
 | Valheim | PlayFab | Managed bypass built | PlayFab auth rejects Spacewar tickets |
 | Bodycam | EOS + EAC | EOS proxy built, EAC bypass partial | UE5, "Connection to Steam FAILED" |
 | Content Warning | Photon | Skeleton proxy | Unity + Photon PUN |
-| Phasmophobia | Photon | Skeleton proxy | Unity + Photon PUN |
+| Phasmophobia | Photon | 32 hooks but crash | Unity IL2CPP + Photon + Vivox, ACCESS_VIOLATION after init |
 
 ### Not compatible
 
 | Game | Arch | Reason |
 |------|------|--------|
-| Defilade | x64 | GodotSteam lobby error 15 (AccessDenied) |
 | PEAK | x64 | Microsoft GDK (Xbox/MS Store), not Steam |
 
 ## Third-Party Backend Support
