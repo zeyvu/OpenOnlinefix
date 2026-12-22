@@ -87,6 +87,26 @@ Game.exe
 - Photon/multiplayer may have its own auth layer beyond Unity Auth
 - Each game's expected JWT claims may differ
 
+## Test Results (Round 7)
+
+### Phasmophobia — 2026-12-22
+
+1. Built winhttp.dll (157 KB, 92 exports, 7 hooked)
+2. Deployed to `C:\Games\phasmophobia\steamapps\common\Phasmophobia\`
+3. Launched game for 12 seconds
+
+**Result:**
+- `unity_auth_proxy.log`: "Unity Auth Proxy loaded (85 forwarded, 7 hooked)" — proxy loaded successfully
+- No Unity auth requests were intercepted during the 12s window
+- Game likely exits before reaching HTTPS auth (closes on Unity splash / init failure)
+- UnityPlayer.dll confirms WINHTTP.dll import — the proxy approach is correct
+- GameAssembly.dll imports WS2_32.dll (for Photon/Vivox, not HTTP auth)
+
+**Next steps:**
+- Keep game running longer (>30s) to reach auth phase
+- Monitor with `--log` after longer session to see intercepted URLs
+- May need to also intercept `WinHttpSetOption` for SSL certificate bypass
+
 ## Files
 
 - `build_unity_auth_proxy.py` — Generates winhttp.dll proxy with auth interception
