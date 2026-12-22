@@ -484,3 +484,15 @@ Updated README.md with accurate 23-game status table:
 - 2 ❌ blocked (Bodycam, Raft)
 Added new build scripts and docs to project structure.
 Updated third-party backend support table.
+
+---
+
+# Round 11
+
+## R11-Task 1: Rebuild and deploy OnlineFix DLLs to all games
+Status: done
+Rebuilt both x64 (252,928 bytes) and x86 (201,728 bytes) with short-jump trampolines.
+Deployed x64 to: Bread & Fred, Raft, Ravenswatch, RV There Yet, Project Zomboid, R.E.P.O, Phasmophobia (7 games)
+Deployed x86 to: Overcooked 2, Terraria (2 games)
+PEAK not yet patched (no existing OnlineFix64.dll — handled in Task 4).
+Cleared onlinefix.log on all deployed games for fresh logs.
