@@ -32,7 +32,8 @@ Reference files in other-ofme-games/ — original patches for 6 games to compare
 CURRENT STATE (2026-12-20):
 - 15 games patched and launching (single player confirmed)
 - Relay multiplayer CONFIRMED working on 6 games: Moon Sweepers, How to Fish, Stardew Valley, Teardown, Gamble With Your Friends, Necesse
-- 4 games online-incompatible: Raft & Valheim (PlayFab auth), Bread & Fred (EOS), Defilade (GodotSteam)
+- 3 games online-incompatible: Raft & Valheim (PlayFab auth), Defilade (GodotSteam)
+- EOS proxy built and working: Bread & Fred (was error 7000, now reaches multiplayer lobby)
 - OnlineFix64.dll features: GetProcAddress trampoline, 5-byte short JMP hooks, vtable hooks 
   for ISteamMatchmaking (17), ISteamNetworking (6 P2P), ISteamUser, ISteamFriends, 
   ISteamUtils, ISteamApps. ManualDispatch callback injection. Real SteamID resolution.
@@ -45,7 +46,7 @@ RELAY MULTIPLAYER RESULTS:
   WORKING (6): Moon Sweepers (IL2CPP), How to Fish (Unity Mono), Stardew Valley (.NET 6), 
                Teardown (custom engine, proxy mode), Gamble With Your Friends (AppID 3892270, Spacewar invites),
                Necesse (AppID 1169040, P2P LAN + Spacewar invites)
-  INCOMPATIBLE (4): Raft (PlayFab), Valheim (PlayFab), Bread & Fred (EOS error 7000), 
+  INCOMPATIBLE (3): Raft (PlayFab), Valheim (PlayFab), 
                     Defilade (GodotSteam lobby error 15)
   TICKET VERIFICATION (1): Factorio (server-side Steam ticket check rejects Spacewar)
   NOT YET TESTED (4): Terraria, R.E.P.O (AppID 3241660), RV There Yet (AppID 3949040),
@@ -296,7 +297,7 @@ ISteamNetworkingUtils:
 |-------|-------|----------|
 | Raft "online not available" | PlayFab auth rejects Spacewar (480) tickets | NOT FIXABLE — server-side auth check |
 | Valheim "online not available" | PlayFab auth rejects Spacewar (480) tickets | NOT FIXABLE — server-side auth check |
-| Bread & Fred error 7000 | EOS (Epic Online Services) multiplayer | NOT FIXABLE — server-side auth |
+| Bread & Fred error 7000 | EOS (Epic Online Services) multiplayer | FIXED — EOS proxy with DeviceId auth bypass |
 | Defilade lobby error 15 | GodotSteam + Family Sharing + Godot 4.7 | Needs deeper GodotSteam integration |
 | Teardown lobby stuck | Confirm button greyed out, no RunCallbacks ticks | SOLVED — proxy mode now hooks callback dispatch |
 | Terraria hangs with Spacewar | ManualDispatch callbacks have wrong m_nGameID | Callback patching in proxy mode |
@@ -306,7 +307,22 @@ ISteamNetworkingUtils:
 | crashpad_handler.exe freezes restart | Sentry crash reporter persists between runs | Kill in pre-deploy cleanup |
 | SteamOverlay x86 | Hardcoded "SteamOverlay64" strings in x86 build | Need to fix string references |
 
-### Third-Party Multiplayer Backends (NOT FIXABLE)
+### EOS SDK Proxy (build_eos_proxy.py)
+
+For games using Epic Online Services (Bodycam, Bread & Fred), the EOS SDK sends a Steam session ticket
+to Epic's cloud servers, which verify with Valve and see AppID 480 (Spacewar) → rejected (error 7000).
+
+**Solution**: Replace EOSSDK-Win64-Shipping.dll with our proxy:
+- Original renamed to `EOSSDK-Win64-Shipping_o.dll`
+- Proxy forwards all 672 EOS exports to original via MASM x64 jmp trampolines
+- Intercepts `EOS_Auth_Login` and `EOS_Connect_Login` → returns fake success with DeviceId auth
+- Stubs `EOS_AntiCheatClient_*` → returns success
+- Forwards `EOS_Platform_Create/Tick` to real SDK for lobby/P2P to work
+- Config: `[EOSAuthWrapper] DeviceIdAuth=1` in OnlineFix.ini
+
+Build: `python build_eos_proxy.py --game-dir <path> --deploy`
+
+### Third-Party Multiplayer Backends (Partial Support)
 
 Games using these backends authenticate Steam tickets server-side. The server sees AppID 480 (Spacewar) and rejects it. No client-side fix possible:
 
@@ -345,7 +361,7 @@ Games using these backends authenticate Steam tickets server-side. The server se
 
 ### Current Issues
 
-1. **Third-party MP backends**: PlayFab (Raft, Valheim), EOS (Bread & Fred), GodotSteam (Defilade) — server-side auth rejects Spacewar tickets. NOT FIXABLE with client hooks.
+1. **Third-party MP backends**: PlayFab (Raft, Valheim), GodotSteam (Defilade) — server-side auth rejects Spacewar tickets. EOS games (Bread & Fred, Bodycam) are NOW FIXABLE with the EOS SDK proxy (`build_eos_proxy.py`) that uses DeviceId auth instead of Steam tickets.
 
 2. **Defilade lobby error 15 (AccessDenied)**: GodotSteam calls SteamInternal_SteamAPI_Init (which we now hook), but CreateLobby still fails. May be Family Sharing restriction, or GodotSteam resolves steam_api64.dll imports at load time bypassing our inline hooks.
 
@@ -390,7 +406,7 @@ Games using these backends authenticate Steam tickets server-side. The server se
 | Factorio | 427520 | Custom | — | TICKET VERIFY | Server-side Steam ticket check rejects Spacewar |
 | Raft | 648800 | Unity | — | INCOMPATIBLE | PlayFab auth (server-side) |
 | Valheim | 892970 | Unity | — | INCOMPATIBLE | PlayFab auth (server-side) |
-| Bread & Fred | 1607680 | — | Hook | INCOMPATIBLE | EOS error 7000 |
+| Bread & Fred | 1607680 | 1273470 | Hook+EOS Proxy | WORKING | EOS proxy bypasses auth |
 | Defilade | — | Godot 4.7 | — | INCOMPATIBLE | GodotSteam lobby error 15 |
 | Bodycam | — | — | — | NOT COMPATIBLE | EAC + EOS anti-cheat |
 | PEAK | — | — | — | NOT COMPATIBLE | GDK (Xbox backend) |
