@@ -62,4 +62,14 @@ Result: Game runs! 32 hooked, 0 skipped. All vtable patches applied. EOS proxy l
 Analysis: Reference 11.9MB OnlineFix64.dll embeds everything — our modular approach (247KB + 246KB EOS proxy) achieves the same result with standard DLLs. No SteamOverlay needed per reference (only OnlineFix64.dll in dlllist). steam_api64.dll at Engine path is already Goldberg.
 
 ## R2-Task 5: Verify all builds
-Status: not started
+Status: done
+All 13 DLLs compile successfully:
+- OnlineFix64.dll (242KB), OnlineFix.dll (194KB) — Steam interceptor x64/x86
+- winmm_x64.dll (171KB), winmm_x86.dll (147KB) — DLL injector x64/x86
+- SteamOverlay64.dll (148KB), SteamOverlay.dll (124KB) — Overlay placeholder
+- StubDRM64.dll (156KB) — Steamstub bypass
+- EOSSDK-Win64-Shipping.dll (241KB) — EOS proxy (651 exports)
+- Custom.dll (6KB) + PlayFabHelper64.dll (144KB) — PlayFab bypass
+- PhotonCustom.dll (4KB) + PhotonHelper64.dll (144KB) — Photon bypass
+- RelayClient.dll (132KB) — Relay client
+build_all.py, build_eos_proxy.py, build_playfab_proxy.py, build_photon_proxy.py all pass.
