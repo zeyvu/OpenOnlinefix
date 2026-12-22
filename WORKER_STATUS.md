@@ -26,4 +26,6 @@ Status: done
 Notes: Added third-party SDK detection (PlayFab, Photon, EAC, BattlEye, Denuvo), display in GUI log, game database with 28 entries for instant AppID lookup, auto-proxy for .NET already existed.
 
 ## Task 5: Photon Proxy
-Status: not started
+Status: done (skeleton)
+Build result: compiles (PhotonCustom.dll 4,608 bytes, PhotonHelper64.dll 146,944 bytes)
+Notes: No Photon DLLs in reference patches. Built skeleton with managed C# bypass + native helper. Full implementation needs a Photon game to test against.
