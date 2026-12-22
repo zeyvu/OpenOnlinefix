@@ -831,21 +831,51 @@ class PatchBuilderApp:
     def _auto_find_exe(self, game_dir):
         """Auto-find the main game EXE in a directory and set game name."""
         gd = Path(game_dir)
-        exes = list(gd.glob("*.exe"))
-        skip = {"unins000.exe", "UnityCrashHandler64.exe", "UnityCrashHandler32.exe",
-                "crashpad_handler.exe", "dxwebsetup.exe", "vcredist_x64.exe", "vcredist_x86.exe",
-                "dotNetFx40_Full_setup.exe", "dotNetFx40_Full_x86_x64.exe"}
-        skip_prefixes = ("vc_", "vcredist", "dotnetfx", "dxsetup", "ndp", "windowsdesktop")
-        skip_suffixes = ("_setup.exe", "_install.exe", "_redist.exe")
-        candidates = [e for e in exes
-                      if e.name.lower() not in {s.lower() for s in skip}
-                      and not any(e.name.lower().startswith(p) for p in skip_prefixes)
-                      and not any(e.name.lower().endswith(s) for s in skip_suffixes)]
+        skip_names = {"unins000.exe", "unitycrashhandler64.exe", "unitycrashhandler32.exe",
+                      "crashpad_handler.exe", "dxwebsetup.exe", "vcredist_x64.exe",
+                      "vcredist_x86.exe", "dotnetfx40_full_setup.exe",
+                      "dotnetfx40_full_x86_x64.exe", "crashreportclient.exe",
+                      "epicwebhelper.exe", "ue4prereqsetup_x64.exe"}
+        skip_prefixes = ("vc_", "vcredist", "dotnetfx", "dxsetup", "ndp",
+                         "windowsdesktop", "launcher-installer")
+        skip_suffixes = ("_setup.exe", "_install.exe", "_redist.exe",
+                         "bootstrapper.exe")
+
+        def is_skip(name):
+            lo = name.lower()
+            return (lo in skip_names
+                    or any(lo.startswith(p) for p in skip_prefixes)
+                    or any(lo.endswith(s) for s in skip_suffixes))
+
+        # 1) Root-level EXEs
+        candidates = [e for e in gd.glob("*.exe")
+                      if not is_skip(e.name) and e.stat().st_size > 50000]
+
+        # 2) UE4/UE5 pattern: <Game>/Binaries/Win64/<Game>-Win64-Shipping.exe
+        for sub in gd.iterdir():
+            if not sub.is_dir():
+                continue
+            for arch_dir in ("Win64", "Win32"):
+                bin_dir = sub / "Binaries" / arch_dir
+                if bin_dir.is_dir():
+                    for e in bin_dir.glob("*-Shipping.exe"):
+                        if e.stat().st_size > 500000:
+                            candidates.append(e)
+
+        # 3) bin/ subdirectory (Factorio-style: bin/x64/game.exe)
+        for bindir in (gd / "bin" / "x64", gd / "bin" / "x86", gd / "bin"):
+            if bindir.is_dir():
+                for e in bindir.glob("*.exe"):
+                    if not is_skip(e.name) and e.stat().st_size > 100000:
+                        candidates.append(e)
+
         if not candidates:
             return
         candidates.sort(key=lambda e: e.stat().st_size, reverse=True)
         best = candidates[0]
-        self.exe_name.set(best.name)
+        # Store relative path from game_dir so detection finds it
+        rel = best.relative_to(gd)
+        self.exe_name.set(str(rel) if len(rel.parts) > 1 else best.name)
         folder_name = gd.name
         self.game_name.set(folder_name)
         self.real_appid.set("")
