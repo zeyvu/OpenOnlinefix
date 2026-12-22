@@ -941,3 +941,16 @@ Results: 40 games total, 30 patched, 10 unpatched, 17 have reference patches.
 Notable unpatched: Palworld (UE5+EOS), RV There Yet (config issue), Satisfactory (config issue).
 Reference-only (not installed): howtofish.
 New games found in D:\SteamLibrary: A Little To The Left, Neuron Activation, PUKEY_GODDESS_SHOT_TRICK, SUPERHOT, SUPERHOTMCD, Spacewar, Yunyun_Syndrome.
+
+## R17-Task 5: Test Castle Crashers with dinput8 Proxy
+Status: done
+Castle Crashers: x86, imports DINPUT8.dll (not winmm), SteamStub DRM Variant 3.1.
+Steps taken:
+1. Deployed dinput8_x86.dll (131,584 bytes) as dinput8.dll
+2. Ran Steamless: unpacked castle.exe (3.17MB → 2.98MB, .bind section removed)
+3. Backed up original as castle.exe.drm_backup
+4. Fixed steam_appid.txt: 480 → 204360 (Goldberg needs real AppID)
+5. Updated dlllist.txt: SteamOverlay.dll, OnlineFix.dll, RelayClient.dll
+6. Updated relay to 127.0.0.1
+All files deployed. Needs manual launch to test.
+This is the first game using our dinput8 proxy instead of winmm.
