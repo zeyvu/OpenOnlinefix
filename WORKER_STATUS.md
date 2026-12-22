@@ -144,7 +144,14 @@ PlayFab DLLs present (PlayFab.dll, PlayFabMultiplayerSDK.dll, PlayFabParty.dll) 
 Hooks working: all 31 including ManualDispatch callbacks, P2P, achievements.
 
 ## R4-Task 4: Analyze Phasmophobia
-Status: not started
+Status: done (analysis — game crashes)
+AppID: 739630. Unity IL2CPP x64, Photon (compiled into GameAssembly.dll), Vivox voice chat.
+Goldberg in Plugins/x86_64 (1096 exports). Uses SteamAPI_InitFlat (newer flat API).
+Hooks: 32 applied, 0 skipped, Init complete.
+Crash: STATUS_ACCESS_VIOLATION after init — likely IL2CPP calling hooked functions incompatibly.
+IL2CPP compiles C# to native code — unhook/rehook pattern may cause race conditions.
+Uses Steamworks.NET through IL2CPP, not managed Mono.
+Needs investigation: may require proxy mode instead of hook mode for IL2CPP games.
 
 ## R4-Task 5: Study Defilade reference
 Status: not started
