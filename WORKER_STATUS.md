@@ -250,7 +250,12 @@ Modes: --dry-run, --no-launch, --log-only, --game, --json, --wait.
 Tested: dry run shows 2/21 installed, log-only mode works.
 
 ## R6-Task 5: Improve deploy_game.py
-Status: not started
+Status: done
+Added --clean (alias for --restore), --kill (taskkill game process),
+--log (last 20 lines of onlinefix.log), --all (deploy to all known games),
+--arch (force architecture), --proxy (force proxy mode).
+Added kill_game_process() and deploy_all() functions.
+Made game_dir optional for --all mode. Tested --log on Core Keeper.
 
 ## R6-Task 6: Push to GitHub and update README
 Status: not started

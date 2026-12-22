@@ -9,7 +9,11 @@ Usage:
   python -I deploy_game.py "C:/Games/mygame" --appid 12345   # Deploy patch
   python -I deploy_game.py "C:/Games/mygame" --status        # Check patch status + logs
   python -I deploy_game.py "C:/Games/mygame" --restore       # Remove patch
+  python -I deploy_game.py "C:/Games/mygame" --clean         # Same as --restore
   python -I deploy_game.py "C:/Games/mygame" --check         # Check logs only
+  python -I deploy_game.py "C:/Games/mygame" --log           # Show last 20 lines of log
+  python -I deploy_game.py "C:/Games/mygame" --kill           # Kill game process
+  python -I deploy_game.py "C:/Games/mygame" --appid 12345 --all  # Deploy to all known games
 """
 import argparse
 import os
@@ -407,30 +411,113 @@ def check_logs(game_dir):
                 break
 
 
+def kill_game_process(game_dir):
+    gd = Path(game_dir)
+    exe = find_exe(str(gd))
+    if not exe:
+        print(f"[-] No game EXE found to kill")
+        return
+    exe_name = Path(exe).name
+    try:
+        result = subprocess.run(
+            ["taskkill", "/F", "/IM", exe_name],
+            capture_output=True, text=True
+        )
+        if result.returncode == 0:
+            print(f"[+] Killed {exe_name}")
+        else:
+            print(f"[*] {exe_name} not running")
+    except Exception as e:
+        print(f"[-] Failed to kill {exe_name}: {e}")
+
+
+def deploy_all(args):
+    sys.path.insert(0, str(SCRIPT_DIR))
+    try:
+        from gui import KNOWN_GAMES
+    except ImportError:
+        print("[-] Cannot import KNOWN_GAMES from gui.py")
+        return
+
+    seen_appids = set()
+    games = []
+    for name, (appid, mode, notes) in KNOWN_GAMES.items():
+        if appid <= 0 or appid in seen_appids:
+            continue
+        seen_appids.add(appid)
+        games.append((name, appid, mode, notes))
+
+    print(f"[*] Deploying to {len(games)} unique games...")
+    from test_all_games import find_game_dir
+    for name, appid, mode, notes in games:
+        game_dir = find_game_dir(name.title())
+        if not game_dir:
+            print(f"[ ] {name} ({appid}): not installed")
+            continue
+        print(f"\n[*] Deploying: {name} ({appid}) -> {game_dir}")
+        try:
+            cmd = [
+                sys.executable, "-I", str(SCRIPT_DIR / "deploy_game.py"),
+                str(game_dir), "--appid", str(appid), "--force",
+            ]
+            subprocess.run(cmd, timeout=120)
+        except Exception as e:
+            print(f"[-] Failed: {e}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Deploy OpenOnlineFix patch to a game")
-    parser.add_argument("game_dir", help="Path to game directory")
+    parser.add_argument("game_dir", nargs="?", default=".", help="Path to game directory")
     parser.add_argument("--exe", help="Game EXE name (auto-detected if omitted)")
     parser.add_argument("--appid", type=int, help="Steam AppID (auto-searched if omitted)")
     parser.add_argument("--scan", action="store_true", help="Analyze game without deploying")
     parser.add_argument("--status", action="store_true", help="Check if game is patched and show logs")
     parser.add_argument("--restore", action="store_true", help="Remove patch and restore originals")
+    parser.add_argument("--clean", action="store_true", help="Same as --restore")
     parser.add_argument("--check", action="store_true", help="Check logs for errors")
+    parser.add_argument("--log", action="store_true", help="Show last 20 lines of onlinefix.log")
+    parser.add_argument("--kill", action="store_true", help="Kill game process before deploying")
+    parser.add_argument("--all", action="store_true", help="Deploy to ALL known games")
     parser.add_argument("--force", action="store_true", help="Overwrite existing patch files")
     parser.add_argument("--no-build", action="store_true", help="Skip building DLLs")
     parser.add_argument("--relay", help="Relay server address")
     parser.add_argument("--relay-port", default="1337", help="Relay server port")
+    parser.add_argument("--arch", choices=["x86", "x64"], help="Force architecture")
+    parser.add_argument("--proxy", action="store_true", help="Force proxy mode")
     args = parser.parse_args()
+
+    if args.all:
+        deploy_all(args)
+        return
 
     game_dir = Path(args.game_dir).resolve()
     if not game_dir.exists():
         print(f"[-] Game directory not found: {game_dir}")
         sys.exit(1)
 
-    if args.restore:
+    if args.restore or args.clean:
         print(f"[*] Restoring: {game_dir}")
         restore(str(game_dir))
         return
+
+    if args.log:
+        log_path = game_dir / "onlinefix.log"
+        if not log_path.exists():
+            for lp in game_dir.rglob("onlinefix.log"):
+                log_path = lp
+                break
+        if log_path.exists():
+            lines = log_path.read_text(errors='replace').splitlines()
+            tail = lines[-20:] if len(lines) > 20 else lines
+            print(f"=== {log_path} ({len(lines)} lines, showing last {len(tail)}) ===")
+            for line in tail:
+                print(f"  {line}")
+        else:
+            print(f"[-] No onlinefix.log found in {game_dir}")
+        return
+
+    if args.kill:
+        kill_game_process(game_dir)
 
     if args.check:
         print(f"[*] Checking logs: {game_dir}")
