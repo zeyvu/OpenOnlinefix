@@ -1,81 +1,92 @@
-# Worker Task Brief — Round 9
+# Worker Round 10 Task Brief
 
 ## Context
-Round 8 complete. Games still have issues despite fixes:
+Project: `D:\ooo\decompiled\python_reconstruction`
+GitHub: https://github.com/zeyvu/OpenOnlinefix
 
-1. **The Forest** — Still shows "run Steam first" even though RestartAppIfNecessary is hooked and log confirms it fires. Goldberg may be failing SteamAPI_Init, or steam_appid.txt mismatch.
+### Latest Progress
+- The Forest MP CONFIRMED — fix was CSteamworks.dll hook (game calls RestartAppIfNecessary through native wrapper, not steam_api64 directly)
+- Lethal Company MP confirmed earlier
+- 9 games with confirmed MP, 6 games that launch/hook but need fixes
+- Core Keeper still crashes (ReadDirR struct alignment in System.Native.dll)
+- Many games skip hooks ("function too small for 14-byte hook") — Raft has 1 hooked / 16 skipped, Valheim same
 
-2. **Core Keeper** — Gets past System.Native crash but NullReferenceException in `FileSystemEntry.Initialize` during `ReadDirR`. DirectoryEntry struct format wrong. Steam initializes, 14k data blocks load, game crashes during file enumeration.
+### New Games Discovered (all installed)
+- **Raft** (`C:\Games\raft`) — Unity Mono, PlayFab Party networking, already patched (hook mode), 16 skipped hooks
+- **Valheim** (`C:\Games\valheim`) — Unity Mono, PlayFab Party + Xbox GDK, `Splatform.Steam.dll`, already patched, 16 skipped hooks
+- **PEAK** (`C:\Games\peak`) — Unity Mono, Photon PUN + EOS SDK
 
-3. **R.E.P.O** — Photon auth hook installed, need to verify bypass works.
+---
 
-4. **Phasmophobia** — winhttp.dll loads, 401 PERMISSION_DENIED on auth.
+## Task 1: Fix "function too small" hook skips with short-jump trampolines
 
-## RULES
-- Do NOT modify `gui.py` — coordinator owns it
-- Do NOT modify `README.md` — coordinator owns it
-- You ARE allowed to modify `build_onlinefix.py` for Task 1 only
-- You ARE allowed to modify `build_system_native.py` for Task 2 only
-- Always read a file before editing it
-- Commit each task separately with prefix `R9-Task N:`
-- Push all commits at the end
+**Problem**: Many games (Raft, Valheim, etc.) have steam_api64.dll functions that are only 1-6 bytes long (jmp stubs). Our ihook needs 14 bytes (x64) but these functions are too small.
 
-## Tasks
+**Solution**: Implement a 2-byte short-jump trampoline approach:
+1. For functions smaller than HOOK_SIZE (14 bytes), check if there's a code cave nearby (within 127 bytes)
+2. If the function is a simple `jmp` or `call` stub (1-6 bytes), we can use a 2-byte relative jump (`EB xx`) to redirect to a nearby code cave that has our full 14-byte hook
+3. Alternative: use `INT3` padding after the function as the code cave
+4. The minimum hookable size should be 2 bytes (short jump), not 14
 
-### Task 1: Debug The Forest "Run Steam" Error
-RestartAppIfNecessary hook IS installed (log confirms). But game still says "run Steam". Investigate:
+**Files**: `build_onlinefix.py` — modify `fn_size_ok()` and `ihook()` functions
+**Test**: Rebuild and check that Raft/Valheim log shows more hooks installed instead of "SKIPPED"
 
-1. Read `build_onlinefix.py` — check `hooked_RestartAppIfNecessary` returns 0 (false = no restart)
-2. Check The Forest's output_log.txt at `C:\Games\theforest\steamapps\common\The_Forest\TheForest_Data\output_log.txt` or `%USERPROFILE%\AppData\LocalLow\SKS\TheForest\` for Steam errors
-3. Check `steam_appid.txt` in game root — if it says 480 but Goldberg needs 242760, Init may fail
-4. Check OnlineFix.ini: `DelayFakeAppId=1` means env var starts as 242760 then switches to 480. But `steam_appid.txt` may override
-5. If Goldberg Init fails, hook SteamAPI_Init/SteamAPI_InitSafe in Goldberg mode too (force return true)
-6. **Critical**: Check if the "run Steam" message comes from RestartAppIfNecessary or from SteamAPI_Init returning false. Add dlog inside hooked_RestartAppIfNecessary to confirm it actually fires
+## Task 2: Fix Core Keeper ReadDirR DirectoryEntry struct
 
-Game path: `C:\Games\theforest\steamapps\common\The_Forest\`
+**Problem**: `SystemNative_ReadDirR` returns DirectoryEntry in wrong format, causing NullReferenceException in `FileSystemEntry.Initialize`. 4 NullRefs remain during CloudSyncDown and mod file enumeration.
 
-### Task 2: Fix Core Keeper ReadDirR NullRef
-`SystemNative_ReadDirR` returns DirectoryEntry but FileSystemEntry.Initialize crashes. Fix the struct:
-
-The .NET runtime (dotnet/runtime pal_io.c) defines:
+**Expected struct layout** (from .NET runtime source):
 ```c
 struct DirectoryEntry {
-    char*   Name;        // UTF-8 name pointer
-    int32_t NameLength;  // without null terminator  
-    int32_t InodeType;   // DT_REG=8, DT_DIR=4, DT_LNK=10
+    char* Name;        // 8 bytes (pointer to name string)
+    int32_t NameLength; // 4 bytes
+    int32_t InodeType;  // 4 bytes (DT_DIR=4, DT_REG=8, DT_LNK=10, DT_UNKNOWN=0)
 };
 ```
 
-The `result` out-param should point to a `DirectoryEntry` inside the buffer. Check:
-1. Is the struct properly packed? Use `#pragma pack(push, 4)` or natural alignment
-2. Does `Name` point to valid memory that outlives the call? (must be inside buffer)
-3. On EOF, `*result` must be NULL and return 0
-4. On error, return errno value
-5. Test: rebuild, deploy to `C:\Games\corekeeper\steamapps\common\Core_Keeper\`, launch, check Player.log
+**Key issues to investigate**:
+- Alignment/padding between fields
+- Whether Name should be a pointer into the buffer or a pointer to a separately allocated string
+- Whether the buffer parameter is used to store the struct, or just the name
+- Check .NET 8 / .NET 9 runtime source for `Interop.Sys.ReadDirR` and `FileSystemEntry` to get exact struct
 
-### Task 3: Verify R.E.P.O Photon Bypass Actually Works
-1. Check if PhotonAuthBypass.dll is loaded (check onlinefix.log or a separate log)
-2. Launch R.E.P.O, try to go online
-3. Check if CustomAuthenticationFailed error is gone
-4. If still failing: the bypass needs to run BEFORE PhotonNetwork.ConnectUsingSettings. Check timing
-5. Document results in `docs/PHOTON_AUTH_BYPASS.md`
+**Files**: `build_system_native.py`
+**Test**: Deploy to `C:\Games\corekeeper\steamapps\common\Core_Keeper\` (both root and `CoreKeeper_Data/Plugins/x86_64/`). Game should load past the menu without NullRefs.
 
-Game path: `C:\Games\repo\steamapps\common\REPO\`
+## Task 3: Deploy and test Raft with improved hooks
 
-### Task 4: Improve deploy_game.py for Unity 6
-Update `deploy_game.py` to auto-handle Unity 6 games:
-1. Detect Unity 6 (version 6000.x) from globalgamemanagers or boot.config
-2. Auto-build and deploy System.Native.dll when Unity 6 detected
-3. Auto-add `libsteam_api → steam_api64.dll` dllmap when Facepunch.Steamworks.dll exists in Managed/
-4. Auto-add `System.Native → System.Native.dll` dllmap for Windows
+**Prerequisites**: Task 1 complete (short-jump trampolines)
 
-### Task 5: Document Unity 6 Fixes
-Create `docs/UNITY6_SYSTEM_NATIVE.md`:
-- Why Unity 6 needs System.Native.dll on Windows (Mono BCL P/Invoke)
-- Functions implemented (60+)
-- Deployment: game root + Plugins/x86_64/ + Mono dllmap
-- The libsteam_api mapping for Facepunch.Steamworks
-- Known issues (ReadDirR, file enumeration)
+1. Rebuild OnlineFix64.dll with the improved hook system
+2. Deploy to `C:\Games\raft\steamapps\common\Raft\`
+3. Delete old `onlinefix.log`
+4. Launch game (let user click through launcher), check log
+5. Verify more hooks are installed (should be >1 now)
+6. Check if game reaches multiplayer menu
 
-### Task 6: Push to GitHub
-Commit all tasks and push. Update `WORKER_STATUS.md` with Round 9 results.
+**Note**: Raft uses PlayFab Party for networking — even with all hooks working, MP may need a PlayFab bypass. Document what happens.
+
+## Task 4: Analyze Valheim networking architecture
+
+1. Check `Splatform.Steam.dll` — what does it wrap? Is it Facepunch.Steamworks or custom?
+2. Check if Valheim uses PlayFab Party for ALL networking or just matchmaking
+3. Check `valheim_Data/Managed/` for `ZPlayFabManager`, `ZSteamSocket`, etc.
+4. Document: does Valheim need PlayFab bypass for LAN play? Or only for dedicated servers?
+5. Check if there's a `--server` or LAN mode that bypasses PlayFab
+
+**Files**: Create `docs/VALHEIM_ANALYSIS.md`
+
+## Task 5: Update README and push
+
+1. Add Raft, Valheim, PEAK to the game list in README.md with correct status
+2. Commit all changes with descriptive message
+3. Push to GitHub
+
+---
+
+## Rules
+- Do NOT modify `gui.py` — coordinator only
+- Do NOT auto-launch games — let user click Play
+- Write status to `WORKER_STATUS.md` after each task
+- Pull before push: `git pull --rebase origin main`
+- Commit message format: `R10-Task N: description`
