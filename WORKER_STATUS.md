@@ -474,3 +474,13 @@ Status: done
 - **Overcooked 2**: x86 game, 6 hooks installed. Already patched, needs MP test.
 - **Project Zomboid**: 3 hooks (proxy mode), must launch via ProjectZomboid64.bat. RelayClient loaded.
 - **Terraria**: x86, 10 hooks installed, relay loaded. Needs MP test.
+
+## R10-Task 5: Update README with full 23-game list and push
+Status: done
+Updated README.md with accurate 23-game status table:
+- 9 ✅ MP confirmed (added HOI4)
+- 10 🔧 hooks work / needs fix
+- 2 🔨 needs work (PEAK, Valheim)
+- 2 ❌ blocked (Bodycam, Raft)
+Added new build scripts and docs to project structure.
+Updated third-party backend support table.

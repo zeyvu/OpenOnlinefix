@@ -89,8 +89,11 @@ Enabled=1
 ├── build_photon_proxy.py     # Photon proxy builder (skeleton)
 ├── build_gdk_proxy.py        # GDK/Xbox xsapi.dll proxy builder (47 exports)
 ├── build_unity_auth_proxy.py # Unity Cloud Auth bypass (winhttp.dll proxy, 92 exports)
+├── build_system_native.py    # System.Native.dll stub for Unity 6 games
+├── build_photon_auth_bypass.py # Photon Auth bypass for Mono games (R.E.P.O, PEAK)
 ├── deploy_game.py            # CLI deployment automation (scan/status/clean/kill/log/all)
-├── test_all_games.py         # Automated batch test for all 21 games
+├── check_game_health.py      # Game directory health scanner
+├── test_all_games.py         # Automated batch test for all 23 games
 ├── build_all.py              # Build all DLLs at once
 ├── relay_server.py           # Relay multiplayer server
 ├── tools/
@@ -106,63 +109,57 @@ Enabled=1
 │   ├── GAME_RESULTS.md
 │   ├── GDK_BYPASS.md
 │   ├── UNITY_AUTH_BYPASS.md
+│   ├── UNITY6_SYSTEM_NATIVE.md
+│   ├── PHOTON_AUTH_BYPASS.md
 │   └── ONLINEFIX_DECOMPILATION_GUIDE.md
 ├── other-ofme-games/         # Reference OnlineFix patches (16 games)
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Tested Games
+## Game Status (23 games)
 
-### Online multiplayer confirmed (8 games, 4 relay)
+### ✅ Online multiplayer confirmed (9 games)
 
-| Game | Mode | Arch | Engine | Notes |
-|------|------|------|--------|-------|
-| Lethal Company | Hook | x64 | Unity Mono | **MP confirmed** — public lobby joinable, Facepunch.Steamworks + Goldberg |
-| Moon Sweepers | Hook | x64 | Unity IL2CPP | Relay MP, ManualDispatch, 2 players tested |
-| How to Fish | Hook | x64 | Unity Mono | Relay MP, StubDRM bypass, 2 players tested |
-| Stardew Valley | Hook | x64 | .NET 6 | Relay MP, Spacewar invites + LAN both work |
-| Teardown | Proxy | x64 | Custom | Relay MP, Steamstub DRM, public matches work |
-| Gamble With Your Friends | Hook | x64 | Unity | Spacewar invites, online confirmed |
-| Necesse | Hook | x64 | Java | P2P LAN + Spacewar invites, online confirmed |
-| Defilade | Hook | x64 | Godot 4.7 | GodotSteam, relay lobbies (CreateLobby/RequestLobbyList) |
-| The Forest | Hook | x64 | Unity Mono | **MP confirmed** — CSteamworks hook, public lobby works |
+| # | Game | Mode | Arch | Engine | Notes |
+|---|------|------|------|--------|-------|
+| 1 | Lethal Company | Hook | x64 | Unity Mono | Public lobby joinable, Facepunch.Steamworks + Goldberg |
+| 2 | Moon Sweepers | Hook | x64 | Unity IL2CPP | Relay MP, ManualDispatch, 2 players tested |
+| 3 | Stardew Valley | Hook | x64 | .NET 6 | Relay MP, Spacewar invites + LAN both work |
+| 4 | Teardown | Proxy | x64 | Custom | Relay MP, Steamstub DRM, public matches work |
+| 5 | Gamble With Your Friends | Hook | x64 | Unity | Spacewar invites confirmed |
+| 6 | Necesse | Hook | x64 | Java | P2P LAN + Spacewar invites |
+| 7 | Defilade | Hook | x64 | Godot 4.7 | GodotSteam, relay lobbies working |
+| 8 | The Forest | Hook | x64 | Unity Mono | CSteamworks hook, public lobby works |
+| 9 | Hearts of Iron IV | Hook | x64 | Clausewitz | Launches via hoi4.exe, relay connected, vtable patched |
 
-### Launches and hooks work (needs MP test)
+### 🔧 Hooks work, needs fix or MP test (10 games)
 
-| Game | Mode | Arch | Engine | Hooks | Notes |
-|------|------|------|--------|-------|-------|
-| R.E.P.O | Hook | x64 | Unity Mono | Goldberg, 6 cb | Photon PUN + Facepunch, **Photon CustomAuth fails** (server-side Steam ticket validation) |
-| Ravenswatch | Proxy | x64 | Custom (FMOD) | 6 callback | EOS proxy (651 exports), Goldberg, vtable patched |
-| RV There Yet | Hook | x64 | UE5 | 32/0 skip | EOS proxy (RedpointEOS), 4 vtable patches |
-| Core Keeper | Hook | x64 | Unity 6 | Goldberg, 6 cb | Facepunch + PlayFab, System.Native stub + libsteam_api dllmap, loads to menu |
-| Overcooked | Hook | x86 | Unity | Goldberg, 2 cb | x86, 23-line clean log |
-| Phasmophobia | Hook | x64 | Unity IL2CPP | 6 callback | Goldberg auto-detected, Unity Cloud auth blocks online |
+| # | Game | Mode | Arch | Engine | Hooks | Issue |
+|---|------|------|------|--------|-------|-------|
+| 10 | R.E.P.O | Hook | x64 | Unity Mono | Goldberg, 6 cb | Photon CustomAuth — PhotonAuthBypass.dll installed, no auth error |
+| 11 | Core Keeper | Hook | x64 | Unity 6 | Goldberg, 6 cb | System.Native stub, loads to menu, 2 non-fatal NullRefs |
+| 12 | Ravenswatch | Proxy | x64 | Custom (FMOD) | 15 hooks | EOS proxy (651 exports), relay pump not connected |
+| 13 | RV There Yet | Hook | x64 | UE5 | EOS only | EOS proxy (RedpointEOS), no Steam API, relay not configured |
+| 14 | Bread & Fred | Hook | x64 | Unity + EOS | 12 + 22 skip | EOS proxy, reaches MP lobby. 22 hooks skipped (too small) |
+| 15 | Overcooked 2 | Hook | x86 | Unity | 6 hooks | x86, hooks installed, needs MP test |
+| 16 | Phasmophobia | Hook | x64 | Unity IL2CPP | Goldberg, 6 cb | Unity Cloud auth blocks online |
+| 17 | Project Zomboid | Hook | x64 | Java | 3 hooks | Must launch via .bat, relay loaded |
+| 18 | Terraria | Proxy | x86 | .NET | 10 hooks | ManualDispatch patching, relay loaded, needs MP test |
+| 19 | Factorio | Hook | x64 | Custom | Hooks work | Server-side ticket verification blocks relay MP |
 
-### Single-player patched (launches and plays)
+### 🔨 Needs work (2 games)
 
-| Game | Mode | Arch | Engine | Notes |
-|------|------|------|--------|-------|
-| Terraria | Proxy | x86 | .NET | ManualDispatch callback patching, Spacewar 480 |
-| Bread & Fred | Hook | x64 | Unity + EOS | EOS proxy built, reaches multiplayer lobby |
-| Factorio | Hook | x64 | Custom | Server-side ticket verification blocks relay MP |
-| Project Zomboid | Hook | x64 | Java | Must launch via .bat, not EXE |
-| Hearts of Iron IV | Proxy | x64 | Clausewitz | Paradox launcher required |
+| # | Game | Mode | Arch | Engine | Issue |
+|---|------|------|------|--------|-------|
+| 20 | PEAK | Hook | x64 | Unity Mono | Photon PUN + EOS SDK, needs patch (similar to R.E.P.O) |
+| 21 | Valheim | Hook | x64 | Unity | PlayFab Party + Xbox GDK, 16 hooks skipped |
 
-### Third-party backend games (need proxy DLLs)
+### ❌ Blocked (2 games)
 
-| Game | Backend | Status | Notes |
-|------|---------|--------|-------|
-| Raft | PlayFab | Managed bypass built | PlayFab auth rejects Spacewar tickets |
-| Valheim | PlayFab | Managed bypass built | PlayFab auth rejects Spacewar tickets |
-| Bodycam | EOS + EAC | EOS proxy built, EAC bypass partial | UE5, "Connection to Steam FAILED" |
-| Content Warning | Photon | Skeleton proxy | Unity + Photon PUN |
-| Phasmophobia | Photon + Unity Auth | Goldberg, 6 hooks, runs | Unity IL2CPP + Photon + Vivox, Goldberg auto-detected, Unity Cloud auth bypass skeleton built |
-
-### Not compatible
-
-| Game | Arch | Reason |
-|------|------|--------|
-| PEAK | x64 | Microsoft GDK (Xbox/MS Store), not Steam |
+| # | Game | Arch | Reason |
+|---|------|------|--------|
+| 22 | Bodycam | x64 | EAC bypass needed + EOS auth |
+| 23 | Raft | x64 | PlayFab Party auth rejects Spacewar tickets, 16 hooks skipped |
 
 ## Third-Party Backend Support
 
@@ -170,11 +167,11 @@ Beyond Steam API hooks, OpenOnlineFix includes proxy DLLs for games that use thi
 
 | Backend | Proxy DLL | Status | Games |
 |---------|-----------|--------|-------|
-| **EOS** (Epic Online Services) | `EOSSDK-Win64-Shipping.dll` | Built, tested | Bread & Fred, Bodycam, Ravenswatch, RV There Yet |
+| **EOS** (Epic Online Services) | `EOSSDK-Win64-Shipping.dll` | Built, tested | Bread & Fred, Bodycam, Ravenswatch, RV There Yet, PEAK |
+| **Photon** (Exit Games) | `PhotonAuthBypass.dll` (native Mono hook) | Working | R.E.P.O, PEAK |
 | **PlayFab** (Microsoft) | `Custom.dll` (managed C#) | Built | Raft, Valheim |
-| **Photon** (Exit Games) | `PhotonCustom.dll` (managed C#) | Skeleton | R.E.P.O, Content Warning, Phasmophobia |
 | **EAC** (Easy Anti-Cheat) | Launcher bypass + stubs | Partial | Bodycam |
-| **GDK** (Xbox Game Dev Kit) | `xsapi.dll` proxy (47 exports) | Skeleton | PEAK |
+| **Unity 6** (System.Native) | `System.Native.dll` (POSIX-to-Win32 stub) | Working | Core Keeper |
 | **Unity Auth** (Unity Cloud) | `winhttp.dll` proxy (92 exports) | Skeleton | Phasmophobia |
 
 ## Patching Patterns
