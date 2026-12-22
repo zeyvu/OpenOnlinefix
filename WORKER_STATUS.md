@@ -720,3 +720,14 @@ Changes to build_onlinefix.py:
 - x86 TRY_HOOK macro now uses short-jmp fallback like x64 (5-byte E9 JMP, full 4GB range)
 - Added short_jmp counter: summary log now shows "X hooked (Y via short-jmp), Z skipped"
 - Rebuilt: OnlineFix64.dll (250,368 bytes), OnlineFix.dll (201,728 bytes)
+
+## R14-Task 5: PlayFab managed code bypass (continued)
+Status: done
+PlayFabBypass.dll already built (R12, 156,160 bytes) — verified rebuild OK.
+R13-Task 9 confirmed LoginWithSteam + LoginWithCustomID in PlayFab.dll.
+Researched Harmony patching alternative:
+- Harmony works but requires BepInEx/MelonLoader as dependency
+- Our native Mono hook is simpler and self-contained (no framework needed)
+- Decision: keep native approach as default, Harmony as optional for BepInEx users
+Documented method signatures (LoginWithSteamRequest → LoginWithCustomIDRequest).
+Updated docs/PLAYFAB_BYPASS.md with Harmony research and method signatures.

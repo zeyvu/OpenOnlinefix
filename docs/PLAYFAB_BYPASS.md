@@ -136,9 +136,45 @@ All `LoginWith*` methods confirmed in PlayFab.dll (966KB managed assembly):
 - Our PlayFabBypass.dll (156KB native) hooks at JIT level — simpler than a full managed replacement
 - Dome Keeper uses native PlayFab DLLs (PlayFabCore.Win32.dll etc.) — requires native proxy approach
 
+## Alternative: Harmony Patching
+
+Harmony is a popular .NET library for runtime method patching used by BepInEx, MelonLoader, etc.
+It could patch `LoginWithSteam` with a Prefix that redirects to `LoginWithCustomID`.
+
+**Pros**:
+- Pure managed code, no native DLL needed
+- BepInEx users can install as a standard plugin
+- Can patch both Mono and IL2CPP (via MelonLoader/BepInEx Il2Cpp)
+
+**Cons**:
+- Requires Harmony/BepInEx to be installed first (additional dependency)
+- Our native Mono hook approach (PlayFabBypass.dll) works without any framework
+- Harmony patches can conflict with other mods that patch the same method
+
+**Decision**: Our native Mono hook approach is simpler and self-contained. Games that already use BepInEx could use a Harmony plugin as an alternative, but PlayFabBypass.dll is the default.
+
+## LoginWithSteam → LoginWithCustomID Method Signatures
+
+From PlayFab.dll (.NET assembly, 966KB):
+
+```csharp
+// What games call (rejected by PlayFab server with Goldberg ticket):
+static Task<PlayFabResult<LoginResult>> LoginWithSteam(LoginWithSteamRequest request)
+// LoginWithSteamRequest { SteamTicket, CreateAccount, ... }
+
+// What we redirect to (no server-side ticket validation):
+static Task<PlayFabResult<LoginResult>> LoginWithCustomID(LoginWithCustomIDRequest request)
+// LoginWithCustomIDRequest { CustomId, CreateAccount, ... }
+```
+
+Our hook creates a `LoginWithCustomIDRequest` with:
+- `CustomId` = machine-unique identifier (from Windows ComputerName + SteamID)
+- `CreateAccount` = true (auto-create PlayFab account on first login)
+
 ## Limitations
 
 1. `LoginWithCustomID` bypass only works for **managed** (Mono) PlayFab games
 2. Native PlayFab games (Dome Keeper, Grounded) need a different approach (DLL proxy or HTTP intercept)
 3. The original OnlineFix `Custom.dll` (2.2MB) may do more than just auth redirect
 4. Games using IL2CPP (compiled to native) instead of Mono cannot use managed injection
+5. Some games may check the auth type server-side and reject CustomID logins
