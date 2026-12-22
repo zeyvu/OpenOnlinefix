@@ -5,9 +5,9 @@ Comprehensive results from all games tested with OpenOnlineFix.
 ## Summary
 
 - **Online multiplayer confirmed**: 8 games
-- **Launches and hooks work** (needs MP test): 6 games
-- **Single-player patched**: 6 games
-- **Crashes / needs investigation**: 1 game
+- **Launches and hooks work** (needs MP test): 8 games
+- **Single-player patched**: 5 games
+- **Crashes / needs investigation**: 0 games
 - **Not compatible**: 1 game
 
 **Total: 22 games tested**
@@ -31,12 +31,12 @@ Comprehensive results from all games tested with OpenOnlineFix.
 | The Forest | 242760 | Unity Mono | x64 | Hook | - | 23/0 | Hooks work | Pure Steam, Goldberg (745 exports) |
 | Core Keeper | 1621690 | Unity Mono | x64 | Hook | PlayFab, PlayFabParty | 31/0 | Hooks work | Facepunch + PlayFab triple stack, DelayFakeAppId=0 |
 | Terraria | 105600 | .NET/Mono | x86 | Proxy | - | ManualDispatch | SP patched | Spacewar 480, callback patching |
-| Overcooked 2 | 728880 | Unity | x86 | Hook | - | 23/0 | SP patched | x86 Goldberg (690 exports), runs with hooks |
+| Overcooked 2 | 728880 | Unity | x86 | Hook | - | 23/0 | Hooks work | Fixed x86 DllMain crash, init_stats_paths deferred to lazy init |
 | Bread & Fred | 1607680 | Unity + EOS | x86 | Hook | EOS | - | SP patched | EOS proxy built, reaches MP lobby |
 | Factorio | 427520 | Custom | x64 | Hook | - | - | SP patched | Server-side ticket verification blocks relay |
 | Project Zomboid | 108600 | Java | x64 | Proxy | - | - | SP patched | Must launch via .bat, not EXE |
 | Hearts of Iron IV | 394360 | Clausewitz | x64 | Proxy | Paradox | - | SP patched | Paradox launcher required |
-| Phasmophobia | 739630 | Unity IL2CPP | x64 | Hook | Photon, Vivox | 32/0 | Crashes | ACCESS_VIOLATION after init, IL2CPP incompatible |
+| Phasmophobia | 739630 | Unity IL2CPP | x64 | Hook | Photon, Vivox | 6 callback | Hooks work | Goldberg auto-detected (690+ exports), Unity Cloud auth rejects Goldberg tickets (server-side) |
 | PEAK | (GDK) | UE5 | x64 | GDK | Xbox GDK | N/A | Incompatible | Xbox GDK (not Steam), needs GDK proxy |
 
 ## Per-Game Details
@@ -77,7 +77,9 @@ Comprehensive results from all games tested with OpenOnlineFix.
 
 **Terraria** (105600) — .NET/Mono x86, proxy mode. ManualDispatch callback patching. Spacewar 480 AppID. x86 build.
 
-**Overcooked 2** (728880) — Unity x86, hook mode. 23 hooks, 0 skipped (after x86 fix). Goldberg already present (690 exports). DelayFakeAppId=0.
+**Overcooked 2** (728880) — Unity x86, pure Steam networking. Previously crashed with STATUS_DLL_INIT_FAILED due to x86 DllMain crash in `init_stats_paths()`. Fixed by deferring stats directory creation to lazy init on first use. Now gets 23 hooks, 0 skipped, init complete. Game runs.
+
+**Phasmophobia** (739630) — Unity IL2CPP x64, Photon + Vivox voice. Goldberg auto-detected (steam_api64.dll has 690+ exports), so flat API hooks are skipped — only 6 callback hooks applied. Game launches without crashing. Unity Cloud Authentication Service rejects Goldberg-generated tickets (server-side validation failure, not our patch). Needs Unity Auth bypass for multiplayer.
 
 **Bread & Fred** (1607680) — Unity x86 + EOS, hook mode. EOS proxy built. Reaches multiplayer lobby but EOS auth may block full MP.
 
@@ -86,10 +88,6 @@ Comprehensive results from all games tested with OpenOnlineFix.
 **Project Zomboid** (108600) — Java game, proxy mode. Must launch via .bat file, not the EXE directly.
 
 **Hearts of Iron IV** (394360) — Clausewitz engine, proxy mode. Paradox launcher integration required.
-
-### Crashes / Needs Investigation
-
-**Phasmophobia** (739630) — Unity IL2CPP x64, Photon + Vivox voice. 32 hooks apply successfully, init complete, then ACCESS_VIOLATION crash. IL2CPP compiles C# to native code — the unhook/rehook pattern for calling original functions may cause race conditions or corrupt IL2CPP's compiled code. Uses SteamAPI_InitFlat (newer flat API). May need proxy mode instead of hook mode for IL2CPP games.
 
 ### Not Compatible
 
@@ -124,8 +122,10 @@ Comprehensive results from all games tested with OpenOnlineFix.
 ## Known Issues
 
 1. **DelayFakeAppId=1 causes heap corruption** on some games (Core Keeper) — use =0 when Goldberg handles AppID
-2. **IL2CPP games crash** after hooks apply (Phasmophobia) — may need proxy mode
+2. **Unity Cloud Authentication** rejects Goldberg tickets (Phasmophobia) — server-side, needs auth bypass
 3. **22/32 Goldberg stubs too small** for 14-byte inline hook (Defilade) — need 5-byte JMP+trampoline
 4. **Server-side ticket verification** blocks relay MP (Factorio)
 5. **PlayFab auth rejects** Spacewar tickets (Raft, Valheim, Core Keeper MP)
 6. **x86 SteamOverlay** tries to load 64-bit GameOverlayRenderer (cosmetic)
+7. ~~**x86 DllMain crash**~~ — FIXED: init_stats_paths deferred to lazy init
+8. ~~**IL2CPP/Goldberg crash**~~ — FIXED: Goldberg auto-detected, flat API hooks skipped

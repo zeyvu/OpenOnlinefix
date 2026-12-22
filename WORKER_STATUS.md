@@ -211,4 +211,33 @@ Built xsapi.dll: 148 KB, forwards all 47 exports to xsapi_o.dll with logging.
 GDK games require completely different approach from Steam (ProductId vs AppID, AppX packages, Windows Developer Mode).
 
 ## R5-Task 6: Commit and push
+Status: done
+Pushed 5 commits (fc45199..30febd0) to origin/main.
+Left coordinator's staged changes (build_onlinefix.py, gui.py, docs/BODYCAM_ANALYSIS.md) untouched.
+All Round 5 tasks complete.
+
+---
+
+# Round 6 Tasks
+
+## R6-Task 1: Update GAME_RESULTS.md with coordinator fixes
+Status: done
+Updated Phasmophobia: "Crashes" → "Hooks work" (Goldberg auto-detected, 6 callback hooks, Unity Cloud auth rejection).
+Updated Overcooked 2: "SP patched" → "Hooks work" (x86 DllMain crash fixed, 23 hooks).
+Moved both to correct per-game sections. Removed empty "Crashes" section.
+Updated summary: 8 hooks work (was 6), 5 SP patched (was 6), 0 crashes (was 1).
+
+## R6-Task 2: Expand EOS proxy to 746 exports
+Status: not started
+
+## R6-Task 3: Build Unity Cloud auth bypass skeleton
+Status: not started
+
+## R6-Task 4: Create automated batch test script
+Status: not started
+
+## R6-Task 5: Improve deploy_game.py
+Status: not started
+
+## R6-Task 6: Push to GitHub and update README
 Status: not started
