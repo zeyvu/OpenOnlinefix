@@ -1,0 +1,590 @@
+"""
+build_eos_proxy.py - Generates an EOS SDK proxy DLL (EOSSDK-Win64-Shipping.dll)
+
+Replaces the EOS SDK with a proxy that:
+1. Forwards all EOS calls to original SDK (renamed _o.dll) via asm jmp trampolines
+2. Intercepts Auth/Connect login to use DeviceId instead of Steam tickets
+3. Stubs anti-cheat to return success
+4. Reads [EOSAuthWrapper] from OnlineFix.ini
+
+Based on how real OnlineFix patches EOS games (analyzed from Bodycam patch).
+"""
+
+import os
+import sys
+import subprocess
+import argparse
+import shutil
+
+
+def find_msvc():
+    vswhere = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+    if os.path.exists(vswhere):
+        result = subprocess.run(
+            [vswhere, "-latest", "-property", "installationPath"],
+            capture_output=True, text=True
+        )
+        vs_path = result.stdout.strip()
+        if vs_path:
+            vcvars = os.path.join(vs_path, "VC", "Auxiliary", "Build", "vcvars64.bat")
+            if os.path.exists(vcvars):
+                return vcvars
+    for year in ["2022", "2019", "2017"]:
+        for edition in ["Community", "Professional", "Enterprise", "BuildTools"]:
+            for pf in [r"C:\Program Files", r"C:\Program Files (x86)"]:
+                vcvars = rf"{pf}\Microsoft Visual Studio\{year}\{edition}\VC\Auxiliary\Build\vcvars64.bat"
+                if os.path.exists(vcvars):
+                    return vcvars
+    return None
+
+
+def read_eos_exports(game_dir):
+    exports_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eos_exports.txt")
+
+    if game_dir:
+        try:
+            import pefile
+        except ImportError:
+            pefile = None
+
+        if pefile:
+            # Prefer _o.dll (original backup), then .dll (might still be original)
+            candidates = []
+            for root, dirs, files in os.walk(game_dir):
+                for f in files:
+                    fl = f.lower()
+                    if fl == "eossdk-win64-shipping_o.dll":
+                        candidates.insert(0, os.path.join(root, f))  # priority
+                    elif fl == "eossdk-win64-shipping.dll":
+                        candidates.append(os.path.join(root, f))
+            for dll_path in candidates:
+                try:
+                    pe = pefile.PE(dll_path)
+                    if hasattr(pe, 'DIRECTORY_ENTRY_EXPORT'):
+                        exports = [exp.name.decode() for exp in pe.DIRECTORY_ENTRY_EXPORT.symbols if exp.name]
+                        if len(exports) > 100:  # Real SDK has 600+, our proxy would too but _o is preferred
+                            return sorted(exports), dll_path
+                except:
+                    pass
+
+    if os.path.exists(exports_file):
+        with open(exports_file) as f:
+            return [line.strip() for line in f if line.strip()], None
+
+    print("[-] No EOS SDK found")
+    sys.exit(1)
+
+
+HOOKED_FUNCTIONS = {
+    "EOS_Auth_Login",
+    "EOS_Auth_Logout",
+    "EOS_Auth_CopyUserAuthToken",
+    "EOS_Auth_GetLoggedInAccountsCount",
+    "EOS_Auth_GetLoggedInAccountByIndex",
+    "EOS_Auth_GetLoginStatus",
+    "EOS_Connect_Login",
+    "EOS_Connect_CreateDeviceId",
+    "EOS_Connect_CreateUser",
+    "EOS_Connect_GetLoggedInUsersCount",
+    "EOS_Connect_GetLoggedInUserByIndex",
+    "EOS_Connect_GetLoginStatus",
+    "EOS_Platform_Create",
+    "EOS_Platform_Tick",
+    "EOS_AntiCheatClient_BeginSession",
+    "EOS_AntiCheatClient_EndSession",
+    "EOS_AntiCheatClient_AddExternalIntegrityCatalog",
+    "EOS_AntiCheatClient_PollStatus",
+    "EOS_AntiCheatClient_AddNotifyClientIntegrityViolated",
+    "EOS_AntiCheatClient_RemoveNotifyClientIntegrityViolated",
+}
+
+
+def generate_asm(forwarded):
+    """Generate MASM x64 jmp trampolines for forwarded exports.
+
+    Each forwarded function is:
+        EXTERN g_pfn_NNN:QWORD   ; function pointer resolved in C init
+        FuncName PROC
+            jmp QWORD PTR [g_pfn_NNN]
+        FuncName ENDP
+    """
+    lines = [
+        "; EOS Proxy - forwarding trampolines (generated)',",
+        "; Each stub is an indirect jmp through a function pointer table",
+        "",
+        ".DATA",
+        "",
+    ]
+
+    # Declare the function pointer externs
+    for i, exp in enumerate(forwarded):
+        lines.append(f"EXTERN g_pfn_{i}:QWORD")
+
+    lines.append("")
+    lines.append(".CODE")
+    lines.append("")
+
+    for i, exp in enumerate(forwarded):
+        lines.append(f"{exp} PROC")
+        lines.append(f"    jmp QWORD PTR [g_pfn_{i}]")
+        lines.append(f"{exp} ENDP")
+        lines.append("")
+
+    lines.append("END")
+    return "\n".join(lines)
+
+
+def generate_c_source(exports):
+    forwarded = [e for e in exports if e not in HOOKED_FUNCTIONS]
+
+    # Generate function pointer declarations and init code
+    pfn_decls = ""
+    pfn_init = ""
+    for i, exp in enumerate(forwarded):
+        pfn_decls += f'__declspec(dllexport) FARPROC g_pfn_{i} = NULL; // {exp}\n'
+        pfn_init += f'    g_pfn_{i} = GetProcAddress(g_real_eos, "{exp}");\n'
+
+    return f"""// EOS SDK Proxy - Generated by build_eos_proxy.py
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+
+#pragma comment(lib, "advapi32.lib")
+
+static FILE* g_log = NULL;
+static HMODULE g_real_eos = NULL;
+static HMODULE g_our_dll = NULL;
+static int g_device_id_auth = 1;
+
+#define EOS_Success 0
+#define EOS_NotFound 7
+#define EOS_ELoginStatus_NotLoggedIn 0
+#define EOS_ELoginStatus_LoggedIn 2
+
+static void* g_fake_epic_handle = (void*)0xE0510001;
+static void* g_fake_product_handle = (void*)0xE0520001;
+static void* g_fake_platform = (void*)0xE0530001;
+static volatile int g_auth_logged_in = 0;
+static volatile int g_connect_logged_in = 0;
+typedef void (*EOS_Callback_t)(void* data);
+
+// Function pointer table for forwarded exports (resolved in init)
+{pfn_decls}
+
+static void dlog(const char* fmt, ...) {{
+    if (!g_log) {{
+        char p[MAX_PATH];
+        GetModuleFileNameA(NULL, p, MAX_PATH);
+        char* s = strrchr(p, '\\\\');
+        if (s) *(s + 1) = 0;
+        strcat(p, "eos_proxy.log");
+        g_log = fopen(p, "a");
+    }}
+    if (!g_log) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(g_log, fmt, ap);
+    va_end(ap);
+    fprintf(g_log, "\\n");
+    fflush(g_log);
+}}
+
+static HMODULE load_real_eos(void) {{
+    if (g_real_eos) return g_real_eos;
+    char path[MAX_PATH];
+    GetModuleFileNameA(NULL, path, MAX_PATH);
+    char* s = strrchr(path, '\\\\');
+
+    const char* names[] = {{ "EOSSDK-Win64-Shipping_o.dll", "EOSSDK-Win64-Shipping.of", NULL }};
+
+    // Search OUR DLL's directory first (most reliable - _o is next to us)
+    if (g_our_dll) {{
+        char dlldir[MAX_PATH];
+        GetModuleFileNameA(g_our_dll, dlldir, MAX_PATH);
+        char* ds = strrchr(dlldir, '\\\\');
+        if (ds) *(ds + 1) = 0;
+        for (int i = 0; names[i]; i++) {{
+            char full[MAX_PATH];
+            strcpy(full, dlldir);
+            strcat(full, names[i]);
+            g_real_eos = LoadLibraryA(full);
+            if (g_real_eos) {{ dlog("Loaded original EOS (own dir): %s", full); return g_real_eos; }}
+        }}
+    }}
+
+    // Search game exe dir
+    for (int i = 0; names[i]; i++) {{
+        char full[MAX_PATH];
+        strcpy(full, path);
+        s = strrchr(full, '\\\\');
+        if (s) *(s + 1) = 0;
+        strcat(full, names[i]);
+        g_real_eos = LoadLibraryA(full);
+        if (g_real_eos) {{ dlog("Loaded original EOS: %s", full); return g_real_eos; }}
+    }}
+
+    // Search in Plugins/x86_64 (Unity) and Engine/Binaries/Win64 (UE)
+    char gamedir[MAX_PATH];
+    strcpy(gamedir, path);
+    s = strrchr(gamedir, '\\\\');
+    if (s) *s = 0;
+
+    const char* subdirs[] = {{
+        "\\\\Plugins\\\\x86_64\\\\",
+        "\\\\Engine\\\\Binaries\\\\Win64\\\\",
+        NULL
+    }};
+
+    for (int d = 0; subdirs[d]; d++) {{
+        for (int i = 0; names[i]; i++) {{
+            char full[MAX_PATH * 2];
+            // Walk up directories looking for the subdir
+            char base[MAX_PATH];
+            strcpy(base, gamedir);
+            for (int depth = 0; depth < 4; depth++) {{
+                sprintf(full, "%s%s%s", base, subdirs[d], names[i]);
+                g_real_eos = LoadLibraryA(full);
+                if (g_real_eos) {{ dlog("Loaded original EOS: %s", full); return g_real_eos; }}
+                s = strrchr(base, '\\\\');
+                if (!s) break;
+                *s = 0;
+            }}
+        }}
+    }}
+
+    dlog("WARNING: Could not load original EOS SDK");
+    return NULL;
+}}
+
+static void* get_real(const char* name) {{
+    HMODULE eos = load_real_eos();
+    if (!eos) return NULL;
+    return (void*)GetProcAddress(eos, name);
+}}
+
+static void resolve_forwards(void) {{
+    HMODULE eos = load_real_eos();
+    if (!eos) return;
+{pfn_init}
+    dlog("Resolved %d forwarded exports", {len(forwarded)});
+}}
+
+// ============ HOOKED FUNCTIONS ============
+
+typedef struct {{ int ResultCode; void* ClientData; void* LocalUserId; }} EOS_Auth_LoginCallbackInfo;
+
+__declspec(dllexport) void EOS_Auth_Login(void* handle, void* options, void* client_data, void* callback) {{
+    dlog("EOS_Auth_Login intercepted (DeviceIdAuth=%d)", g_device_id_auth);
+    if (g_device_id_auth) {{
+        g_auth_logged_in = 1;
+        if (callback) {{
+            EOS_Auth_LoginCallbackInfo info = {{0}};
+            info.ResultCode = EOS_Success;
+            info.ClientData = client_data;
+            info.LocalUserId = g_fake_epic_handle;
+            ((EOS_Callback_t)callback)(&info);
+        }}
+    }} else {{
+        typedef void (*fn_t)(void*, void*, void*, void*);
+        fn_t fn = (fn_t)get_real("EOS_Auth_Login");
+        if (fn) fn(handle, options, client_data, callback);
+    }}
+}}
+
+__declspec(dllexport) void EOS_Auth_Logout(void* handle, void* options, void* client_data, void* callback) {{
+    g_auth_logged_in = 0;
+    if (callback) {{
+        EOS_Auth_LoginCallbackInfo info = {{0}};
+        info.ClientData = client_data;
+        ((EOS_Callback_t)callback)(&info);
+    }}
+}}
+
+__declspec(dllexport) int EOS_Auth_CopyUserAuthToken(void* h, void* o, void* u, void** t) {{
+    if (t) *t = NULL;
+    if (!g_device_id_auth) {{
+        typedef int (*fn_t)(void*, void*, void*, void**);
+        fn_t fn = (fn_t)get_real("EOS_Auth_CopyUserAuthToken");
+        if (fn) return fn(h, o, u, t);
+    }}
+    return EOS_NotFound;
+}}
+
+__declspec(dllexport) int EOS_Auth_GetLoggedInAccountsCount(void* h) {{
+    if (g_device_id_auth) return g_auth_logged_in ? 1 : 0;
+    typedef int (*fn_t)(void*);
+    fn_t fn = (fn_t)get_real("EOS_Auth_GetLoggedInAccountsCount");
+    return fn ? fn(h) : (g_auth_logged_in ? 1 : 0);
+}}
+
+__declspec(dllexport) void* EOS_Auth_GetLoggedInAccountByIndex(void* h, int i) {{
+    if (g_device_id_auth && g_auth_logged_in && i == 0) return g_fake_epic_handle;
+    typedef void* (*fn_t)(void*, int);
+    fn_t fn = (fn_t)get_real("EOS_Auth_GetLoggedInAccountByIndex");
+    return fn ? fn(h, i) : g_fake_epic_handle;
+}}
+
+__declspec(dllexport) int EOS_Auth_GetLoginStatus(void* h, void* u) {{
+    if (g_device_id_auth && g_auth_logged_in) return EOS_ELoginStatus_LoggedIn;
+    typedef int (*fn_t)(void*, void*);
+    fn_t fn = (fn_t)get_real("EOS_Auth_GetLoginStatus");
+    return fn ? fn(h, u) : (g_auth_logged_in ? EOS_ELoginStatus_LoggedIn : 0);
+}}
+
+// --- Connect ---
+typedef struct {{ int ResultCode; void* ClientData; void* LocalUserId; void* ContinuanceToken; }} EOS_Connect_LoginCB;
+
+__declspec(dllexport) void EOS_Connect_Login(void* handle, void* options, void* client_data, void* callback) {{
+    dlog("EOS_Connect_Login intercepted (DeviceIdAuth=%d)", g_device_id_auth);
+    if (g_device_id_auth) {{
+        g_connect_logged_in = 1;
+        if (callback) {{
+            EOS_Connect_LoginCB info = {{0}};
+            info.ResultCode = EOS_Success;
+            info.ClientData = client_data;
+            info.LocalUserId = g_fake_product_handle;
+            ((EOS_Callback_t)callback)(&info);
+        }}
+    }} else {{
+        typedef void (*fn_t)(void*, void*, void*, void*);
+        fn_t fn = (fn_t)get_real("EOS_Connect_Login");
+        if (fn) fn(handle, options, client_data, callback);
+    }}
+}}
+
+typedef struct {{ int ResultCode; void* ClientData; }} EOS_GenericCB;
+
+__declspec(dllexport) void EOS_Connect_CreateDeviceId(void* h, void* o, void* cd, void* cb) {{
+    if (cb) {{ EOS_GenericCB info = {{0}}; info.ClientData = cd; ((EOS_Callback_t)cb)(&info); }}
+}}
+
+typedef struct {{ int ResultCode; void* ClientData; void* LocalUserId; }} EOS_CreateUserCB;
+
+__declspec(dllexport) void EOS_Connect_CreateUser(void* h, void* o, void* cd, void* cb) {{
+    g_connect_logged_in = 1;
+    if (cb) {{ EOS_CreateUserCB info = {{0}}; info.ClientData = cd; info.LocalUserId = g_fake_product_handle; ((EOS_Callback_t)cb)(&info); }}
+}}
+
+__declspec(dllexport) int EOS_Connect_GetLoggedInUsersCount(void* h) {{
+    if (g_device_id_auth) return g_connect_logged_in ? 1 : 0;
+    typedef int (*fn_t)(void*);
+    fn_t fn = (fn_t)get_real("EOS_Connect_GetLoggedInUsersCount");
+    return fn ? fn(h) : (g_connect_logged_in ? 1 : 0);
+}}
+
+__declspec(dllexport) void* EOS_Connect_GetLoggedInUserByIndex(void* h, int i) {{
+    if (g_device_id_auth && g_connect_logged_in && i == 0) return g_fake_product_handle;
+    typedef void* (*fn_t)(void*, int);
+    fn_t fn = (fn_t)get_real("EOS_Connect_GetLoggedInUserByIndex");
+    return fn ? fn(h, i) : g_fake_product_handle;
+}}
+
+__declspec(dllexport) int EOS_Connect_GetLoginStatus(void* h, void* u) {{
+    if (g_device_id_auth && g_connect_logged_in) return EOS_ELoginStatus_LoggedIn;
+    typedef int (*fn_t)(void*, void*);
+    fn_t fn = (fn_t)get_real("EOS_Connect_GetLoginStatus");
+    return fn ? fn(h, u) : (g_connect_logged_in ? EOS_ELoginStatus_LoggedIn : 0);
+}}
+
+// --- Platform ---
+__declspec(dllexport) void* EOS_Platform_Create(void* options) {{
+    dlog("EOS_Platform_Create intercepted");
+    typedef void* (*fn_t)(void*);
+    fn_t fn = (fn_t)get_real("EOS_Platform_Create");
+    if (fn) {{
+        void* p = fn(options);
+        dlog("Real EOS platform: %p", p);
+        g_fake_platform = p ? p : (void*)0xE0530001;
+    }}
+    return g_fake_platform;
+}}
+
+__declspec(dllexport) void EOS_Platform_Tick(void* h) {{
+    typedef void (*fn_t)(void*);
+    fn_t fn = (fn_t)get_real("EOS_Platform_Tick");
+    if (fn) fn(h);
+}}
+
+// --- Anti-Cheat Stubs ---
+__declspec(dllexport) int EOS_AntiCheatClient_BeginSession(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_EndSession(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_AddExternalIntegrityCatalog(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_PollStatus(void* h, void* o, int* v) {{ if (v) *v = 0; return EOS_Success; }}
+__declspec(dllexport) void* EOS_AntiCheatClient_AddNotifyClientIntegrityViolated(void* h, void* o, void* cd, void* cb) {{ return (void*)0xAC000001; }}
+__declspec(dllexport) void EOS_AntiCheatClient_RemoveNotifyClientIntegrityViolated(void* h, void* n) {{ }}
+
+// ============ DllMain ============
+BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH) {{
+        g_our_dll = hInst;
+        // Read config - try game exe dir first, then DLL's dir
+        char ini[MAX_PATH];
+        GetModuleFileNameA(NULL, ini, MAX_PATH);
+        char* s = strrchr(ini, '\\\\');
+        if (s) *(s + 1) = 0;
+        strcat(ini, "OnlineFix.ini");
+        if (GetFileAttributesA(ini) == INVALID_FILE_ATTRIBUTES && g_our_dll) {{
+            GetModuleFileNameA(g_our_dll, ini, MAX_PATH);
+            s = strrchr(ini, '\\\\');
+            if (s) *(s + 1) = 0;
+            strcat(ini, "OnlineFix.ini");
+        }}
+        g_device_id_auth = GetPrivateProfileIntA("EOSAuthWrapper", "DeviceIdAuth", 1, ini);
+        dlog("EOS Proxy loaded, DeviceIdAuth=%d", g_device_id_auth);
+        resolve_forwards();
+    }} else if (reason == DLL_PROCESS_DETACH) {{
+        if (g_real_eos) FreeLibrary(g_real_eos);
+        if (g_log) fclose(g_log);
+    }}
+    return TRUE;
+}}
+"""
+
+
+def build(game_dir=None):
+    vcvars = find_msvc()
+    if not vcvars:
+        print("[-] MSVC not found")
+        return False
+
+    exports, eos_path = read_eos_exports(game_dir)
+    print(f"[+] Found {len(exports)} EOS exports")
+
+    build_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build")
+    os.makedirs(build_dir, exist_ok=True)
+
+    forwarded = [e for e in exports if e not in HOOKED_FUNCTIONS]
+
+    # Generate files
+    c_source = generate_c_source(exports)
+    asm_source = generate_asm(forwarded)
+
+    # .def file - all exports from our DLL
+    def_lines = ['LIBRARY "EOSSDK-Win64-Shipping"', "EXPORTS"]
+    for exp in exports:
+        def_lines.append(f"    {exp}")
+    def_content = "\n".join(def_lines)
+
+    c_path = os.path.join(build_dir, "eos_proxy.c")
+    asm_path = os.path.join(build_dir, "eos_fwd.asm")
+    def_path = os.path.join(build_dir, "eos_proxy.def")
+    dll_path = os.path.join(build_dir, "EOSSDK-Win64-Shipping.dll")
+
+    with open(c_path, "w", encoding="ascii", errors="replace") as f:
+        f.write(c_source)
+    with open(asm_path, "w", encoding="ascii") as f:
+        f.write(asm_source)
+    with open(def_path, "w", encoding="ascii") as f:
+        f.write(def_content)
+
+    print(f"[+] Generated C ({os.path.getsize(c_path):,}B), ASM ({os.path.getsize(asm_path):,}B), DEF")
+
+    # Compile: cl + ml64
+    cmd = (
+        f'"{vcvars}" >nul 2>&1 && '
+        f'ml64 /nologo /c /Fo"{build_dir}\\eos_fwd.obj" "{asm_path}" && '
+        f'cl /nologo /O2 /c /Fo"{build_dir}\\eos_proxy.obj" "{c_path}" && '
+        f'link /nologo /DLL /DEF:"{def_path}" '
+        f'"{build_dir}\\eos_proxy.obj" "{build_dir}\\eos_fwd.obj" '
+        f'advapi32.lib kernel32.lib '
+        f'/OUT:"{dll_path}"'
+    )
+    print("[*] Compiling EOSSDK-Win64-Shipping.dll (x64)...")
+
+    result = subprocess.run(cmd, shell=True, capture_output=True, cwd=build_dir)
+
+    if not os.path.exists(dll_path) or os.path.getsize(dll_path) == 0:
+        print("[-] Build failed")
+        try:
+            out = result.stdout.decode("utf-8", errors="replace")
+            err = result.stderr.decode("utf-8", errors="replace")
+            print(out[:2000])
+            print(err[:2000])
+        except:
+            pass
+        return False
+
+    size = os.path.getsize(dll_path)
+    print(f"[+] Built EOSSDK-Win64-Shipping.dll ({size:,} bytes)")
+    return True
+
+
+def deploy(game_dir):
+    build_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build")
+    proxy_dll = os.path.join(build_dir, "EOSSDK-Win64-Shipping.dll")
+
+    if not os.path.exists(proxy_dll):
+        print("[-] Proxy DLL not built yet")
+        return False
+
+    # Find EOS SDK in game
+    eos_found = None
+    for root, dirs, files in os.walk(game_dir):
+        for f in files:
+            if f.lower() == "eossdk-win64-shipping.dll":
+                eos_found = os.path.join(root, f)
+                break
+        if eos_found:
+            break
+
+    if not eos_found:
+        # Check if already deployed (look for _o)
+        for root, dirs, files in os.walk(game_dir):
+            for f in files:
+                if f.lower() == "eossdk-win64-shipping_o.dll":
+                    eos_found = os.path.join(root, f.replace("_o.dll", ".dll"))
+                    break
+            if eos_found:
+                break
+
+    if not eos_found:
+        print("[-] EOSSDK-Win64-Shipping.dll not found in game directory")
+        return False
+
+    eos_dir = os.path.dirname(eos_found)
+    original = os.path.join(eos_dir, "EOSSDK-Win64-Shipping_o.dll")
+
+    if not os.path.exists(original):
+        if os.path.exists(eos_found):
+            shutil.copy2(eos_found, original)
+            print(f"[+] Backed up original to {original}")
+    else:
+        print(f"[*] Original backup exists: {original}")
+
+    shutil.copy2(proxy_dll, eos_found)
+    print(f"[+] Deployed proxy to {eos_found}")
+
+    # Add EOSAuthWrapper to OnlineFix.ini
+    # Find OnlineFix.ini in game root
+    ini_path = os.path.join(game_dir, "OnlineFix.ini")
+    if os.path.exists(ini_path):
+        with open(ini_path, "r") as f:
+            content = f.read()
+        if "[EOSAuthWrapper]" not in content:
+            content += "\n[EOSAuthWrapper]\nDeviceIdAuth=1\n"
+            with open(ini_path, "w", encoding="ascii", errors="replace") as f:
+                f.write(content)
+            print("[+] Added [EOSAuthWrapper] to OnlineFix.ini")
+    else:
+        with open(ini_path, "w", encoding="ascii") as f:
+            f.write("[EOSAuthWrapper]\nDeviceIdAuth=1\n")
+        print("[+] Created OnlineFix.ini")
+
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build EOS SDK Proxy DLL")
+    parser.add_argument("--game-dir", help="Game directory")
+    parser.add_argument("--deploy", action="store_true", help="Deploy after building")
+    args = parser.parse_args()
+
+    if build(args.game_dir):
+        if args.deploy and args.game_dir:
+            deploy(args.game_dir)
+
+
+if __name__ == "__main__":
+    main()
