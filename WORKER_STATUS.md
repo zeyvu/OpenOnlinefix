@@ -565,3 +565,16 @@ Our patch: deployed at FSD/Binaries/Win64/ with winmm.dll hook mode.
 Test: 8 proxy hooks, 3 ISteamClient interfaces, 17 matchmaking hooks, SteamID resolved.
 DRG is pure Steam — no PlayFab/EOS/Photon. Should work for MP with relay.
 Output: docs/DRG_ANALYSIS.md
+
+## R12-Task 3: Check Bread & Fred with short-jump trampolines
+Status: done
+Previous state: 12 hooks + 22 SKIPPED (pre-short-jmp).
+No fresh log yet — game not launched since R11 DLL deploy.
+Fixed config issues:
+1. steam_appid.txt: 480 -> 1607680 (Goldberg needs real AppID)
+2. OnlineFix.ini: RealAppId 1273470 -> 1607680, relay 127.0.0.1 -> 192.168.100.66
+3. Added DelayFakeAppId=1 (Unity Mono game)
+EOS proxy: deployed at Plugins/x86_64/ (EOSSDK-Win64-Shipping.dll, _o.dll backup)
+Has Galaxy64.dll (GOG), kitt*.dll (Xbox), steam_api64.dll (Goldberg 1019 exports)
+Networking: EOS + Steam + GOG (multi-platform game)
+Needs manual launch to verify short-jmp hook count improvement
