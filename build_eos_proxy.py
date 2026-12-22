@@ -96,6 +96,26 @@ HOOKED_FUNCTIONS = {
     "EOS_AntiCheatClient_PollStatus",
     "EOS_AntiCheatClient_AddNotifyClientIntegrityViolated",
     "EOS_AntiCheatClient_RemoveNotifyClientIntegrityViolated",
+    "EOS_AntiCheatClient_AddNotifyMessageToPeer",
+    "EOS_AntiCheatClient_AddNotifyMessageToServer",
+    "EOS_AntiCheatClient_AddNotifyPeerActionRequired",
+    "EOS_AntiCheatClient_AddNotifyPeerAuthStatusChanged",
+    "EOS_AntiCheatClient_GetModuleBuildId",
+    "EOS_AntiCheatClient_GetProtectMessageOutputLength",
+    "EOS_AntiCheatClient_ProtectMessage",
+    "EOS_AntiCheatClient_ReceiveMessageFromPeer",
+    "EOS_AntiCheatClient_ReceiveMessageFromServer",
+    "EOS_AntiCheatClient_RegisterPeer",
+    "EOS_AntiCheatClient_RemoveNotifyMessageToPeer",
+    "EOS_AntiCheatClient_RemoveNotifyMessageToServer",
+    "EOS_AntiCheatClient_RemoveNotifyPeerActionRequired",
+    "EOS_AntiCheatClient_RemoveNotifyPeerAuthStatusChanged",
+    "EOS_AntiCheatClient_UnprotectMessage",
+    "EOS_AntiCheatClient_UnregisterPeer",
+    "EOS_AntiCheatClient_Reserved01",
+    "EOS_AntiCheatClient_Reserved02",
+    "EOS_Platform_GetAntiCheatClientInterface",
+    "EOS_Platform_GetAntiCheatServerInterface",
 }
 
 
@@ -406,13 +426,42 @@ __declspec(dllexport) void EOS_Platform_Tick(void* h) {{
     if (fn) fn(h);
 }}
 
-// --- Anti-Cheat Stubs ---
-__declspec(dllexport) int EOS_AntiCheatClient_BeginSession(void* h, void* o) {{ return EOS_Success; }}
+// --- Anti-Cheat Client Stubs (return success for all) ---
+static char g_fake_ac_client[64] = {{1}};
+static char g_fake_ac_server[64] = {{1}};
+
+__declspec(dllexport) void* EOS_Platform_GetAntiCheatClientInterface(void* h) {{
+    dlog("EOS_Platform_GetAntiCheatClientInterface -> fake handle");
+    return (void*)g_fake_ac_client;
+}}
+__declspec(dllexport) void* EOS_Platform_GetAntiCheatServerInterface(void* h) {{
+    dlog("EOS_Platform_GetAntiCheatServerInterface -> fake handle");
+    return (void*)g_fake_ac_server;
+}}
+__declspec(dllexport) int EOS_AntiCheatClient_BeginSession(void* h, void* o) {{ dlog("EOS_AntiCheatClient_BeginSession -> success"); return EOS_Success; }}
 __declspec(dllexport) int EOS_AntiCheatClient_EndSession(void* h, void* o) {{ return EOS_Success; }}
-__declspec(dllexport) int EOS_AntiCheatClient_AddExternalIntegrityCatalog(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_AddExternalIntegrityCatalog(void* h, void* o) {{ dlog("EOS_AntiCheatClient_AddExternalIntegrityCatalog -> success"); return EOS_Success; }}
 __declspec(dllexport) int EOS_AntiCheatClient_PollStatus(void* h, void* o, int* v) {{ if (v) *v = 0; return EOS_Success; }}
 __declspec(dllexport) void* EOS_AntiCheatClient_AddNotifyClientIntegrityViolated(void* h, void* o, void* cd, void* cb) {{ return (void*)0xAC000001; }}
 __declspec(dllexport) void EOS_AntiCheatClient_RemoveNotifyClientIntegrityViolated(void* h, void* n) {{ }}
+__declspec(dllexport) void* EOS_AntiCheatClient_AddNotifyMessageToPeer(void* h, void* o, void* cd, void* cb) {{ return (void*)0xAC000002; }}
+__declspec(dllexport) void* EOS_AntiCheatClient_AddNotifyMessageToServer(void* h, void* o, void* cd, void* cb) {{ return (void*)0xAC000003; }}
+__declspec(dllexport) void* EOS_AntiCheatClient_AddNotifyPeerActionRequired(void* h, void* o, void* cd, void* cb) {{ return (void*)0xAC000004; }}
+__declspec(dllexport) void* EOS_AntiCheatClient_AddNotifyPeerAuthStatusChanged(void* h, void* o, void* cd, void* cb) {{ return (void*)0xAC000005; }}
+__declspec(dllexport) int EOS_AntiCheatClient_GetModuleBuildId(void* h, void* o) {{ return 0; }}
+__declspec(dllexport) int EOS_AntiCheatClient_GetProtectMessageOutputLength(void* h, void* o, unsigned int* len) {{ if (len) *len = 0; return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_ProtectMessage(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_ReceiveMessageFromPeer(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_ReceiveMessageFromServer(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_RegisterPeer(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) void EOS_AntiCheatClient_RemoveNotifyMessageToPeer(void* h, void* n) {{ }}
+__declspec(dllexport) void EOS_AntiCheatClient_RemoveNotifyMessageToServer(void* h, void* n) {{ }}
+__declspec(dllexport) void EOS_AntiCheatClient_RemoveNotifyPeerActionRequired(void* h, void* n) {{ }}
+__declspec(dllexport) void EOS_AntiCheatClient_RemoveNotifyPeerAuthStatusChanged(void* h, void* n) {{ }}
+__declspec(dllexport) int EOS_AntiCheatClient_UnprotectMessage(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_UnregisterPeer(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_Reserved01(void* h, void* o) {{ return EOS_Success; }}
+__declspec(dllexport) int EOS_AntiCheatClient_Reserved02(void* h, void* o) {{ return EOS_Success; }}
 
 // ============ DllMain ============
 BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
