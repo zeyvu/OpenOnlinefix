@@ -320,3 +320,15 @@ Added SteamAPI_RestartAppIfNecessary hook to the Goldberg/proxy mode block in bu
 Goldberg returns true (restart needed), our hook returns false (no restart needed).
 Test: Deployed to The Forest — log shows "Hooked RestartAppIfNecessary (Goldberg/proxy mode)", 3 hooks installed.
 Game reaches main menu without "need to run Steam" error.
+
+## R8-Task 2: Fix Core Keeper System.Native
+Status: done
+Root cause: Unity 6 (6000.0.59f2) Mono runtime P/Invokes into "System.Native" for POSIX-style
+file operations (Stat2, Open, Read, etc.). On Windows, this DLL doesn't exist — DllNotFoundException
+crashes System.IO.FileSystem, System.Random, System.Console.
+Fix: Created build_system_native.py — builds a 174 KB stub DLL implementing 44 SystemNative_*
+functions with Windows equivalents (GetFileAttributesExW for stat, _open/_read/_write, FindFirstFileW
+for directory enumeration, etc.).
+Deployed to Core Keeper — DllNotFoundException: System.Native is gone (0 occurrences in Player.log).
+Game now progresses past loading screen. Remaining issue: DllNotFoundException: libsteam_api (separate).
+Added auto-detection to deploy_game.py — Unity 6 games get System.Native.dll automatically.

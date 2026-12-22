@@ -180,6 +180,23 @@ def scan_game(game_dir, exe_path):
 
     info["needs_delay_appid"] = info["is_unity_mono"]
 
+    # Unity 6 detection: MonoBleedingEdge + Unity 6000.x needs System.Native.dll
+    info["needs_system_native"] = False
+    for d in gd.iterdir():
+        if d.is_dir() and d.name.endswith("_Data"):
+            mono_dir = gd / "MonoBleedingEdge" / "EmbedRuntime"
+            if mono_dir.is_dir():
+                unityplayer = gd / "UnityPlayer.dll"
+                if unityplayer.exists():
+                    try:
+                        with open(unityplayer, "rb") as uf:
+                            data = uf.read(min(unityplayer.stat().st_size, 4 * 1024 * 1024))
+                            if b"6000.0." in data:
+                                info["needs_system_native"] = True
+                    except OSError:
+                        pass
+            break
+
     return info
 
 
@@ -336,6 +353,19 @@ def deploy(info, appid, relay_server="", relay_port="1337", relay_enabled=False,
             print(f"[+] Deployed steam_settings/ to {sa_dir.name}/ (AppID {appid})")
         elif ss_dir.exists():
             print(f"[=] steam_settings/ already exists in {sa_dir.name}/")
+
+    # 11. System.Native.dll for Unity 6 games
+    if info.get("needs_system_native"):
+        sn_dll = BUILD_DIR / "System.Native.dll"
+        if sn_dll.exists():
+            # Deploy to Plugins/x86_64 and game root
+            for target in [deploy_dir, deploy_dir / (Path(info["exe"]).stem + "_Data") / "Plugins" / "x86_64"]:
+                dst = target / "System.Native.dll"
+                if target.exists() and (not dst.exists() or force):
+                    shutil.copy2(sn_dll, dst)
+                    print(f"[+] Deployed System.Native.dll to {target.name}/")
+        else:
+            print(f"[!] System.Native.dll not built — run: python -I build_system_native.py")
 
     print(f"\n[+] Deployment complete!")
     if info.get("has_photon"):
