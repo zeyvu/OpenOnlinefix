@@ -125,6 +125,7 @@ Enabled=1
 | Gamble With Your Friends | Hook | x64 | Unity | Spacewar invites, online confirmed |
 | Necesse | Hook | x64 | Java | P2P LAN + Spacewar invites, online confirmed |
 | Defilade | Hook | x64 | Godot 4.7 | GodotSteam, relay lobbies (CreateLobby/RequestLobbyList) |
+| The Forest | Hook | x64 | Unity Mono | **MP confirmed** — CSteamworks hook, public lobby works |
 
 ### Launches and hooks work (needs MP test)
 
@@ -133,7 +134,6 @@ Enabled=1
 | R.E.P.O | Hook | x64 | Unity Mono | Goldberg, 6 cb | Photon PUN + Facepunch, **Photon CustomAuth fails** (server-side Steam ticket validation) |
 | Ravenswatch | Proxy | x64 | Custom (FMOD) | 6 callback | EOS proxy (651 exports), Goldberg, vtable patched |
 | RV There Yet | Hook | x64 | UE5 | 32/0 skip | EOS proxy (RedpointEOS), 4 vtable patches |
-| The Forest | Hook | x64 | Unity Mono | Goldberg, 6 cb | Pure Steam networking, 55-line log, clean |
 | Core Keeper | Hook | x64 | Unity 6 | Goldberg, 6 cb | Facepunch + PlayFab, System.Native stub + libsteam_api dllmap, loads to menu |
 | Overcooked | Hook | x86 | Unity | Goldberg, 2 cb | x86, 23-line clean log |
 | Phasmophobia | Hook | x64 | Unity IL2CPP | 6 callback | Goldberg auto-detected, Unity Cloud auth blocks online |

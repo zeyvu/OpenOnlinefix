@@ -2142,17 +2142,9 @@ static void apply_fake_appid(void);
 // Hook SteamAPI_RestartAppIfNecessary - call real with fake AppID to register as Spacewar
 static BYTE g_restart_orig[HOOK_SIZE]; static BYTE* g_restart_func = NULL;
 static int __cdecl hooked_RestartAppIfNecessary(unsigned int appId) {{
-    dlog("SteamAPI_RestartAppIfNecessary(%u) -> calling real with fake AppID %u", appId, g_fake_appid);
+    dlog("SteamAPI_RestartAppIfNecessary(%u) -> forced 0 (no restart)", appId);
     if (g_delay_fake_appid) apply_fake_appid();
-    // Unhook, call real with fake AppID (480), no re-hook needed (called once)
-    typedef int (__cdecl *fn_t)(unsigned int);
-    DWORD old;
-    VirtualProtect(g_restart_func, HOOK_SIZE, PAGE_EXECUTE_READWRITE, &old);
-    memcpy(g_restart_func, g_restart_orig, HOOK_SIZE);
-    VirtualProtect(g_restart_func, HOOK_SIZE, old, &old);
-    int r = ((fn_t)g_restart_func)(g_fake_appid);
-    dlog("SteamAPI_RestartAppIfNecessary real returned %d (forced 0)", r);
-    return 0; // Never restart
+    return 0; // Never restart — don't call real function (Goldberg may return true)
 }}
 
 // ============ P2P NETWORKING HOOKS (flat API — fallback for small-stub DLLs) ============
@@ -2605,6 +2597,27 @@ static void hook_steam_api(HMODULE steam_api) {{
         // and callback dispatch hooks for relay lobby callbacks.
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RestartAppIfNecessary");
         if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_RestartAppIfNecessary, g_restart_orig, &g_restart_func); dlog("Hooked RestartAppIfNecessary (Goldberg/proxy mode)"); hooked++; }}
+        // Also hook CSteamworks.dll wrapper (The Forest uses this instead of steam_api64 directly)
+        {{
+            HMODULE hCS = GetModuleHandleA("CSteamworks.dll");
+            if (!hCS) hCS = GetModuleHandleA("CSteamworks");
+            if (hCS) {{
+                BYTE* csfn = (BYTE*)GetProcAddress(hCS, "RestartAppIfNecessary");
+                if (csfn && csfn != fn && fn_size_ok(csfn, HOOK_SIZE)) {{
+                    static BYTE g_csrestart_orig[HOOK_SIZE]; static BYTE* g_csrestart_func = NULL;
+                    ihook(csfn, hooked_RestartAppIfNecessary, g_csrestart_orig, &g_csrestart_func);
+                    dlog("Hooked CSteamworks RestartAppIfNecessary at %p", csfn);
+                    hooked++;
+                }}
+                BYTE* csisr = (BYTE*)GetProcAddress(hCS, "IsSteamRunning");
+                if (csisr && fn_size_ok(csisr, HOOK_SIZE)) {{
+                    static BYTE g_csisr_orig[HOOK_SIZE]; static BYTE* g_csisr_func = NULL;
+                    ihook(csisr, hooked_IsSteamRunning, g_csisr_orig, &g_csisr_func);
+                    dlog("Hooked CSteamworks IsSteamRunning at %p", csisr);
+                    hooked++;
+                }}
+            }}
+        }}
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_IsSteamRunning");
         if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_IsSteamRunning, g_isr_orig, &g_isr_func); dlog("Hooked IsSteamRunning (Goldberg/proxy mode)"); hooked++; }}
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RegisterCallResult");
