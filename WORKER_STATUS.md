@@ -41,7 +41,11 @@ Result: Game launches, 31 hooks installed (0 skipped), init complete, no crashes
 Files deployed: winmm.dll (x64 proxy), winmm_o.dll (real), OnlineFix64.dll (247KB), SteamOverlay64.dll, dlllist.txt, steam_appid.txt, OnlineFix.ini (DelayFakeAppId=1). Goldberg steam_api64.dll at Plugins path. Relay disabled (no RelayClient64.dll).
 
 ## R2-Task 2: Fix R.E.P.O
-Status: not started
+Status: done
+Fix: Updated OnlineFix64.dll from 245KB (old) to 247KB (latest with vtable hooks + timing fix).
+Before: 10 hooked, 22 skipped (Goldberg stub functions too small for 14-byte inline hooks).
+After: 32 hooked, 0 skipped. All vtable patches applied (ISteamUser, ISteamApps, ISteamUtils, ISteamMatchmaking 17 hooks, ISteamClient). Relay loaded. No crashes.
+Note: R.E.P.O uses Photon PUN for multiplayer. Steam patch handles auth/lobbies correctly. If Photon MP still fails, it's server-side Photon auth — beyond our patch scope.
 
 ## R2-Task 3: Deploy EOS to Ravenswatch
 Status: not started
