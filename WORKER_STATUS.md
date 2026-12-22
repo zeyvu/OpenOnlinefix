@@ -236,7 +236,12 @@ Skipped src_* and OnlineFix (OnlineFix-internal, not SDK passthrough).
 Built successfully: EOSSDK-Win64-Shipping.dll 245 KB, 725 exports.
 
 ## R6-Task 3: Build Unity Cloud auth bypass skeleton
-Status: not started
+Status: done
+Created docs/UNITY_AUTH_BYPASS.md: documents Unity Cloud auth flow, WinHTTP proxy approach.
+Created build_unity_auth_proxy.py: builds winhttp.dll proxy (92 exports, 7 hooked).
+Intercepts WinHttpConnect/SendRequest/ReceiveResponse/ReadData for Unity auth endpoints.
+Returns fake auth JSON with generated player ID and JWT token.
+Built successfully: winhttp.dll 157 KB.
 
 ## R6-Task 4: Create automated batch test script
 Status: not started
