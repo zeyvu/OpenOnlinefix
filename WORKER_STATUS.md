@@ -135,7 +135,13 @@ x86 overlay also tries to load 64-bit GameOverlayRenderer64.dll (error 193).
 Known x86 issues to fix later: init_stats_paths crash, overlay renderer path.
 
 ## R4-Task 3: Patch Core Keeper (PlayFab)
-Status: not started
+Status: done
+AppID: 1621690. Unity Mono x64, Facepunch.Steamworks + PlayFab + PlayFabParty.
+Goldberg already in Plugins (1065 exports).
+DelayFakeAppId=1: 31 hooks, init complete, then STATUS_HEAP_CORRUPTION crash.
+DelayFakeAppId=0: 31 hooks, init complete, game runs! 128-line clean log.
+PlayFab DLLs present (PlayFab.dll, PlayFabMultiplayerSDK.dll, PlayFabParty.dll) — not yet tested if MP works through PlayFab auth.
+Hooks working: all 31 including ManualDispatch callbacks, P2P, achievements.
 
 ## R4-Task 4: Analyze Phasmophobia
 Status: not started
