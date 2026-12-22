@@ -258,4 +258,8 @@ Added kill_game_process() and deploy_all() functions.
 Made game_dir optional for --all mode. Tested --log on Core Keeper.
 
 ## R6-Task 6: Push to GitHub and update README
-Status: not started
+Status: done
+Updated README: moved Overcooked 2 and Phasmophobia to "Hooks work" section,
+added new tools (build_gdk_proxy, build_unity_auth_proxy, test_all_games),
+added new docs, updated third-party backend table with GDK and Unity Auth.
+All Round 6 tasks complete.

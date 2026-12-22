@@ -84,10 +84,13 @@ Enabled=1
 ├── build_overlay.py          # Steam overlay loader DLL
 ├── build_version_proxy.py    # version.dll proxy (alt loader)
 ├── build_emu_mode.py         # GBE emulator mode
-├── build_eos_proxy.py        # EOS SDK proxy DLL builder
+├── build_eos_proxy.py        # EOS SDK proxy DLL builder (725 exports)
 ├── build_playfab_proxy.py    # PlayFab auth bypass builder (managed C#)
 ├── build_photon_proxy.py     # Photon proxy builder (skeleton)
-├── deploy_game.py            # CLI deployment automation
+├── build_gdk_proxy.py        # GDK/Xbox xsapi.dll proxy builder (47 exports)
+├── build_unity_auth_proxy.py # Unity Cloud Auth bypass (winhttp.dll proxy, 92 exports)
+├── deploy_game.py            # CLI deployment automation (scan/status/clean/kill/log/all)
+├── test_all_games.py         # Automated batch test for all 21 games
 ├── build_all.py              # Build all DLLs at once
 ├── relay_server.py           # Relay multiplayer server
 ├── tools/
@@ -99,6 +102,10 @@ Enabled=1
 │   ├── RELAY_SERVER.md
 │   ├── PLAYFAB_BYPASS.md
 │   ├── REFERENCE_PATCH_ANALYSIS.md
+│   ├── REFERENCE_PATCH_COMPARISON.md
+│   ├── GAME_RESULTS.md
+│   ├── GDK_BYPASS.md
+│   ├── UNITY_AUTH_BYPASS.md
 │   └── ONLINEFIX_DECOMPILATION_GUIDE.md
 ├── other-ofme-games/         # Reference OnlineFix patches (16 games)
 └── build/                    # Compiled DLLs (gitignored)
@@ -106,7 +113,7 @@ Enabled=1
 
 ## Tested Games
 
-### Online multiplayer confirmed (8 games)
+### Online multiplayer confirmed (8 games, 4 relay)
 
 | Game | Mode | Arch | Engine | Notes |
 |------|------|------|--------|-------|
@@ -122,19 +129,20 @@ Enabled=1
 
 | Game | Mode | Arch | Engine | Hooks | Notes |
 |------|------|------|--------|-------|-------|
-| Lethal Company | Hook | x64 | Unity Mono | 31/0 skip | Facepunch.Steamworks, Netcode, DelayFakeAppId |
-| R.E.P.O | Hook | x64 | Unity Mono | 32/0 skip | Photon PUN, DelayFakeAppId, all vtable patches |
+| Lethal Company | Hook | x64 | Unity Mono | Goldberg, 6 cb | Facepunch.Steamworks, Netcode, DelayFakeAppId |
+| R.E.P.O | Hook | x64 | Unity Mono | Goldberg, 6 cb | Photon PUN + Facepunch, **Photon CustomAuth fails** (server-side Steam ticket validation) |
 | Ravenswatch | Proxy | x64 | Custom (FMOD) | 6 callback | EOS proxy (651 exports), Goldberg, vtable patched |
 | RV There Yet | Hook | x64 | UE5 | 32/0 skip | EOS proxy (RedpointEOS), 4 vtable patches |
-| The Forest | Hook | x64 | Unity Mono | 23/0 skip | Pure Steam networking, Goldberg (745 exports) |
-| Core Keeper | Hook | x64 | Unity Mono | 31/0 skip | Facepunch + PlayFab + PlayFabParty, DelayFakeAppId=0 |
+| The Forest | Hook | x64 | Unity Mono | Goldberg, 6 cb | Pure Steam networking, 55-line log, clean |
+| Core Keeper | Hook | x64 | Unity Mono | Goldberg, 6 cb | Facepunch + PlayFab + PlayFabParty, DelayFakeAppId=0 |
+| Overcooked 2 | Hook | x86 | Unity | 23/0 skip | x86 DllMain crash fixed, Goldberg auto-detected |
+| Phasmophobia | Hook | x64 | Unity IL2CPP | 6 callback | Goldberg auto-detected, Unity Cloud auth blocks online |
 
 ### Single-player patched (launches and plays)
 
 | Game | Mode | Arch | Engine | Notes |
 |------|------|------|--------|-------|
 | Terraria | Proxy | x86 | .NET | ManualDispatch callback patching, Spacewar 480 |
-| Overcooked 2 | Hook | x86 | Unity | Goldberg auto-detected, 23 hooks, game runs |
 | Bread & Fred | Hook | x64 | Unity + EOS | EOS proxy built, reaches multiplayer lobby |
 | Factorio | Hook | x64 | Custom | Server-side ticket verification blocks relay MP |
 | Project Zomboid | Hook | x64 | Java | Must launch via .bat, not EXE |
@@ -148,7 +156,7 @@ Enabled=1
 | Valheim | PlayFab | Managed bypass built | PlayFab auth rejects Spacewar tickets |
 | Bodycam | EOS + EAC | EOS proxy built, EAC bypass partial | UE5, "Connection to Steam FAILED" |
 | Content Warning | Photon | Skeleton proxy | Unity + Photon PUN |
-| Phasmophobia | Photon | Goldberg, 6 hooks, runs | Unity IL2CPP + Photon + Vivox, Goldberg auto-detected, game runs (Unity Cloud auth blocks online) |
+| Phasmophobia | Photon + Unity Auth | Goldberg, 6 hooks, runs | Unity IL2CPP + Photon + Vivox, Goldberg auto-detected, Unity Cloud auth bypass skeleton built |
 
 ### Not compatible
 
@@ -166,6 +174,8 @@ Beyond Steam API hooks, OpenOnlineFix includes proxy DLLs for games that use thi
 | **PlayFab** (Microsoft) | `Custom.dll` (managed C#) | Built | Raft, Valheim |
 | **Photon** (Exit Games) | `PhotonCustom.dll` (managed C#) | Skeleton | R.E.P.O, Content Warning, Phasmophobia |
 | **EAC** (Easy Anti-Cheat) | Launcher bypass + stubs | Partial | Bodycam |
+| **GDK** (Xbox Game Dev Kit) | `xsapi.dll` proxy (47 exports) | Skeleton | PEAK |
+| **Unity Auth** (Unity Cloud) | `winhttp.dll` proxy (92 exports) | Skeleton | Phasmophobia |
 
 ## Patching Patterns
 
