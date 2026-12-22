@@ -299,7 +299,11 @@ Added underscore variant matching for folder names.
 Log-only test: 17/21 installed, 15/17 OK with hooks. Updated GAME_RESULTS.md.
 
 ## R7-Task 5: Document Third-Party Auth Patterns
-Status: not started
+Status: done
+Created docs/THIRD_PARTY_AUTH_PATTERNS.md covering all 7 auth systems:
+Photon PUN, Unity Cloud, PlayFab, EOS, EAC, Facepunch, GDK/Xbox Live.
+Each section: how it works, error message, bypass approach, tool, status.
+Summary table and key insight about server-side vs local validation.
 
 ## R7-Task 6: Push to GitHub
 Status: not started
