@@ -731,6 +731,13 @@ static int g_friends_vtable_patched = 0;
 static void* g_iface_user = NULL;
 static void* g_iface_friends = NULL;
 
+// Forward declarations for vtable wrappers used before their definitions
+#ifdef _WIN64
+static int wrapped_UserHasLicenseForApp(void* self, UINT64 steamID, unsigned int appID);
+#else
+static int __fastcall wrapped_UserHasLicenseForApp(void* self, void* edx_unused, UINT64 steamID, unsigned int appID);
+#endif
+
 #ifdef _WIN64
 static int vt_User_BLoggedOn(void* self) {{
     return 1;
@@ -1976,10 +1983,9 @@ static void init_stats_paths(void) {{
     if (g_stats_dir[0]) return;
     char public_dir[MAX_PATH];
     if (!GetEnvironmentVariableA("PUBLIC", public_dir, MAX_PATH))
-        strcpy(public_dir, "C:\\Users\\Public");
+        strcpy(public_dir, "C:\\\\Users\\\\Public");
     snprintf(g_stats_dir, MAX_PATH, "%s\\\\Documents\\\\OnlineFix\\\\%u\\\\Stats",
              public_dir, g_real_appid);
-    // Create directory tree
     char tmp[MAX_PATH];
     snprintf(tmp, MAX_PATH, "%s\\\\Documents\\\\OnlineFix", public_dir);
     CreateDirectoryA(tmp, NULL);
@@ -2569,12 +2575,27 @@ static void hook_steam_api(HMODULE steam_api) {{
     // resolving the original function addresses via GetProcAddress
     InterlockedExchange(&g_skip_gpa_redirect, 1);
 
-    if (is_proxy_mode()) {{
-        dlog("Proxy mode detected - hooking only callback dispatch for relay");
-        init_stats_paths();
+    // Detect Goldberg: >500 exports means it's already handling AppID, subscriptions, etc.
+    int is_goldberg_api = 0;
+    {{
+        PIMAGE_DOS_HEADER dos = (PIMAGE_DOS_HEADER)steam_api;
+        PIMAGE_NT_HEADERS nt = (PIMAGE_NT_HEADERS)((BYTE*)steam_api + dos->e_lfanew);
+        DWORD exp_rva = nt->OptionalHeader.DataDirectory[0].VirtualAddress;
+        if (exp_rva) {{
+            PIMAGE_EXPORT_DIRECTORY exp_dir = (PIMAGE_EXPORT_DIRECTORY)((BYTE*)steam_api + exp_rva);
+            if (exp_dir->NumberOfNames > 500) is_goldberg_api = 1;
+        }}
+    }}
+
+    if (is_proxy_mode() || is_goldberg_api) {{
+        if (is_goldberg_api)
+            dlog("Goldberg steam_api detected (%s) - hooking only callbacks (Goldberg handles the rest)", STEAMAPI_DLL);
+        else
+            dlog("Proxy mode detected - hooking only callback dispatch for relay");
+        // init_stats_paths() deferred to first use — CreateDirectoryA crashes on x86 during DllMain
         BYTE* fn;
         int hooked = 0;
-        // In proxy mode, proxy DLL handles Init/RestartApp/etc.
+        // In proxy/Goldberg mode, skip flat API hooks — Goldberg or proxy DLL handles Init/AppID/etc.
         // But we still need callback dispatch hooks for relay lobby callbacks.
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_RegisterCallResult");
         if (fn && fn_size_ok(fn, HOOK_SIZE)) {{ ihook(fn, hooked_RegisterCallResult, g_regcr_orig, &g_regcr_func); dlog("Hooked RegisterCallResult (proxy mode)"); hooked++; }}
@@ -2614,7 +2635,7 @@ static void hook_steam_api(HMODULE steam_api) {{
     TRY_HOOK("SteamAPI_ISteamApps_BIsSubscribedApp", hooked_BIsSubscribedApp, g_bissubapp_orig, g_bissubapp_func, "BIsSubscribedApp")
     TRY_HOOK("SteamAPI_ISteamFriends_GetPersonaName", hooked_GetPersonaName, g_getpname_orig, g_getpname_func, "GetPersonaName")
 
-    init_stats_paths();
+    // init_stats_paths() deferred to first use — CreateDirectoryA crashes on x86 during DllMain
     TRY_HOOK("SteamAPI_ISteamUserStats_SetAchievement", hooked_SetAchievement, g_setach_orig, g_setach_func, "SetAchievement (local)")
     TRY_HOOK("SteamAPI_ISteamUserStats_ClearAchievement", hooked_ClearAchievement, g_clearach_orig, g_clearach_func, "ClearAchievement (local)")
     TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievement", hooked_GetAchievement, g_getach_orig, g_getach_func, "GetAchievement (local)")
