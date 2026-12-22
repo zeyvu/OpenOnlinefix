@@ -303,11 +303,10 @@ __declspec(dllexport) int SystemNative_ReadDirR(void* dir, void* buffer, int buf
         return 0; // End of directory — managed code checks Name != null
     }
 
-    // Store name in both DirState (persistent) and buffer (immediate use)
-    // Write to buffer first (what managed code expects)
-    char* nameBuf = (char*)buffer;
+    // Convert name to UTF-8 and store in DirState for pointer stability
+    {
     int nameLen = WideCharToMultiByte(CP_UTF8, 0, state->findData.cFileName, -1,
-                                       nameBuf, bufSize, NULL, NULL);
+                                       state->lastNameUtf8, sizeof(state->lastNameUtf8), NULL, NULL);
     if (nameLen <= 0) {
         outputEntry->Name = NULL;
         outputEntry->NameLength = 0;
@@ -315,15 +314,21 @@ __declspec(dllexport) int SystemNative_ReadDirR(void* dir, void* buffer, int buf
         return -1;
     }
     nameLen--; // exclude null terminator for NameLength
-
-    // Also store in DirState for persistence
-    memcpy(state->lastNameUtf8, nameBuf, nameLen + 1);
     state->lastNameLen = nameLen;
 
-    outputEntry->Name = nameBuf;
+    // Also copy to caller buffer if provided
+    if (buffer && bufSize > 0) {
+        int copyLen = nameLen + 1;
+        if (copyLen > bufSize) copyLen = bufSize;
+        memcpy(buffer, state->lastNameUtf8, copyLen);
+    }
+
+    // Point Name to DirState's persistent buffer (survives until next ReadDirR call)
+    outputEntry->Name = state->lastNameUtf8;
     outputEntry->NameLength = nameLen;
     outputEntry->InodeType = (state->findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? DT_DIR : DT_REG;
-    dlog("ReadDirR: '%s' len=%d type=%d", nameBuf, nameLen, outputEntry->InodeType);
+    dlog("ReadDirR: '%s' len=%d type=%d", state->lastNameUtf8, nameLen, outputEntry->InodeType);
+    }
 
     // Advance to next entry
     if (!FindNextFileW(state->dirHandle, &state->findData))

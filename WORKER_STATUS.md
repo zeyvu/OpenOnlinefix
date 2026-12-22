@@ -662,3 +662,11 @@ Deployed to 27 games total:
 - 4 x86 games: OnlineFix.dll + winmm.dll updated (Terraria, Castle Crashers, Noita, Overcooked 2)
 - Teardown: proxy mode, OnlineFix64.dll only
 - Cleared all onlinefix.log files for fresh logs on next launch
+
+## R13-Task 8: Core Keeper ReadDirR fix
+Status: done
+Root cause: Name pointer in DirectoryEntry pointed to caller-provided buffer (transient).
+Fix: Name now points to DirState->lastNameUtf8 (persistent across calls).
+The .NET runtime reads Name after ReadDirR returns — pointer must remain valid.
+Also copies to caller buffer for compatibility.
+Rebuilt System.Native.dll (175,616 bytes), deployed to Core Keeper root + Plugins.
