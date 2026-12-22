@@ -681,3 +681,14 @@ Key finding: LoginWithCustomID requires NO server-side ticket validation.
 PlayFabBypass.dll (R12) hooks LoginWithSteam JIT → redirects to LoginWithCustomID.
 Works for managed PlayFab (Raft, Valheim, RoR2). Native PlayFab (Dome Keeper) needs different approach.
 Updated docs/PLAYFAB_BYPASS.md with method inventory and affected games table.
+
+---
+# Round 14
+
+## R14-Task 1: Build a local relay server
+Status: done
+Relay server already existed at relay_server.py (R9). Copied to tools/relay_server.py as requested.
+Protocol: 4-byte LE length + 1-byte type (0x00=control, 0x01=gamedata) + payload.
+Message types: register, heartbeat, relay_status, lobby_create/list/join/leave, set_steam_id, lobby_data.
+Tested: register → registered ack, heartbeat → heartbeat_ack, relay_status → 1 player online.
+Server routes P2P packets between players with same AppID. Lobby system with host transfer.
