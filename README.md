@@ -134,7 +134,7 @@ Enabled=1
 | Game | Mode | Arch | Engine | Notes |
 |------|------|------|--------|-------|
 | Terraria | Proxy | x86 | .NET | ManualDispatch callback patching, Spacewar 480 |
-| Overcooked 2 | Hook | x86 | Unity | Goldberg (690 exports), 5 hooks (x86 DLL init issue) |
+| Overcooked 2 | Hook | x86 | Unity | Goldberg auto-detected, 23 hooks, game runs |
 | Bread & Fred | Hook | x64 | Unity + EOS | EOS proxy built, reaches multiplayer lobby |
 | Factorio | Hook | x64 | Custom | Server-side ticket verification blocks relay MP |
 | Project Zomboid | Hook | x64 | Java | Must launch via .bat, not EXE |
@@ -148,7 +148,7 @@ Enabled=1
 | Valheim | PlayFab | Managed bypass built | PlayFab auth rejects Spacewar tickets |
 | Bodycam | EOS + EAC | EOS proxy built, EAC bypass partial | UE5, "Connection to Steam FAILED" |
 | Content Warning | Photon | Skeleton proxy | Unity + Photon PUN |
-| Phasmophobia | Photon | 32 hooks but crash | Unity IL2CPP + Photon + Vivox, ACCESS_VIOLATION after init |
+| Phasmophobia | Photon | Goldberg, 6 hooks, runs | Unity IL2CPP + Photon + Vivox, Goldberg auto-detected, game runs (Unity Cloud auth blocks online) |
 
 ### Not compatible
 
