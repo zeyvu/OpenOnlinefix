@@ -403,3 +403,13 @@ Status: done
 4. Auto-adds Mono dllmap entries:
    - System.Native -> System.Native.dll (os="windows") for Unity 6
    - libsteam_api -> steam_api64.dll (os="windows") for Facepunch.Steamworks
+
+## R9-Task 5: Document Unity 6 Fixes
+Status: done
+Created docs/UNITY6_SYSTEM_NATIVE.md covering:
+- Problem description (DllNotFoundException on Unity 6000.x)
+- DirectoryEntry struct layout and alignment
+- Name pointer lifetime issue and fix
+- All 9 implemented POSIX-to-Win32 function mappings
+- Deployment instructions (auto and manual)
+- Known issues (2 non-fatal NullRefs in mod enumeration)
