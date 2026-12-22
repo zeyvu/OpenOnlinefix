@@ -73,3 +73,25 @@ All 13 DLLs compile successfully:
 - PhotonCustom.dll (4KB) + PhotonHelper64.dll (144KB) — Photon bypass
 - RelayClient.dll (132KB) — Relay client
 build_all.py, build_eos_proxy.py, build_playfab_proxy.py, build_photon_proxy.py all pass.
+
+---
+
+# Round 3 Tasks
+
+## R3-Task 1: Fix Ravenswatch crash
+Status: done
+Root cause: steam_api64.dll was a broken proxy DLL (imports OnlineFix64.dll + RelayClient64.dll + StubDRM64.dll) from a previous patch attempt. LoadLibrary failed with error 126 (MODULE_NOT_FOUND) because StubDRM64.dll wasn't deployed.
+Fix: Moved broken proxy aside, restored real Goldberg from steam_api64_o.dll, created steam_settings/ with AppID 2071280.
+Result: Game runs! Proxy mode detected (6 callback hooks), ISteamClient vtable hooked (3 interfaces), ISteamUser patched (BLoggedOn->true), ISteamMatchmaking patched (17 hooks), EOS proxy loaded (651 exports, platform created).
+
+## R3-Task 2: Check all game logs
+Status: not started
+
+## R3-Task 3: Update game database
+Status: not started
+
+## R3-Task 4: Update README
+Status: not started
+
+## R3-Task 5: Create deploy_game.py
+Status: not started
