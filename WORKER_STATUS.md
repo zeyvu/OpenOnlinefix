@@ -554,3 +554,14 @@ Hooks PlayFabClientAPI.LoginWithSteam at JIT level, redirects to LoginWithCustom
 Background thread waits for Mono domain + PlayFab assembly to load, then patches JIT-compiled method.
 Uses same approach as PhotonAuthBypass.dll (Mono embedding + 14-byte absolute JMP hook).
 Build output: build/PlayFabBypass.dll (156,160 bytes)
+
+## R12-Task 2: Analyze Deep Rock Galactic reference patch
+Status: done
+Reference OnlineFix64.dll: 11.9MB monolith, same 44 exports as our 253KB DLL.
+Imports WS2_32+WLDAP32 (built-in networking). No winmm.dll — installs in Engine Steamworks path.
+steam_api64.dll = Goldberg (1019 exports), .of backup identical.
+ModIOAuth.exe: 17.5MB packed x86 tool for mod.io (workshop mods, not needed for MP).
+Our patch: deployed at FSD/Binaries/Win64/ with winmm.dll hook mode.
+Test: 8 proxy hooks, 3 ISteamClient interfaces, 17 matchmaking hooks, SteamID resolved.
+DRG is pure Steam — no PlayFab/EOS/Photon. Should work for MP with relay.
+Output: docs/DRG_ANALYSIS.md
