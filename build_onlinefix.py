@@ -3366,15 +3366,15 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {{
 
     LONG gc = InterlockedIncrement(&g_gpa_total);
     if (gc <= 5 || (gc % 5000) == 0)
-        dlog("GPA tick #%ld func=%s", gc, lpProcName);
+        vlog("GPA tick #%ld func=%s", gc, lpProcName);
 
     DWORD now = GetTickCount();
     DWORD elapsed = now - g_gpa_last_work;
     if (gc <= 3)
-        dlog("GPA slow #%ld: now=%lu last=%lu elapsed=%lu relay_pump=%p", gc, now, g_gpa_last_work, elapsed, pfn_relay_pump);
+        vlog("GPA slow #%ld: now=%lu last=%lu elapsed=%lu relay_pump=%p", gc, now, g_gpa_last_work, elapsed, pfn_relay_pump);
     if (elapsed >= 200) {{
         g_gpa_last_work = now;
-        if (gc <= 3) dlog("GPA heavy work ENTERING (tick %ld)", gc);
+        if (gc <= 3) vlog("GPA heavy work ENTERING (tick %ld)", gc);
         __try {{
             try_patch_mm_vtable();
             process_relay_control();
