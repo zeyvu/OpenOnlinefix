@@ -523,3 +523,13 @@ Root causes:
 2. OnlineFix.ini had Relay disabled (Server=, Port=, Enabled=false)
 Fix: Deployed RelayClient64.dll, set Relay Server=192.168.100.66 Port=1337 Enabled=1.
 Cleared old logs. Needs manual launch to verify relay connects.
+
+## R11-Task 4: Deploy PEAK with Photon + EOS bypass
+Status: done
+Deployed full patch to PEAK (C:\Games\peak):
+- winmm.dll + OnlineFix64.dll + SteamOverlay64.dll + RelayClient64.dll
+- PhotonAuthBypass.dll (same Mono hook as R.E.P.O)
+- EOS proxy (backed up original EOSSDK-Win64-Shipping.dll as _o.dll)
+- OnlineFix.ini: AppID 2704500, DelayFakeAppId=1500 (Unity Mono), relay enabled
+- dlllist.txt: SteamOverlay64.dll, OnlineFix64.dll, PhotonAuthBypass.dll
+Needs manual launch to test.
