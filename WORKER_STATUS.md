@@ -832,3 +832,37 @@ Created build_dinput8_proxy.py: same architecture as winmm proxy but for dinput8
 Loads real DLL from dinput8_o.dll (renamed original) with System32 fallback.
 Features: dlllist.txt loader, SteamAppId env setup, Mono managed assembly loading, .net/.net.org support.
 Built: dinput8_x64.dll (158,720 bytes), dinput8_x86.dll (131,584 bytes) — both compile clean.
+
+## R16-Task 3: Analyze version.dll as Universal Proxy
+Status: done
+version.dll has 17 exports (both x64 and x86 identical).
+Created build_version_proxy.py: same architecture as winmm/dinput8 proxies.
+Built: version_x64.dll (153,600 bytes), version_x86.dll (128,512 bytes) — both compile clean.
+Import analysis across all 25+ games:
+- Most game EXEs import neither winmm, dinput8, nor version directly (they're Unity/UE launcher stubs)
+- UnityPlayer.dll imports BOTH winmm.dll AND version.dll — winmm proxy works for all Unity games
+- Castle Crashers: imports dinput8.dll (not winmm) — dinput8 proxy needed
+- Barotrauma: .NET 8/coreclr, imports none of the three
+- RV There Yet, Satisfactory: EXE imports version.dll
+Proxy DLL priority: winmm > dinput8 > version > winmm (default fallback)
+
+## R16-Task 4: Update GUI Auto-Detection
+Status: done
+Updated detect_injection_method() in gui.py:
+- Added `imports_dinput8` to result dict
+- Added `proxy_dll` field to all detection branches (winmm/dinput8/version)
+- Detection priority: winmm.dll → dinput8.dll → version.dll → winmm (default)
+- Updated injection label display to show detected proxy DLL name
+- Updated patch plan display to show correct proxy name
+- Did NOT change GUI structure or add buttons per instructions
+
+## R16-Task 5: Document Findings
+Status: done
+Created docs/PROXY_SELECTION.md covering:
+- Three proxy DLLs: winmm (180 exports), dinput8 (6 exports), version (17 exports)
+- Detection priority: winmm → dinput8 → version → winmm (default)
+- Why winmm works as default (UnityPlayer/UE runtime import chain)
+- Deployment details (DLL renaming, dlllist.txt loader, managed assembly support)
+- DelayFakeAppId patterns: 0 (disabled), 1 (boolean), 1500 (ms), AppID (Barotrauma)
+- Per-game proxy selection table
+- Reference OnlineFix analysis (packed monoliths, no DelayFakeAppId)

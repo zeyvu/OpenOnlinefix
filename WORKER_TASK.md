@@ -34,4 +34,38 @@
 - Create `docs/PROXY_SELECTION.md` with proxy DLL selection guide
 - Include DelayFakeAppId findings from Task 1
 
-Write summary to this file when done.
+## Results Summary
+
+All 5 tasks complete.
+
+### Task 1: DelayFakeAppId Analysis — DONE
+- Reference OnlineFix DLLs are packed (.ofme sections, rsize=0) — cannot extract strings
+- Reference INI files have NO DelayFakeAppId setting — it's our invention
+- Our deployed games use 4 patterns: =0 (disabled), =1 (boolean delay), =1500 (ms delay), =602960 (AppID)
+- 9 games use DelayFakeAppId>0: Bread&Fred, Core Keeper, Gamble, Lethal Company, PEAK, REPO, The Forest, Valheim, Barotrauma
+
+### Task 2: dinput8.dll Proxy — DONE
+- Created build_dinput8_proxy.py (6 exports, same loader architecture as winmm proxy)
+- Built: dinput8_x64.dll (158,720 bytes), dinput8_x86.dll (131,584 bytes)
+- Castle Crashers confirmed: imports dinput8.dll (not winmm) — this proxy covers it
+
+### Task 3: version.dll Universal Proxy — DONE
+- Created build_version_proxy.py (17 exports)
+- Built: version_x64.dll (153,600 bytes), version_x86.dll (128,512 bytes)
+- Import scan: most game EXEs don't directly import any proxy candidate; UnityPlayer.dll imports both winmm and version
+- Castle Crashers → dinput8, Noita → winmm, all Unity games → winmm (via UnityPlayer.dll)
+
+### Task 4: GUI Auto-Detection — DONE
+- Added `imports_dinput8` and `proxy_dll` fields to detect_injection_method()
+- Detection priority: winmm → dinput8 → version → winmm (default)
+- Updated injection label and patch plan to show detected proxy name
+- No structural GUI changes per instructions
+
+### Task 5: Documentation — DONE
+- Created docs/PROXY_SELECTION.md with proxy selection guide, DelayFakeAppId patterns, per-game table
+
+### Build Artifacts
+- dinput8_x64.dll: 158,720 bytes
+- dinput8_x86.dll: 131,584 bytes
+- version_x64.dll: 153,600 bytes
+- version_x86.dll: 128,512 bytes

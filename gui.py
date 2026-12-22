@@ -437,6 +437,7 @@ def detect_injection_method(exe_path, game_dir):
         "has_bind": has_bind,
         "entry_rva": entry_rva,
         "imports_winmm": "winmm.dll" in imports_lower,
+        "imports_dinput8": "dinput8.dll" in imports_lower,
         "imports_version": "version.dll" in imports_lower,
         "imports_steamapi": steamapi_dll.lower() in imports_lower,
         "steamapi_exists": steamapi_path is not None,
@@ -477,26 +478,42 @@ def detect_injection_method(exe_path, game_dir):
 
     if is_dotnet and not is_selfcontained_dotnet:
         result["method"] = "proxy"
+        result["proxy_dll"] = "winmm"
         result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
         result["reason"] = f".NET game (mscoree.dll) — proxy mode required"
     elif has_steam and result["has_steamstub"]:
         result["method"] = "proxy"
+        result["proxy_dll"] = "winmm"
         result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
         result["reason"] = f"Game has Steamstub DRM — proxy needed for DRM bypass"
     elif is_selfcontained_dotnet:
         result["method"] = "hook"
+        result["proxy_dll"] = "winmm"
         result["method_desc"] = "Hook Mode (winmm.dll proxy)"
         result["reason"] = "Self-contained .NET app — hook mode works (no mscoree.dll)"
     elif result["imports_winmm"]:
         result["method"] = "hook"
+        result["proxy_dll"] = "winmm"
         result["method_desc"] = "Hook Mode (winmm.dll proxy)"
         result["reason"] = "Game imports winmm.dll — hook mode via DLL search order"
+    elif result["imports_dinput8"]:
+        result["method"] = "hook"
+        result["proxy_dll"] = "dinput8"
+        result["method_desc"] = "Hook Mode (dinput8.dll proxy)"
+        result["reason"] = "Game imports dinput8.dll — hook mode via dinput8 proxy"
+    elif result["imports_version"]:
+        result["method"] = "hook"
+        result["proxy_dll"] = "version"
+        result["method_desc"] = "Hook Mode (version.dll proxy)"
+        result["reason"] = "Game imports version.dll — hook mode via version proxy"
     elif has_steam:
         result["method"] = "hook"
+        result["proxy_dll"] = "winmm"
         result["method_desc"] = "Hook Mode (winmm.dll proxy)"
         result["reason"] = "Hook mode — winmm.dll loaded indirectly by most games"
     else:
         result["method"] = "hook"
+        result["proxy_dll"] = "winmm"
         result["method_desc"] = "Hook Mode (winmm.dll proxy)"
         result["reason"] = "Hook mode default"
 
@@ -924,13 +941,12 @@ class PatchBuilderApp:
             self.log(f"  Runtime: .NET (managed game)\n", "dim")
 
         self.injection_var.set(info["method"])
+        proxy_dll = info.get("proxy_dll", "winmm")
         if info["method"] == "hook":
-            self.injection_label.configure(text="Hook Mode (winmm.dll)", foreground="#a6e3a1")
+            self.injection_label.configure(text=f"Hook Mode ({proxy_dll}.dll)", foreground="#a6e3a1")
         elif info["method"] == "proxy":
             steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
             self.injection_label.configure(text=f"Steam API Proxy ({steamapi})", foreground="#f9e2af")
-        elif info["method"] == "hook_version":
-            self.injection_label.configure(text="Hook Mode (version.dll)", foreground="#89b4fa")
         self.log(f"  Method: {info['method_desc']}\n", "ok")
         self.log(f"  Reason: {info['reason']}\n", "dim")
 
@@ -1030,7 +1046,7 @@ class PatchBuilderApp:
         suffix = "64" if arch == "x64" else ""
         plan_items = []
         if info["method"] == "hook":
-            plan_items.append(f"  winmm.dll proxy -> loads OnlineFix{suffix}.dll")
+            plan_items.append(f"  {proxy_dll}.dll proxy -> loads OnlineFix{suffix}.dll")
         else:
             sa = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
             plan_items.append(f"  {sa} proxy (backup original as {sa.replace('.dll', '_o.dll')})")
