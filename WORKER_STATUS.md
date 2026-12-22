@@ -263,3 +263,30 @@ Updated README: moved Overcooked 2 and Phasmophobia to "Hooks work" section,
 added new tools (build_gdk_proxy, build_unity_auth_proxy, test_all_games),
 added new docs, updated third-party backend table with GDK and Unity Auth.
 All Round 6 tasks complete.
+
+---
+
+# Round 7 Tasks
+
+## R7-Task 1: Build Photon Auth Bypass for R.E.P.O
+Status: done
+Created build_photon_auth_bypass.py: generates PhotonAuthBypass.dll (151 KB).
+Uses Mono embedding API to find AuthValues.set_AuthType at runtime and patch it
+to force CustomAuthenticationType.None instead of Steam.
+Background thread polls for 60s until PhotonRealtime assembly loads.
+Created docs/PHOTON_AUTH_BYPASS.md with architecture analysis.
+
+## R7-Task 2: Test Unity Auth Proxy on Phasmophobia
+Status: not started
+
+## R7-Task 3: Create Mono Interop Header
+Status: not started
+
+## R7-Task 4: Improve test_all_games.py
+Status: not started
+
+## R7-Task 5: Document Third-Party Auth Patterns
+Status: not started
+
+## R7-Task 6: Push to GitHub
+Status: not started
