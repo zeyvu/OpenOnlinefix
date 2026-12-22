@@ -154,7 +154,14 @@ Uses Steamworks.NET through IL2CPP, not managed Mono.
 Needs investigation: may require proxy mode instead of hook mode for IL2CPP games.
 
 ## R4-Task 5: Study Defilade reference
-Status: not started
+Status: done
+Defilade: Godot x64 + GodotSteam (libgodotsteam), AppID 5246700, Goldberg (1064 exports).
+Reference OnlineFix64.dll: 13.5 MB, imports WS2_32+WLDAP32 (built-in networking), has [Hashes] integrity check.
+Ours: 248 KB + RelayClient64.dll (160 KB), hook+relay approach.
+Our deployed patch: 10 hooked, 22 skipped (functions too small for 14-byte inline hook).
+Key finding: relay lobbies WORK — CreateLobby, RequestLobbyList, LobbyMatchList all functional through relay.
+GodotSteam lobby error 15 from earlier was likely before relay was enabled.
+Godot games have many tiny Goldberg stubs → need smaller hook technique (5-byte JMP+trampoline) in future.
 
 ## R4-Task 6: Update README + game database
 Status: not started
