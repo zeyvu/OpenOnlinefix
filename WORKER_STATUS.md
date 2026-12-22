@@ -749,3 +749,17 @@ Game: x64 Unity IL2CPP, pure Steam (Steamworks.NET, no PlayFab/EOS/Photon).
 steam_api64.dll already Goldberg (1069 exports).
 Deployed: winmm.dll (175,104), OnlineFix64.dll (250,368), SteamOverlay64.dll, steam_settings/.
 AppID 431240, added to APPID_CACHE + humanfallflat alias.
+
+## R15-Task 3: Test relay server with patched games
+Status: done
+Started relay_server.py on 127.0.0.1:1337.
+Full protocol test PASSED:
+- register → registered ack (status=connected, players_online=1)
+- lobby_create → lobby_created (lobby_id assigned)
+- lobby_list → 1 lobby returned with correct details
+- gamedata broadcast (MSG_GAMEDATA 0x01) → accepted
+- heartbeat → heartbeat_ack with timestamp
+Protocol confirmed compatible: RelayClient64.dll ↔ relay_server.py.
+Configured relay for Lethal Company + The Forest (Server=127.0.0.1, Enabled=1).
+Deployed RelayClient64.dll to both games, added to dlllist.txt.
+Note: actual in-game relay test requires user to launch game.
