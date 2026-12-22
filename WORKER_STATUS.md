@@ -228,7 +228,12 @@ Moved both to correct per-game sections. Removed empty "Crashes" section.
 Updated summary: 8 hooks work (was 6), 5 SP patched (was 6), 0 crashes (was 1).
 
 ## R6-Task 2: Expand EOS proxy to 746 exports
-Status: not started
+Status: done
+Analyzed reference Bodycam proxy (746 exports = 680 original SDK + 66 extras).
+Extras: EOS Inventory/ReceiptValidator/CustomInvites APIs (newer SDK), src_* (libsamplerate), OnlineFix marker.
+Added 35 missing EOS exports to eos_exports.txt (now 725 total).
+Skipped src_* and OnlineFix (OnlineFix-internal, not SDK passthrough).
+Built successfully: EOSSDK-Win64-Shipping.dll 245 KB, 725 exports.
 
 ## R6-Task 3: Build Unity Cloud auth bypass skeleton
 Status: not started

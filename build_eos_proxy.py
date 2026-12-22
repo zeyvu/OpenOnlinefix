@@ -129,7 +129,7 @@ def generate_asm(forwarded):
         FuncName ENDP
     """
     lines = [
-        "; EOS Proxy - forwarding trampolines (generated)',",
+        "; EOS Proxy - forwarding trampolines (generated)",
         "; Each stub is an indirect jmp through a function pointer table",
         "",
         ".DATA",
