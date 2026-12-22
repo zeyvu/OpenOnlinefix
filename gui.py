@@ -24,8 +24,11 @@ BUILD_DIR = SCRIPT_DIR / "build"
 
 STEAMLESS_CLI = SCRIPT_DIR / "tools" / "Steamless" / "Steamless.CLI.exe"
 
-# Known game database: maps game name (lowercase) to (AppID, mode, notes)
-KNOWN_GAMES = {
+# AppID lookup cache — ONLY used for quick AppID resolution (no network needed).
+# Patching decisions are NEVER based on this list. The tool scans game files to
+# detect engine, architecture, DRM, third-party SDKs, and injection method.
+# Any unknown game gets patched correctly just by scanning its files.
+APPID_CACHE = {
     "moon sweepers": (5335510, "hook", "Unity IL2CPP, relay multiplayer confirmed"),
     "moonsweepers": (5335510, "hook", "Unity IL2CPP, relay multiplayer confirmed"),
     "how to fish": (4001890, "hook", "Unity Mono, Steamstub DRM, relay confirmed"),
@@ -981,6 +984,45 @@ class PatchBuilderApp:
 
         self.log(f"  Total imports: {len(info['imports'])} DLLs\n", "dim")
 
+        # Patch plan summary — show what deploy will do based purely on scan results
+        self.log(f"\n{'=' * 60}\n", "dim")
+        self.log(f"PATCH PLAN (auto-detected from files):\n", "info")
+        suffix = "64" if arch == "x64" else ""
+        plan_items = []
+        if info["method"] == "hook":
+            plan_items.append(f"  winmm.dll proxy -> loads OnlineFix{suffix}.dll")
+        else:
+            sa = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+            plan_items.append(f"  {sa} proxy (backup original as {sa.replace('.dll', '_o.dll')})")
+        plan_items.append(f"  OnlineFix{suffix}.dll + SteamOverlay{suffix}.dll")
+        plan_items.append(f"  RelayClient{suffix}.dll (P2P relay)")
+        plan_items.append(f"  OnlineFix.ini + steam_appid.txt (AppID=480 Spacewar)")
+        if info.get("has_steamstub"):
+            plan_items.append(f"  Steamless EXE unpack (DRM removal)")
+        if info.get("has_eos"):
+            plan_items.append(f"  EOS proxy (DeviceId auth bypass)")
+        if info.get("has_system_native"):
+            plan_items.append(f"  System.Native.dll stub (Unity 6 fix)")
+        if info.get("has_facepunch") and info.get("mono_config_path"):
+            plan_items.append(f"  Mono dllmap: libsteam_api -> steam_api{suffix}.dll")
+        if info.get("ue4_steam_path"):
+            plan_items.append(f"  UE4: deploy config to Engine/Steamworks path")
+        if info.get("is_goldberg"):
+            plan_items.append(f"  Goldberg detected: callback hooks only (skip flat API)")
+            plan_items.append(f"  steam_settings/ folder for Goldberg config")
+        if info.get("needs_delay_appid"):
+            plan_items.append(f"  DelayFakeAppId=1 (Unity Mono pre-init fix)")
+        # Warnings
+        if info.get("has_playfab"):
+            plan_items.append(f"  WARNING: PlayFab auth — MP may need bypass")
+        if info.get("has_photon"):
+            plan_items.append(f"  WARNING: Photon auth — MP may need bypass")
+        if info.get("has_eac"):
+            plan_items.append(f"  WARNING: EAC detected — online blocked without bypass")
+        for item in plan_items:
+            self.log(f"{item}\n", "ok" if not item.strip().startswith("WARNING") else "warn")
+        self.log(f"{'=' * 60}\n", "dim")
+
         game_name = self.game_name.get().strip()
         if game_name:
             self.log(f"  Searching Steam for \"{game_name}\"...\n", "dim")
@@ -991,7 +1033,7 @@ class PatchBuilderApp:
     def _auto_appid_search(self, game_name, gen=0):
         """Background: auto-search Steam for AppID by game name."""
         # Check local game database first (instant, no network)
-        db_entry = KNOWN_GAMES.get(game_name.lower())
+        db_entry = APPID_CACHE.get(game_name.lower())
         if db_entry and db_entry[0] > 0:
             appid, mode, notes = db_entry
             if gen == self._detect_gen:
