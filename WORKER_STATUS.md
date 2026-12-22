@@ -102,4 +102,14 @@ Status: done
 Added new "Launches and hooks work" section with Lethal Company (31 hooks), R.E.P.O (32 hooks), Ravenswatch (proxy+EOS), RV There Yet (32 hooks+EOS). Updated third-party table (EOS tested on 4 games, PlayFab managed bypass built, Photon skeleton). Updated project structure with new files.
 
 ## R3-Task 5: Create deploy_game.py
-Status: not started
+Status: done
+Created deploy_game.py CLI tool (~370 lines):
+- Auto-detects: arch, engine (Unity Mono), DRM, third-party SDKs (EOS, Photon, PlayFab)
+- Finds Goldberg in reference patches and deploys it
+- Backs up originals before overwriting
+- Creates correct OnlineFix.ini (with DelayFakeAppId for Unity Mono)
+- EOS proxy auto-deploy when EOS SDK detected
+- --restore mode to cleanly remove patch
+- --check mode to scan logs for errors
+- --no-build to skip compilation
+- Tested on Lethal Company (Unity Mono, Goldberg) and R.E.P.O (Photon PUN)

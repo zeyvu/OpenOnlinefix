@@ -1,0 +1,493 @@
+"""
+deploy_game.py - CLI deployment automation for OpenOnlineFix patches
+
+Auto-detects game architecture, engine, DRM, and third-party SDKs,
+then builds and deploys the correct patch files.
+
+Usage:
+  python -I deploy_game.py "C:/Games/mygame/steamapps/common/MyGame"
+  python -I deploy_game.py "C:/Games/mygame" --exe MyGame.exe --appid 12345
+  python -I deploy_game.py "C:/Games/mygame" --restore
+  python -I deploy_game.py "C:/Games/mygame" --check
+"""
+import argparse
+import os
+import shutil
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).parent
+BUILD_DIR = SCRIPT_DIR / "build"
+SYSTEM32 = Path(r"C:\Windows\System32")
+
+
+def detect_pe_arch(filepath):
+    try:
+        with open(filepath, 'rb') as f:
+            if f.read(2) != b'MZ':
+                return None
+            f.seek(0x3C)
+            pe_offset = struct.unpack('<I', f.read(4))[0]
+            f.seek(pe_offset)
+            if f.read(4) != b'PE\x00\x00':
+                return None
+            machine = struct.unpack('<H', f.read(2))[0]
+            if machine == 0x14C:
+                return "x86"
+            elif machine == 0x8664:
+                return "x64"
+    except Exception:
+        pass
+    return None
+
+
+def detect_pe_imports(filepath):
+    try:
+        import pefile
+        pe = pefile.PE(str(filepath), fast_load=True)
+        pe.parse_data_directories(directories=[1])
+        imports = []
+        if hasattr(pe, 'DIRECTORY_ENTRY_IMPORT'):
+            for entry in pe.DIRECTORY_ENTRY_IMPORT:
+                imports.append(entry.dll.decode())
+        pe.close()
+        return imports
+    except Exception:
+        return []
+
+
+def detect_pe_exports_count(filepath):
+    try:
+        import pefile
+        pe = pefile.PE(str(filepath), fast_load=True)
+        pe.parse_data_directories(directories=[0])
+        count = len(pe.DIRECTORY_ENTRY_EXPORT.symbols) if hasattr(pe, 'DIRECTORY_ENTRY_EXPORT') else 0
+        pe.close()
+        return count
+    except Exception:
+        return 0
+
+
+def find_exe(game_dir):
+    gd = Path(game_dir)
+    exes = []
+    for f in gd.iterdir():
+        if f.suffix.lower() == '.exe' and f.is_file():
+            name = f.name.lower()
+            if any(skip in name for skip in ['unins', 'setup', 'crash', 'redist', 'vc_redist', 'dxsetup']):
+                continue
+            exes.append(f)
+    if len(exes) == 1:
+        return exes[0]
+    for e in exes:
+        if 'shipping' in e.name.lower() or e.stem.lower() == gd.name.lower().replace(' ', ''):
+            return e
+    if exes:
+        biggest = max(exes, key=lambda f: f.stat().st_size)
+        return biggest
+    return None
+
+
+def find_steamapi(game_dir, arch):
+    steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+    gd = Path(game_dir)
+    direct = gd / steamapi
+    if direct.exists():
+        return direct
+    for root, dirs, files in os.walk(game_dir):
+        for f in files:
+            if f.lower() == steamapi.lower():
+                return Path(root) / f
+    return None
+
+
+def find_eos_sdk(game_dir):
+    for root, dirs, files in os.walk(game_dir):
+        for f in files:
+            if f.lower() == "eossdk-win64-shipping.dll":
+                return Path(root) / f
+            if f.lower() == "eossdk-win64-shipping_o.dll":
+                return Path(root) / f.replace("_o.dll", ".dll")
+    return None
+
+
+def scan_game(game_dir, exe_path):
+    info = {
+        "game_dir": str(game_dir),
+        "exe": str(exe_path),
+        "arch": detect_pe_arch(exe_path) or "x64",
+        "imports": detect_pe_imports(exe_path),
+    }
+    imports_lower = [i.lower() for i in info["imports"]]
+    info["is_dotnet"] = "mscoree.dll" in imports_lower
+    info["is_unity_mono"] = False
+    info["has_eos"] = False
+    info["eos_path"] = None
+    info["has_photon"] = False
+    info["has_playfab"] = False
+    info["steamapi_path"] = None
+
+    gd = Path(game_dir)
+
+    # Unity Mono detection
+    for d in gd.iterdir():
+        if d.is_dir() and d.name.endswith("_Data"):
+            managed = d / "Managed"
+            if managed.is_dir():
+                steamworks = list(managed.glob("*steamworks*")) + list(managed.glob("*Steamworks*"))
+                if steamworks:
+                    info["is_unity_mono"] = True
+                # Photon
+                photon_dlls = list(managed.glob("Photon*.dll"))
+                if photon_dlls:
+                    info["has_photon"] = True
+                # PlayFab
+                playfab_dlls = list(managed.glob("PlayFab*.dll"))
+                if playfab_dlls:
+                    info["has_playfab"] = True
+
+    # EOS
+    eos = find_eos_sdk(game_dir)
+    if eos:
+        info["has_eos"] = True
+        info["eos_path"] = str(eos)
+
+    # Steam API
+    sa = find_steamapi(game_dir, info["arch"])
+    if sa:
+        info["steamapi_path"] = str(sa)
+        exports = detect_pe_exports_count(sa)
+        info["steamapi_is_goldberg"] = exports > 500
+        info["steamapi_exports"] = exports
+    else:
+        info["steamapi_is_goldberg"] = False
+        info["steamapi_exports"] = 0
+
+    # Determine injection method
+    if info["is_dotnet"]:
+        info["method"] = "proxy"
+    else:
+        info["method"] = "hook"
+
+    info["needs_delay_appid"] = info["is_unity_mono"]
+
+    return info
+
+
+def build_dlls(arch):
+    print("[*] Building DLLs...")
+    result = subprocess.run(
+        [sys.executable, "-I", str(SCRIPT_DIR / "build_all.py"), "--build-only"],
+        cwd=str(SCRIPT_DIR), capture_output=True, text=True
+    )
+    if result.returncode != 0:
+        print(result.stdout[-2000:] if result.stdout else "")
+        print(result.stderr[-2000:] if result.stderr else "")
+    # Check key DLLs exist
+    suffix = "64" if arch == "x64" else ""
+    required = [f"OnlineFix{suffix}.dll", f"winmm_{'x64' if arch=='x64' else 'x86'}.dll"]
+    for r in required:
+        if not (BUILD_DIR / r).exists():
+            print(f"[-] MISSING: {r}")
+            return False
+    print("[+] DLLs built")
+    return True
+
+
+def deploy(info, appid, relay_server="", relay_port="1337", relay_enabled=False, force=False):
+    game_dir = Path(info["game_dir"])
+    arch = info["arch"]
+    suffix = "64" if arch == "x64" else ""
+    steamapi_dll = f"steam_api{suffix}.dll"
+    winmm_src = f"winmm_{'x64' if arch=='x64' else 'x86'}.dll"
+
+    exe_dir = Path(info["exe"]).parent
+    deploy_dir = exe_dir
+
+    print(f"\n[*] Deploying to: {deploy_dir}")
+    print(f"    Method: {info['method']} | Arch: {arch} | AppID: {appid}")
+
+    # 1. winmm.dll proxy
+    dst = deploy_dir / "winmm.dll"
+    if not dst.exists() or force:
+        shutil.copy2(BUILD_DIR / winmm_src, dst)
+        print(f"[+] Deployed winmm.dll ({dst.stat().st_size:,} bytes)")
+    else:
+        print(f"[=] winmm.dll already exists ({dst.stat().st_size:,} bytes)")
+
+    # 2. Real winmm_o.dll
+    dst_o = deploy_dir / "winmm_o.dll"
+    if not dst_o.exists():
+        real_winmm = SYSTEM32 / "winmm.dll"
+        if real_winmm.exists():
+            shutil.copy2(real_winmm, dst_o)
+            print(f"[+] Copied real winmm_o.dll")
+    else:
+        print(f"[=] winmm_o.dll already exists")
+
+    # 3. OnlineFix DLL
+    of_name = f"OnlineFix{suffix}.dll"
+    dst = deploy_dir / of_name
+    if not dst.exists() or force:
+        shutil.copy2(BUILD_DIR / of_name, dst)
+        print(f"[+] Deployed {of_name} ({dst.stat().st_size:,} bytes)")
+    else:
+        print(f"[=] {of_name} already exists")
+
+    # 4. SteamOverlay
+    ov_name = f"SteamOverlay{suffix}.dll"
+    dst = deploy_dir / ov_name
+    if not dst.exists() or force:
+        if (BUILD_DIR / ov_name).exists():
+            shutil.copy2(BUILD_DIR / ov_name, dst)
+            print(f"[+] Deployed {ov_name}")
+
+    # 5. dlllist.txt
+    dlllist = deploy_dir / "dlllist.txt"
+    content = f"{ov_name}\n{of_name}"
+    dlllist.write_text(content, encoding="ascii")
+    print(f"[+] Created dlllist.txt")
+
+    # 6. steam_appid.txt
+    (deploy_dir / "steam_appid.txt").write_text("480", encoding="ascii")
+    print(f"[+] Created steam_appid.txt")
+
+    # 7. OnlineFix.ini
+    delay = "1" if info.get("needs_delay_appid") else "0"
+    relay_en = "1" if relay_enabled else "false"
+    ini = (
+        f"[Main]\nRealAppId={appid}\nFakeAppId=480\n"
+        f"#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC=false\n\n"
+        f"[Misc]\nExtraProtection=false\nPhotonIntegration=false\n"
+        f"EmulateTicket=false\nDelayFakeAppId={delay}\n\n"
+        f"[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\n"
+        f"UserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n"
+        f"[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_en}\n"
+    )
+    ini_path = deploy_dir / "OnlineFix.ini"
+    with open(ini_path, "w", encoding="ascii") as f:
+        f.write(ini)
+    print(f"[+] Created OnlineFix.ini (DelayFakeAppId={delay})")
+
+    # 8. Deploy Goldberg if available from reference
+    if info.get("steamapi_path"):
+        sa_path = Path(info["steamapi_path"])
+        sa_backup = sa_path.parent / (sa_path.stem + "_o" + sa_path.suffix)
+        if not sa_backup.exists() and not info.get("steamapi_is_goldberg"):
+            # Need Goldberg — check reference patches
+            ref_base = SCRIPT_DIR / "other-ofme-games"
+            goldberg_found = False
+            if ref_base.exists():
+                for ref_dir in ref_base.iterdir():
+                    if ref_dir.is_dir():
+                        for root, dirs, files in os.walk(ref_dir):
+                            for f in files:
+                                if f.lower() == steamapi_dll.lower():
+                                    ref_sa = Path(root) / f
+                                    exports = detect_pe_exports_count(ref_sa)
+                                    if exports > 500:
+                                        shutil.copy2(sa_path, sa_backup)
+                                        print(f"[+] Backed up {sa_path.name} -> {sa_backup.name}")
+                                        shutil.copy2(ref_sa, sa_path)
+                                        print(f"[+] Deployed Goldberg {steamapi_dll} ({exports} exports)")
+                                        goldberg_found = True
+                                        break
+                            if goldberg_found:
+                                break
+                    if goldberg_found:
+                        break
+            if not goldberg_found:
+                print(f"[!] No Goldberg {steamapi_dll} found in reference patches")
+        elif info.get("steamapi_is_goldberg"):
+            print(f"[=] {steamapi_dll} already Goldberg ({info['steamapi_exports']} exports)")
+
+    # 9. EOS proxy
+    if info.get("has_eos") and info.get("eos_path"):
+        eos_path = Path(info["eos_path"])
+        eos_backup = eos_path.parent / "EOSSDK-Win64-Shipping_o.dll"
+        eos_proxy = BUILD_DIR / "EOSSDK-Win64-Shipping.dll"
+        if eos_proxy.exists():
+            if not eos_backup.exists() and eos_path.exists():
+                eos_path.rename(eos_backup)
+                print(f"[+] Backed up EOS SDK -> EOSSDK-Win64-Shipping_o.dll")
+            shutil.copy2(eos_proxy, eos_path)
+            print(f"[+] Deployed EOS proxy ({eos_path.stat().st_size:,} bytes)")
+        else:
+            print(f"[!] EOS proxy not built — run: python -I build_eos_proxy.py")
+
+    print(f"\n[+] Deployment complete!")
+    if info.get("has_photon"):
+        print(f"[i] Game uses Photon networking — MP may require Photon server access")
+    if info.get("has_playfab"):
+        print(f"[i] Game uses PlayFab — MP may require PlayFab auth bypass")
+
+
+def restore(game_dir):
+    gd = Path(game_dir)
+    removed = 0
+
+    # Remove patch files
+    for f in ["winmm.dll", "winmm_o.dll", "OnlineFix64.dll", "OnlineFix.dll",
+              "SteamOverlay64.dll", "SteamOverlay.dll", "StubDRM64.dll", "StubDRM.dll",
+              "OnlineFix.ini", "dlllist.txt", "steam_appid.txt",
+              "onlinefix.log", "steamoverlay.log", "winmm_proxy.log",
+              "relay_client.log", "eos_proxy.log"]:
+        p = gd / f
+        if p.exists():
+            p.unlink()
+            print(f"  Removed {f}")
+            removed += 1
+
+    # Restore steam_api backups
+    for suffix in ["_o.dll", ".of"]:
+        for sa in gd.rglob(f"steam_api*{suffix}"):
+            original = sa.parent / sa.name.replace(suffix, ".dll")
+            sa.rename(original)
+            print(f"  Restored {original.name} from {sa.name}")
+            removed += 1
+
+    # Restore EOS backup
+    for eos_backup in gd.rglob("EOSSDK-Win64-Shipping_o.dll"):
+        original = eos_backup.parent / "EOSSDK-Win64-Shipping.dll"
+        if original.exists():
+            original.unlink()
+        eos_backup.rename(original)
+        print(f"  Restored EOSSDK-Win64-Shipping.dll")
+        removed += 1
+
+    # Remove steam_settings if we created it
+    settings = gd / "steam_settings"
+    if settings.exists() and settings.is_dir():
+        shutil.rmtree(settings)
+        print(f"  Removed steam_settings/")
+        removed += 1
+
+    if removed == 0:
+        print("  No patch files found")
+    else:
+        print(f"\n[+] Restored {removed} items")
+
+
+def check_logs(game_dir):
+    gd = Path(game_dir)
+    logs = ["onlinefix.log", "eos_proxy.log", "steamoverlay.log", "relay_client.log"]
+    for log_name in logs:
+        # Search in game dir and subdirs
+        for log_path in [gd / log_name] + list(gd.rglob(log_name)):
+            if log_path.exists():
+                lines = log_path.read_text(errors='replace').splitlines()
+                print(f"\n=== {log_path.relative_to(gd)} ({len(lines)} lines) ===")
+                for line in lines:
+                    ll = line.lower()
+                    if any(w in ll for w in ['error', 'fail', 'crash', 'exception', 'skipped']):
+                        if 'crashreporting' not in ll and 'crashhandler' not in ll and 'crash prevention' not in ll:
+                            print(f"  ! {line.strip()}")
+                # Key stats
+                for line in lines:
+                    if 'Hook mode:' in line or 'Proxy mode:' in line or 'Init complete' in line:
+                        print(f"  > {line.strip()}")
+                break
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Deploy OpenOnlineFix patch to a game")
+    parser.add_argument("game_dir", help="Path to game directory")
+    parser.add_argument("--exe", help="Game EXE name (auto-detected if omitted)")
+    parser.add_argument("--appid", type=int, help="Steam AppID (auto-searched if omitted)")
+    parser.add_argument("--restore", action="store_true", help="Remove patch and restore originals")
+    parser.add_argument("--check", action="store_true", help="Check logs for errors")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing patch files")
+    parser.add_argument("--no-build", action="store_true", help="Skip building DLLs")
+    parser.add_argument("--relay", help="Relay server address")
+    parser.add_argument("--relay-port", default="1337", help="Relay server port")
+    args = parser.parse_args()
+
+    game_dir = Path(args.game_dir).resolve()
+    if not game_dir.exists():
+        print(f"[-] Game directory not found: {game_dir}")
+        sys.exit(1)
+
+    if args.restore:
+        print(f"[*] Restoring: {game_dir}")
+        restore(str(game_dir))
+        return
+
+    if args.check:
+        print(f"[*] Checking logs: {game_dir}")
+        check_logs(str(game_dir))
+        return
+
+    # Find EXE
+    if args.exe:
+        exe_path = game_dir / args.exe
+        if not exe_path.exists():
+            for root, dirs, files in os.walk(game_dir):
+                for f in files:
+                    if f.lower() == args.exe.lower():
+                        exe_path = Path(root) / f
+                        break
+    else:
+        exe_path = find_exe(str(game_dir))
+
+    if not exe_path or not exe_path.exists():
+        print(f"[-] Could not find game EXE in {game_dir}")
+        print(f"    Use --exe to specify the game executable")
+        sys.exit(1)
+
+    print(f"[*] Game: {game_dir.name}")
+    print(f"[*] EXE: {exe_path.name}")
+
+    # Scan
+    info = scan_game(str(game_dir), str(exe_path))
+    print(f"[*] Architecture: {info['arch']}")
+    print(f"[*] Method: {info['method']}")
+    if info['is_dotnet']:
+        print(f"[*] Runtime: .NET")
+    if info['is_unity_mono']:
+        print(f"[*] Engine: Unity Mono (DelayFakeAppId=1)")
+    if info['has_eos']:
+        print(f"[*] Third-party: EOS ({info['eos_path']})")
+    if info['has_photon']:
+        print(f"[*] Third-party: Photon PUN")
+    if info['has_playfab']:
+        print(f"[*] Third-party: PlayFab")
+    if info.get('steamapi_path'):
+        gb = " (Goldberg)" if info.get('steamapi_is_goldberg') else ""
+        print(f"[*] Steam API: {info['steamapi_path']}{gb}")
+
+    # AppID
+    appid = args.appid
+    if not appid:
+        # Try game database
+        sys.path.insert(0, str(SCRIPT_DIR))
+        try:
+            from gui import KNOWN_GAMES
+            db_entry = KNOWN_GAMES.get(game_dir.name.lower())
+            if db_entry and db_entry[0] > 0:
+                appid = db_entry[0]
+                print(f"[*] AppID from database: {appid} ({db_entry[2]})")
+        except ImportError:
+            pass
+
+    if not appid:
+        print(f"[-] AppID not specified. Use --appid or add game to KNOWN_GAMES.")
+        sys.exit(1)
+
+    # Build
+    if not args.no_build:
+        if not build_dlls(info['arch']):
+            print(f"[-] Build failed")
+            sys.exit(1)
+
+    # Deploy
+    deploy(info, appid,
+           relay_server=args.relay or "",
+           relay_port=args.relay_port,
+           relay_enabled=bool(args.relay),
+           force=args.force)
+
+
+if __name__ == "__main__":
+    main()
