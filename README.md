@@ -121,74 +121,72 @@ Enabled=1
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Game Status (36 games tested)
+## Game Status (38 games tested)
 
-### ✅ Multiplayer confirmed (9 games)
-
-These games have been tested with 2+ players and online play works:
+### ✅ MP confirmed (played with others) — 6 games
 
 | # | Game | Mode | Arch | How confirmed |
 |---|------|------|------|---------------|
-| 1 | Bread and Fred | Hook | x64 | Tested with 2 players |
+| 1 | Bread and Fred | Hook | x64 | 2 players tested |
 | 2 | Lethal Company | Hook | x64 | Public lobby joinable |
-| 3 | Moon Sweepers | Hook | x64 | Relay player_joined received |
-| 4 | R.E.P.O | Hook | x64 | Online play confirmed (Photon bypass) |
-| 5 | Risk of Rain 2 | Hook | x64 | Relay player_joined received |
-| 6 | Stardew Valley | Hook | x64 | Relay MP + Spacewar invites |
-| 7 | Teardown | Hook | x64 | Relay player_joined + RunCallbacks |
-| 8 | The Forest | Hook | x64 | Public lobby joinable |
-| 9 | Valheim | Hook | x64 | Server hosting works |
+| 3 | R.E.P.O | Hook | x64 | Online play works (Photon bypass) |
+| 4 | Stardew Valley | Hook | x64 | Relay MP + Spacewar invites |
+| 5 | The Forest | Hook | x64 | Public lobby joinable |
+| 6 | Valheim | Hook | x64 | Server hosting works |
 
-### 🟡 Relay connected + matchmaking hooked (6 games)
+### 🟢 Functional (game works, lobby works, needs 2nd player) — 5 games
 
-R25 verified: relay server connected, ISteamMatchmaking vtable patched (17 hooks). Very likely to work with a second player:
+| # | Game | Mode | Arch | User notes |
+|---|------|------|------|------------|
+| 7 | Cuphead | Hook | x64 | Works, relay connected |
+| 8 | Moon Sweepers | Hook | x64 | Relay player_joined received |
+| 9 | Risk of Rain 2 | Hook | x64 | Relay player_joined received |
+| 10 | Stick Fight | Hook | x64 | Can make a lobby |
+| 11 | Teardown | Hook | x64 | Relay player_joined received |
 
-| # | Game | Mode | Arch | R25 findings |
-|---|------|------|------|--------------|
-| 10 | Deep Rock Galactic | Hook | x64 | Relay connected, heartbeat_ack |
-| 11 | Gamble With Friends | Hook | x64 | Relay connected, player_joined |
-| 12 | Golf With Your Friends | Hook | x64 | 17 matchmaking hooks, ManualDispatch ticking |
-| 13 | Necesse | Hook | x64 | Relay connected, Java steamworks4j |
-| 14 | Project Zomboid | Proxy | x64 | Relay connected, Java Azul JVM |
-| 15 | Terraria | Proxy | x86 | Relay connected, .NET DisableGPAHook fix |
+### 🟡 Patch loads, MP not user-tested — 14 games
 
-### 🔧 Patch loads, game runs (15 games)
-
-Patch loads and game runs to menu. No matchmaking activity observed on startup — needs manual testing:
+Worker logs show hooks installed, but user hasn't personally verified:
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
-| 16 | Barotrauma | Hook | x64 | Relay pump active, no matchmaking yet |
-| 17 | Castle Crashers | dinput8 | x86 | dinput8 proxy, exits after init |
-| 18 | Core Keeper | Hook | x64 | 8 hooks loaded, no RunCallbacks ticks |
-| 19 | Defilade | Hook | x64 | Godot, relay waiting for pump |
-| 20 | Dome Keeper | Hook | x64 | Godot, may be single-player focused |
-| 21 | Factorio | Hook | x64 | Server-side ticket verification may block MP |
-| 22 | Hearts of Iron 4 | Proxy | x64 | Paradox, Lua crash is game-specific |
-| 23 | Human Fall Flat | Hook | x86 | Needs DisableGPAHook=1 + `-no-vr` flag |
-| 24 | Noita | Hook | x86 | Needs DisableGPAHook=1 + real AppID |
-| 25 | Phasmophobia | Hook | x64 | 17 matchmaking hooks, needs VR runtime |
-| 26 | PlateUp | Hook | x64 | 8 proxy hooks, no matchmaking on startup |
-| 27 | Ravenswatch | Hook | x64 | EOS proxy deployed |
-| 28 | RV There Yet | Hook | x64 | UE5, EOS (RedpointEOS) |
-| 29 | Satisfactory | Hook | x64 | UE5, 1.4GB loaded |
-| 30 | Stick Fight | Hook | x64 | 4 proxy hooks, RunCallbacks ticking |
+| 12 | Deep Rock Galactic | Hook | x64 | Relay connected (worker logs) |
+| 13 | Factorio | Hook | x64 | Server-side ticket check may block |
+| 14 | Gamble With Friends | Hook | x64 | Relay connected (worker logs) |
+| 15 | Golf With Your Friends | Hook | x64 | 17 matchmaking hooks (worker logs) |
+| 16 | Hearts of Iron 4 | Proxy | x64 | Hooks work, Lua crash is game-specific |
+| 17 | Human Fall Flat | Hook | x86 | Needs DisableGPAHook=1 + `-no-vr` |
+| 18 | Necesse | Hook | x64 | Relay connected (worker logs) |
+| 19 | Noita | Hook | x86 | Needs DisableGPAHook=1 + real AppID |
+| 20 | Phasmophobia | Hook | x64 | Needs VR runtime to test |
+| 21 | Project Zomboid | Proxy | x64 | Relay connected (worker logs) |
+| 22 | Ravenswatch | Hook | x64 | EOS proxy deployed |
+| 23 | RV There Yet | Hook | x64 | UE5, EOS (RedpointEOS) |
+| 24 | Satisfactory | Hook | x64 | UE5, 1.4GB loaded |
+| 25 | Terraria | Proxy | x86 | Relay connected, .NET fix |
 
-### 🔧 Exits after init (1 game)
+### ❌ Game broken (user-verified issues) — 8 games
 
-| # | Game | Mode | Arch | Notes |
-|---|------|------|------|-------|
-| 31 | Overcooked 1 | Hook | x86 | Hooks OK, exits after 15s |
+| # | Game | Arch | Problem |
+|---|------|------|---------|
+| 26 | Barotrauma | x64 | "Error starting Steam client" — MP disabled |
+| 27 | Castle Crashers | x86 | Exits after init |
+| 28 | Core Keeper | x64 | Stuck on loading screen |
+| 29 | Defilade | x64 | Uses Steam library license (not patched properly) |
+| 30 | Dome Keeper | x64 | "ConnectToGlobalUser failed" — ownership check |
+| 31 | Moving Out 2 | x64 | Exits after 20s |
+| 32 | Overcooked 1 | x86 | Exits after 15s |
+| 33 | PlateUp | x64 | Crashed on screen |
 
-### ❌ Crashes / Blocked (5 games)
+### ❌ Can't patch (no Steam API) — 5 games
 
 | # | Game | Arch | Reason |
 |---|------|------|--------|
-| 32 | Bodycam | x64 | EOS + EAC — needs EAC bypass |
-| 33 | Meccha Chameleon | x64 | EOS-only (RedpointEOS), no Steam API |
-| 34 | Palworld | x64 | EOS SDK crash — null pointer in EOSSDK |
-| 35 | PEAK | x64 | Xbox GDK — not a Steam game |
-| 36 | Raft | x64 | PlayFab server blocks all client-side auth |
+| 34 | Bodycam | x64 | EOS + EAC |
+| 35 | Meccha Chameleon | x64 | EOS only (RedpointEOS) |
+| 36 | Palworld | x64 | EOS SDK crash |
+| 37 | PEAK | x64 | Xbox GDK |
+| 38 | Raft | x64 | PlayFab server blocks auth |
 
 ## Third-Party Backend Support
 
