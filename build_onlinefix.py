@@ -2773,17 +2773,11 @@ static void hook_steam_api(HMODULE steam_api) {{
         if (fn) hooked += try_hook_any(fn, hooked_ManualDispatch_GetAPICallResult, g_mdga_orig, &g_mdga_func, "ManualDispatch_GetAPICallResult (proxy)");
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_FreeLastCallback");
         if (fn) hooked += try_hook_any(fn, hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, &g_mdfl_func, "ManualDispatch_FreeLastCallback (proxy)");
-        // Essential flat API hooks — safe (no vtable patching, no inline SteamAPI_Init hooks)
-        // These make games report "logged in" and correct AppID even in proxy mode
-        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUser_BLoggedOn");
-        if (fn) hooked += try_hook_any(fn, hooked_BLoggedOn, g_bloggedon_orig, &g_bloggedon_func, "BLoggedOn (proxy)");
-        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUtils_GetAppID");
-        if (fn) hooked += try_hook_any(fn, hooked_GetAppID, g_getappid_orig, &g_getappid_func, "GetAppID (proxy)");
-        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamApps_BIsSubscribed");
-        if (fn) hooked += try_hook_any(fn, hooked_BIsSubscribed, g_bissub_orig, &g_bissub_func, "BIsSubscribed (proxy)");
-        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamApps_BIsSubscribedApp");
-        if (fn) hooked += try_hook_any(fn, hooked_BIsSubscribedApp, g_bissubapp_orig, &g_bissubapp_func, "BIsSubscribedApp (proxy)");
-        dlog("Proxy mode: %d hooks installed (callbacks + essential flat API)", hooked);
+        // NOTE: Do NOT hook flat API functions (BLoggedOn, GetAppID, BIsSubscribed etc) in proxy mode.
+        // Real Valve flat API exports are tiny thunks (~7 bytes) and our 14-byte inline hook
+        // overwrites adjacent functions (e.g. IsSteamRunningOnSteamDeck), causing crashes.
+        // The real Steam API already handles these correctly when Steam is running.
+        dlog("Proxy mode: %d hooks installed (callbacks only, no flat API hooks)", hooked);
         // Remove LoadLibrary hooks in proxy mode — not needed (steam_api already loaded)
         // and they cause stack overflow on .NET Core games (hundreds of DLL loads)
         if (g_loadA_func) {{ pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE); g_loadA_func = NULL; dlog("Removed LoadLibraryA hook (proxy mode)"); }}
@@ -2834,9 +2828,9 @@ static void hook_steam_api(HMODULE steam_api) {{
 #endif
 
     TRY_HOOK("SteamAPI_RestartAppIfNecessary", hooked_RestartAppIfNecessary, g_restart_orig, g_restart_func, "RestartAppIfNecessary")
-    TRY_HOOK("SteamAPI_ISteamUtils_GetAppID", hooked_GetAppID, g_getappid_orig, g_getappid_func, "GetAppID")
-    TRY_HOOK("SteamAPI_ISteamApps_BIsSubscribed", hooked_BIsSubscribed, g_bissub_orig, g_bissub_func, "BIsSubscribed")
-    TRY_HOOK("SteamAPI_ISteamApps_BIsSubscribedApp", hooked_BIsSubscribedApp, g_bissubapp_orig, g_bissubapp_func, "BIsSubscribedApp")
+    // NOTE: GetAppID/BIsSubscribed/BIsSubscribedApp are NOT inline-hooked here.
+    // These flat API exports are tiny thunks (~7 bytes) and our 14-byte hook overwrites
+    // adjacent functions, causing crashes. They are safely redirected via GPA hook instead.
     TRY_HOOK("SteamAPI_ISteamFriends_GetPersonaName", hooked_GetPersonaName, g_getpname_orig, g_getpname_func, "GetPersonaName")
 
     // init_stats_paths() deferred to first use — CreateDirectoryA crashes on x86 during DllMain
@@ -3539,6 +3533,26 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {{
             return (FARPROC)(void*)hooked_ManualDispatch_FreeLastCallback;
         }}
 
+        // === Flat API ownership/status redirects (safe via GPA, no inline hook) ===
+        // These tiny thunk functions can't be inline-hooked (14 bytes overwrites neighbors),
+        // so we redirect them here via GetProcAddress instead.
+        if (strcmp(lpProcName, "SteamAPI_ISteamUser_BLoggedOn") == 0) {{
+            vlog("GPA REDIRECT: ISteamUser_BLoggedOn -> always true");
+            return (FARPROC)(void*)hooked_BLoggedOn;
+        }}
+        if (strcmp(lpProcName, "SteamAPI_ISteamUtils_GetAppID") == 0) {{
+            vlog("GPA REDIRECT: ISteamUtils_GetAppID -> %u", g_real_appid);
+            return (FARPROC)(void*)hooked_GetAppID;
+        }}
+        if (strcmp(lpProcName, "SteamAPI_ISteamApps_BIsSubscribed") == 0) {{
+            vlog("GPA REDIRECT: ISteamApps_BIsSubscribed -> always true");
+            return (FARPROC)(void*)hooked_BIsSubscribed;
+        }}
+        if (strcmp(lpProcName, "SteamAPI_ISteamApps_BIsSubscribedApp") == 0) {{
+            vlog("GPA REDIRECT: ISteamApps_BIsSubscribedApp -> always true");
+            return (FARPROC)(void*)hooked_BIsSubscribedApp;
+        }}
+
         // === Flat API matchmaking redirects ===
         // IL2CPP/Steamworks.NET uses these instead of vtable calls
         if (strcmp(lpProcName, "SteamAPI_ISteamMatchmaking_RequestLobbyList") == 0) {{
@@ -4024,7 +4038,8 @@ def build(arch="x64", release=False):
     dll_path = BUILD_DIR / dll_name
 
     defines = "/DRELEASE_BUILD " if release else ""
-    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo /O2 /LD /GS- {defines}/Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib advapi32.lib'
+    opt = "/O1" if release else "/O2"
+    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo {opt} /LD /GS- {defines}/Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib advapi32.lib'
     print(f"[*] Compiling {dll_name} ({arch})...")
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=str(BUILD_DIR))
     if r.returncode != 0:

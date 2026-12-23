@@ -1,6 +1,14 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 33
+- Terraria FIXED: steam_appid.txt 105600→480, deployed latest OnlineFix.dll
+- Running 176MB, REAL VALVE, proxy mode 8 hooks + MM17, relay CONNECTED
+- DllNotFoundException no longer occurs — proxy steam_api.dll loads fine
+- x86 ISteamUtils thunk crash was already fixed (GPA redirect, not inline hook)
+- **User needs to verify**: main menu, overlay, multiplayer
+- Results in docs/R33_RESULTS.md
+
 ## Round 32
 - Bodycam: EOS proxy loaded (685 exports, AntiCheat stubbed), 32 hooks, relay connected, running 2.2GB — EOS_Connect_Login not triggered yet
 - Rust: 32 hooks, relay connected, running 3.4GB — EOS proxy not called at startup

@@ -1,72 +1,46 @@
-# Worker Task R32 — Bodycam EOS testing + documentation
+# Worker Task R33 — Fix Terraria Proxy Mode Patch
 
-## DO NOT MODIFY: gui.py, build_onlinefix.py, build_eos_proxy.py, build_eac_bypass.py
-
+## DO NOT MODIFY: gui.py
 ## ⚠️ CRITICAL RULE: DO NOT RE-PATCH WORKING GAMES
-R31 broke 6 games by re-patching them. NEVER touch a game that is already working.
-Only work on games explicitly listed in this task.
+Only work on Terraria. Do not touch any other game.
 
-## Context
-We rebuilt the EOS proxy DLL (build_eos_proxy.py) to do REAL DeviceId login instead
-of faking it. The updated proxy (253KB) is deployed to Bodycam and Rust. We need to
-test if Bodycam actually works now (the user saw "Connection to Steam FAILED" before
-the fix). We also need documentation for each bypass technique.
+## Problem
+Terraria is an x86 .NET game that needs proxy mode (steam_api.dll replacement). It crashes silently on launch:
+```
+System.DllNotFoundException: Unable to load DLL 'steam_api'
+at Steamworks.NativeMethods.SteamAPI_RestartAppIfNecessary(AppId_t unOwnAppID)
+```
+The .NET runtime can't load our proxy `steam_api.dll` at all.
 
-The user is currently reinstalling Cuphead, Valheim, Stick Fight, and Teardown.
-DO NOT touch those games or any other games on the working list.
+## Game Location
+`C:\Games\terraria\steamapps\common\Terraria\`
 
-## Step 1: Test Bodycam with updated EOS proxy
+## Current Files
+- `steam_api.dll` (284,160B) — our proxy, built by `build_steamapi_proxy.py`
+- `steam_api_o.dll` (265,064B) — original Valve backup
+- `steam_api.of` (265,064B) — another backup
+- `OnlineFix.dll` (203,264B) — x86 OnlineFix hook
+- `SteamOverlay.dll` (126,464B) — x86 overlay
+- `RelayClient.dll` (134,656B) — x86 relay
+- `winmm.dll` (154,624B) — x86 winmm proxy
+- `steam_appid.txt` = `105600` ← **BUG: should be `480`**
+- `OnlineFix.ini` has `DisableGPAHook=1`, `DisableLLHooks=1`
 
-Game dir: `C:\Games\bodycam\steamapps\common\Bodycam`
+## Reference OnlineFix Patch
+Check `D:\ooo\decompiled\python_reconstruction\other-ofme-games\terraria\` — this is a WORKING reference patch from the real OnlineFix. Compare every file (sizes, imports, structure) with what we have deployed.
 
-1. Make sure Steam is running
-2. Launch Bodycam.exe (the patched launcher stub)
-3. Check `eos_proxy.log` in `Bodycam\Binaries\Win64\` — look for:
-   - "DeviceId created" or "DuplicateNotAllowed" (both OK)
-   - "DeviceId login SUCCESS" ← this is the key line
-   - If you see "DeviceId login FAILED" → note the error code
-4. Check `onlinefix.log` for Steam hook status
-5. Does the game get past the 99% loading screen?
-6. Does it still show "Connection to Steam FAILED"?
-7. Screenshot or log everything
+## Investigation Steps
+1. Fix `steam_appid.txt` to `480` first
+2. Check our proxy `steam_api.dll` dependencies: `python -I -c "import pefile; pe=pefile.PE(r'path'); [print(e.dll.decode()) for e in pe.DIRECTORY_ENTRY_IMPORT]"`
+3. Verify ALL DLLs are x86 (Terraria is 32-bit): check with pefile `pe.FILE_HEADER.Machine == 0x14c`
+4. Compare our proxy steam_api.dll with the reference OnlineFix's steam_api.dll from `other-ofme-games/terraria/`
+5. The DllNotFoundException means Windows can't load our DLL — could be missing dependency, arch mismatch, or corrupt PE
+6. Check if the x86 OnlineFix.dll build has the same flat-API-thunk inline hook crash we fixed in x64. If ISteamUtils functions are hooked with 6-byte hooks on tiny thunks, they corrupt adjacent functions. The fix in x64 was: remove inline hooks on GetAppID/BIsSubscribed/BIsSubscribedApp and use GPA redirects instead. Apply same to x86 in `build_onlinefix.py` (look for `#else` x86 section and similar TRY_HOOK calls)
+7. Build scripts: `build_steamapi_proxy.py` and `build_onlinefix.py`
 
-## Step 2: Test Rust with updated EOS proxy
-
-Game dir: `C:\Games\rust\steamapps\common\Rust`
-
-1. Make sure Steam is running
-2. Launch RustClient.exe directly (or via Rust.exe if EAC bypass is deployed)
-3. Check eos_proxy.log
-4. Does the game reach the main menu?
-5. Note any errors
-
-## Step 3: Document EOS bypass technique
-
-Create `docs/EOS_BYPASS_TECHNIQUE.md` with:
-- How the EOS proxy works (load real SDK, intercept specific functions, forward rest)
-- The DeviceId login flow (CreateDeviceId → Login with Type=11 → CreateUser if needed)
-- Which functions are intercepted vs forwarded
-- How anti-cheat is stubbed (fake handles for GetAntiCheatClientInterface etc)
-- Configuration: [EOSAuthWrapper] DeviceIdAuth=1 in OnlineFix.ini
-
-## Step 4: Check Raft status
-
-Game dir: `C:\Games\raft\steamapps\common\Raft`
-
-Raft was re-patched by R31 into hook mode (32 hooks). Just verify:
-1. Launch Raft.exe with Steam running
-2. Does it reach the main menu?
-3. Can you click "New World" or "Load World"?
-4. Check onlinefix.log for any errors
-5. DO NOT re-deploy anything — just test and report
-
-## Deliverables
-- `docs/EOS_BYPASS_TECHNIQUE.md` — new documentation
-- `docs/R32_RESULTS.md` — test results for Bodycam, Rust, Raft
-- Push when done
-
-## For each game tested, report honestly:
-- Does it launch? Does it reach main menu?
-- Any error messages on screen?
-- Any errors in logs?
-- "Process is running" does NOT mean "game works"
+## Done When
+- Terraria launches without crash
+- Main menu is reachable
+- Shift+Tab Steam overlay works
+- Can host/join multiplayer
+- Push changes when done
