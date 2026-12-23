@@ -1001,3 +1001,27 @@ UE5 fully initialized (1.4GB). Watcher found Goldberg steam_api64.dll after 2300
 ### R19-Task 5: Testing Status Scan
 Status: done
 Created docs/TESTING_STATUS.md. 7 games confirmed working, 27 patched untested. Top candidates for next testing: Deep Rock Galactic, Lethal Company, Terraria, Factorio, Project Zomboid.
+
+## Round 20
+
+### R20-Task 1: Fix x86 SteamOverlay Renderer Path
+Status: done
+build_overlay.py now arch-aware: x86→GameOverlayRenderer.dll via SteamClientDll, x64→GameOverlayRenderer64.dll via SteamClientDll64. Both rebuilt. Castle Crashers overlay now loads correctly.
+
+### R20-Task 2: Test Moonsweepers, Defilade, Teardown
+Status: ALL SUCCESS
+Moonsweepers: Unity x64, 8 hooks, relay player_joined received. 1.7GB.
+Defilade: Godot 4.7 Vulkan x64, 8 hooks, relay loaded. 1.9GB.
+Teardown: Custom D3D12 x64, 8 hooks, relay player_joined, RunCallbacks ticking. Fixed missing dlllist.txt.
+
+### R20-Task 3: Terraria Test
+Status: CRASH (.NET)
+.NET game (mscoree only). winmm proxy loads via CLR audio init. 8 hooks installed, overlay loaded OK (x86 fix verified). Crashes on steamclient.dll load — .NET CLR conflicts.
+
+### R20-Task 4: Factorio Test
+Status: SUCCESS
+Factorio 2.1.25, x64, D3D11. 8 hooks, ISteamMatchmaking patched (17 hooks). Fixed steam_appid (480→427520), dlllist. 1.6GB loaded.
+
+### R20-Task 5: Update Testing Status
+Status: done
+12 games confirmed working (35 patched). 3 with issues (Palworld, Terraria, Raft). 20 untested.

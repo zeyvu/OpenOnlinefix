@@ -1,43 +1,41 @@
-# Round 19 — Worker Task
+# Round 20 — Worker Task
 
-## Task 1: Test Castle Crashers Multiplayer
-- Castle Crashers launched successfully in R18 with dinput8 proxy
-- Game is at `C:/Games/castlecrashers/steamapps/common/Castle_Crashers/`
-- Launch castle.exe and try to start/join an online game
-- Check if Steam overlay works (Shift+Tab)
-- Check dinput8_proxy.log and onlinefix.log after testing
-- Document: does multiplayer work? Any errors?
+## Task 1: Fix x86 SteamOverlay DLL Renderer Path
+- R19 found: SteamOverlay.dll (x86) hardcodes GameOverlayRenderer64.dll path — wrong for x86 games
+- In `build_overlay.py`, make the renderer selection arch-aware:
+  - x64: load GameOverlayRenderer64.dll
+  - x86: load GameOverlayRenderer.dll
+- Rebuild both x86 and x64 overlay DLLs
+- Test: deploy x86 overlay to Castle Crashers and verify log shows correct renderer
 
-## Task 2: Test Palworld Launch
-- Patched in R18 at `C:/Games/paalworld/steamapps/common/Palworld/`
-- EXE is at `Pal/Binaries/Win64/Palworld-Win64-Shipping.exe`
-- Launch and check if game loads to menu
-- Read onlinefix.log and Player.log for errors
-- Palworld is UE5 — may have EOS integration issues
-- Document status
+## Task 2: Test Remaining Easy Games
+- These are confirmed working by coordinator but worker hasn't tested them. Skip these: Lethal Company, The Forest, Stardew Valley, Valheim, Bread and Fred
+- Launch-test these games that are patched but untested (deploy latest DLLs first):
+  1. **Moonsweepers** — find install, deploy latest build, launch, check log
+  2. **Defilade** — find install, deploy latest build, launch, check log
+  3. **Teardown** — find install, deploy latest build, launch, check log
+- For each: kill after confirming init complete + hooks installed
+- Document status for each
 
-## Task 3: Test RV There Yet Launch
-- Config fixed in R18 at `C:/Games/rvthereyet/`
-- Find the game EXE and launch it
-- Check onlinefix.log for errors
-- Document status
+## Task 3: Test Terraria
+- Terraria is a .NET game — reference uses PROXY mode (steam_api replaced)
+- Find install location, check reference patch in `other-ofme-games/terraria/`
+- Deploy our patch — Terraria may need proxy mode (steam_api replacement) not hook mode
+- If the reference replaces steam_api.dll, do the same with a Goldberg build or our approach
+- Launch and document what happens
 
-## Task 4: Test Satisfactory Launch  
-- Config fixed in R18 at `C:/Games/satisfactory/`
-- Find the game EXE and launch it
-- Check onlinefix.log for errors
-- Satisfactory is UE — may need special handling
-- Document status
+## Task 4: Test Factorio
+- Find install, check reference patch in `other-ofme-games/factorio/`
+- Reference uses what mode? Check OnlineFix.ini and dlllist.txt
+- Deploy our patch with correct config
+- Launch and document what happens
 
-## Task 5: Scan for More Easy Games
-- Read docs/GAME_INVENTORY.md
-- For each installed game that has a reference patch in other-ofme-games/ AND is already patched by us:
-  - Check if it's been tested/confirmed working
-  - List games that are patched but NOT confirmed
-- For games that use simple HOOK(winmm) mode in reference (no Custom.dll, no PlayFab, no EOS):
-  - These are the easiest to get working
-  - List them as candidates for next testing round
-- Save findings to docs/TESTING_STATUS.md
+## Task 5: Update Testing Status
+- Update docs/TESTING_STATUS.md with all new test results
+- Add coordinator-confirmed games: Lethal Company, The Forest, Stardew Valley, Valheim, Bread and Fred (all multiplayer confirmed)
+- Add R19 results: RV There Yet (working), Satisfactory (working), Castle Crashers (working, overlay cosmetic), Palworld (crash)
+- Add R20 test results
+- Calculate total: how many games working out of total patched?
 
 ## Rules
 - DO NOT modify gui.py (coordinator-owned)
@@ -47,47 +45,38 @@
 
 ## Results Summary
 
-### Task 1: Castle Crashers Multiplayer Test — PARTIAL SUCCESS
-- Launched castle.exe, dinput8 proxy loaded successfully
-- dinput8_proxy.log: loaded dinput8_o.dll, 3 DLLs from dlllist.txt (SteamOverlay, OnlineFix, RelayClient)
-- onlinefix.log: Goldberg detected, 7 callback hooks, RelayClient P2P active, init complete
-- **Issue**: SteamOverlay.dll (x86) tried to load GameOverlayRenderer64.dll (error 193 = wrong architecture). The x86 overlay build hardcodes 64-bit renderer path. Non-fatal — game still runs
-- relay_client.log: clean init, Enabled=0 (relay disabled, P2P only)
-- Game initialized and ran until timeout. No crashes. Overlay cosmetic issue only
-- **Fix needed**: build_overlay.py needs arch-aware renderer selection (GameOverlayRenderer.dll for x86)
+### Task 1: Fix x86 SteamOverlay DLL Renderer Path — DONE
+- Modified `build_overlay.py`: `generate_c_source()` now takes `arch` parameter
+- x64: loads `GameOverlayRenderer64.dll` via `SteamClientDll64` registry key
+- x86: loads `GameOverlayRenderer.dll` via `SteamClientDll` registry key
+- Built both: SteamOverlay.dll (126,464 bytes x86), SteamOverlay64.dll (152,064 bytes x64)
+- Deployed x86 overlay to Castle Crashers — verified log: `Loading overlay: ...GameOverlayRenderer.dll` → `Overlay loaded at 5F630000`
+- Error 193 from R19 is FIXED
 
-### Task 2: Palworld Launch — CRASH (EOS/UE5 issue)
-- First attempt: segfault. OnlineFix couldn't find steam_api64.dll (it's at Engine/Binaries/ThirdParty/Steamworks/Steamv153/Win64/). Fell back to real steamclient64.dll and crashed during vtable patching
-- Fix applied: copied Goldberg steam_api64.dll to Pal/Binaries/Win64/, set DelayFakeAppId=1
-- Second attempt: Goldberg detected, 8 proxy hooks installed, LL hooks removed, relay loaded. Init complete. But game still crashed (no error in onlinefix.log — crash is in UE5/EOS after our init)
-- Overlay loaded OK (64-bit this time)
-- **Status**: Patch loads but Palworld crashes during UE5 engine init. Likely EOS or UE5 Online Subsystem conflict
+### Task 2: Test Remaining Easy Games — ALL 3 SUCCESS
+1. **Moonsweepers** — SUCCESS. Unity x64, Goldberg, 8 proxy hooks, relay active. Got `player_joined` event! 1.7GB loaded. Killed after test.
+2. **Defilade** — SUCCESS. Godot 4.7 Vulkan, x64, Goldberg, 8 proxy hooks, relay loaded. 1.9GB loaded. Killed after test.
+3. **Teardown** — SUCCESS. Custom engine D3D12, x64, Goldberg, 8 proxy hooks, relay `player_joined` received, RunCallbacks ticking (tick #1-3). 630MB loaded. Fixed missing dlllist.txt. Killed after test.
 
-### Task 3: RV There Yet Launch — SUCCESS
-- Launched Ride-Win64-Shipping.exe from Ride/Binaries/Win64/
-- UE5 engine fully initialized: D3D12, shaders (17,548 entries), GPU benchmark, audio
-- OnlineFix: watcher found Goldberg steam_api64.dll at Steamworks/Steamv16/Win64/ after 500ms
-- 8 proxy hooks installed, LL hooks removed
-- `SteamAPI_RestartAppIfNecessary(3949040) -> forced 0` — AppID intercept working
-- **ISteamMatchmaking vtable patched (17 hooks)** — multiplayer hooks installed
-- RunCallbacks reached tick #3 before timeout killed the process
-- Game loaded to 1.5GB memory — full initialization
-- **Status**: WORKING. Config fixes from R18 resolved all issues
+### Task 3: Test Terraria — CRASH (.NET issue)
+- Terraria is .NET (only imports mscoree.dll) — no winmm/dinput8 import
+- winmm proxy DID load (CLR loads winmm at runtime for audio)
+- OnlineFix: Goldberg detected (1102 exports x86), 8 hooks installed, relay loaded, overlay loaded correctly with x86 GameOverlayRenderer.dll
+- Crash happens on `LoadLibraryExW: steamclient.dll flags=0x8` — Goldberg loading real steamclient conflicts with our hooks in .NET CLR context
+- Fixed steam_appid.txt (480→105600), dlllist.txt (added OnlineFix.dll + RelayClient.dll), disabled relay
+- Same crash on retry — .NET + our LoadLibrary hook removal sequence is likely the issue
+- **Status**: Needs investigation — .NET games may need a different approach (no LL hooks, or version.dll proxy)
 
-### Task 4: Satisfactory Launch — SUCCESS
-- Launched via root FactoryGameSteam.exe (small launcher calls Binaries exe)
-- UE5 engine fully initialized: D3D12, 59,201 pak entries, NVIDIA Streamline/DLSS plugins
-- OnlineFix: watcher found Goldberg steam_api64.dll after 2300ms
-- 8 proxy hooks installed, LL hooks removed
-- **ISteamMatchmaking vtable patched (17 hooks)** — multiplayer hooks installed
-- Game loaded to 1.4GB memory — full initialization
-- Killed process after verification
-- **Status**: WORKING. Direct launch from Win64 fails (uproject path error), must use root launcher
+### Task 4: Test Factorio — SUCCESS
+- Reference: winmm hook, x64, AppID 427520, dlllist has OnlineFix64.dll only
+- Deployed latest DLLs, fixed steam_appid.txt (480→427520), added SteamOverlay64 + RelayClient64 to dlllist
+- Factorio 2.1.25, D3D11, Goldberg detected, 8 proxy hooks, ISteamMatchmaking vtable patched (17 hooks)
+- Loaded to 1.6GB, mods loading, atlas textures created, fully initialized
+- Killed after verification
 
-### Task 5: Testing Status Scan
-- Created docs/TESTING_STATUS.md with full testing status for all 35 patched games
-- **7 games confirmed working** (launch-tested, hooks installed): moonsweepers, stardewvalley, teardown, breadandfred, castlecrashers, rvthereyet, satisfactory
-- **27 games patched but not launch-tested**
-- **Tier 1 easy candidates** (simple winmm, has reference, untested): Deep Rock Galactic, Lethal Company, Terraria, Factorio, Project Zomboid, Hearts of Iron 4, Defilade
-- **Tier 2** (simple winmm, no reference): Phasmophobia, Risk of Rain 2, The Forest, REPO, Barotrauma, Core Keeper
-- **Tier 3 blocked**: Palworld (UE5+EOS crash), Bodycam (EOS), Valheim (PlayFab), Raft (server-side block), PEAK (Xbox GDK)
+### Task 5: Update Testing Status — DONE
+- Updated docs/TESTING_STATUS.md with all R19/R20 results + coordinator-confirmed games
+- **12 games confirmed working** (out of 35 patched): moonsweepers, stardewvalley, teardown, breadandfred, castlecrashers, rvthereyet, satisfactory, lethalcompany, theforest, valheim, defilade, factorio
+- **3 games with issues**: Palworld (UE5+EOS crash), Terraria (.NET crash), Raft (server-side block)
+- **20 games untested**
+- Top testing candidates: Deep Rock Galactic, Project Zomboid, Hearts of Iron 4

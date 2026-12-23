@@ -13,10 +13,13 @@ import subprocess, pathlib, textwrap
 BUILD_DIR = pathlib.Path(__file__).parent / "build"
 BUILD_DIR.mkdir(exist_ok=True)
 
-def generate_c_source():
-    return textwrap.dedent("""\
-// SteamOverlay64.dll - Steam Overlay Loader
-// Loads GameOverlayRenderer64.dll from Steam's directory
+def generate_c_source(arch="x64"):
+    renderer_dll = "GameOverlayRenderer64.dll" if arch == "x64" else "GameOverlayRenderer.dll"
+    reg_value = "SteamClientDll64" if arch == "x64" else "SteamClientDll"
+    dll_label = "SteamOverlay64.dll" if arch == "x64" else "SteamOverlay.dll"
+    return textwrap.dedent(f"""\
+// {dll_label} - Steam Overlay Loader
+// Loads {renderer_dll} from Steam's directory
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -25,7 +28,7 @@ def generate_c_source():
 
 static FILE* g_log = NULL;
 
-static void dlog(const char* fmt, ...) {
+static void dlog(const char* fmt, ...) {{
     if (!g_log) return;
     va_list args;
     va_start(args, fmt);
@@ -34,12 +37,12 @@ static void dlog(const char* fmt, ...) {
     fprintf(g_log, "\\n");
     fflush(g_log);
     va_end(args);
-}
+}}
 
 // Marker export (like original OnlineFix)
-__declspec(dllexport) void OnlineFix(void) { }
+__declspec(dllexport) void OnlineFix(void) {{ }}
 
-BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
+BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     DisableThreadLibraryCalls(hInst);
 
@@ -51,39 +54,39 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
     char logpath[MAX_PATH];
     snprintf(logpath, MAX_PATH, "%s\\\\steamoverlay.log", dir);
     g_log = fopen(logpath, "w");
-    dlog("SteamOverlay64.dll loaded");
+    dlog("{dll_label} loaded");
 
-    // 1. Read steamclient64.dll path from registry
+    // 1. Read steamclient path from registry
     HKEY key = NULL;
     LONG r = RegOpenKeyExA(HKEY_CURRENT_USER,
                            "Software\\\\Valve\\\\Steam\\\\ActiveProcess",
                            0, KEY_QUERY_VALUE, &key);
-    if (r != ERROR_SUCCESS) {
+    if (r != ERROR_SUCCESS) {{
         dlog("RegOpenKeyExA failed: %ld (Steam may not be running)", r);
         return TRUE;  // Don't crash - just skip overlay
-    }
+    }}
 
-    char steamclient_path[1024] = {0};
+    char steamclient_path[1024] = {{0}};
     DWORD size = sizeof(steamclient_path);
-    r = RegQueryValueExA(key, "SteamClientDll", NULL, NULL,
+    r = RegQueryValueExA(key, "{reg_value}", NULL, NULL,
                          (LPBYTE)steamclient_path, &size);
     RegCloseKey(key);
 
-    if (r != ERROR_SUCCESS) {
-        dlog("RegQueryValueExA SteamClientDll failed: %ld", r);
+    if (r != ERROR_SUCCESS) {{
+        dlog("RegQueryValueExA {reg_value} failed: %ld", r);
         return TRUE;
-    }
+    }}
 
     dlog("SteamClientDll: %s", steamclient_path);
 
-    // 2. Replace filename with GameOverlayRenderer64.dll
+    // 2. Replace filename with {renderer_dll}
     char* last_slash = strrchr(steamclient_path, '\\\\');
-    if (!last_slash) {
+    if (!last_slash) {{
         dlog("Invalid steam path (no backslash)");
         return TRUE;
-    }
+    }}
 
-    strcpy(last_slash + 1, "GameOverlayRenderer64.dll");
+    strcpy(last_slash + 1, "{renderer_dll}");
     dlog("Loading overlay: %s", steamclient_path);
 
     // 3. Load the overlay DLL
@@ -97,26 +100,26 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
     HMODULE hOverlay = LoadLibraryA(steamclient_path);
     SetDllDirectoryA(NULL);
 
-    if (hOverlay) {
+    if (hOverlay) {{
         dlog("Overlay loaded at %p", hOverlay);
-    } else {
+    }} else {{
         dlog("Failed to load overlay: error %d", GetLastError());
         // Also try with LOAD_WITH_ALTERED_SEARCH_PATH
         hOverlay = LoadLibraryExA(steamclient_path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
-        if (hOverlay) {
+        if (hOverlay) {{
             dlog("Overlay loaded (alt search path) at %p", hOverlay);
-        } else {
+        }} else {{
             dlog("Still failed: error %d", GetLastError());
-        }
-    }
+        }}
+    }}
 
-    dlog("SteamOverlay64 init complete");
+    dlog("{dll_label} init complete");
     return TRUE;
-}
+}}
 """)
 
 def build(arch="x64"):
-    src = generate_c_source()
+    src = generate_c_source(arch)
     suffix = "64" if arch == "x64" else ""
     src_path = BUILD_DIR / f"steamoverlay{suffix}.c"
     src_path.write_text(src, encoding='utf-8')
