@@ -1,6 +1,16 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 27
+- Tested 11 untested games, results in docs/R27_RESULTS.md
+- **RELAY CONNECTED (7 games)**: Bread and Fred, Cuphead, DRG, Phasmophobia, Ravenswatch, Risk of Rain 2, RV There Yet
+- **ISteamMatchmaking 17 hooks (5 games)**: DRG, Phasmophobia, Ravenswatch, RV There Yet (auto on startup). RoR2 needs menu navigation.
+- **User confirmed lobby works**: Bread and Fred, Cuphead
+- **Can't patch with winmm (2 games)**: Hearts of Iron 4 (imports only kernel32), Satisfactory (UE5 ThirdParty Steam path)
+- **Broken**: Noita (exits after 1 tick), HFF (relay pump not called with DisableGPAHook)
+- Fixes applied: relay config on Bread&Fred/HFF, RelayClient64 added to Phasmophobia, RV There Yet patched at correct UE5 path
+- New discovery: RV There Yet is UE5 — patch must go in Ride/Binaries/Win64/ not root
+
 ## Round 26
 - Task 1: Cuphead WORKING — x64 Unity, relay connected, RunCallbacks ticking, 422MB
 - Task 2: Moving Out 2 — relay connected but game exits (same as Overcooked pattern)
