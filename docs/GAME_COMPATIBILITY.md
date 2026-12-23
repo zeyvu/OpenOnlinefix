@@ -5,7 +5,7 @@ Updated: 2026-12-23 (R24)
 ## Overview
 
 - **Total tested**: 36 games
-- **Multiplayer confirmed** (tested with 2+ players): 8 games
+- **Multiplayer confirmed** (tested with 2+ players): 9 games
 - **Patch loads, game runs** (MP not yet tested): 22 games
 - **Exits after init**: 1 game
 - **Crashes / blocked**: 5 games
@@ -24,6 +24,7 @@ These games have been tested with 2+ players and online play works:
 | 6 | Teardown | hook | x64 | Relay player_joined + RunCallbacks |
 | 7 | The Forest | hook | x64 | Public lobby joinable |
 | 8 | Valheim | hook | x64 | Server hosting works |
+| 9 | R.E.P.O | hook | x64 | Online play confirmed (Photon auth bypass) |
 
 ## Patch Loads, Game Runs (MP not tested)
 
@@ -48,8 +49,7 @@ Patch injects successfully and game reaches the menu. Multiplayer needs a second
 | 23 | PlateUp | hook | x64 | Unity co-op, Goldberg, 8 proxy hooks |
 | 24 | Project Zomboid | proxy | x64 | Java (Azul JVM 25) |
 | 25 | Ravenswatch | hook | x64 | EOS proxy deployed |
-| 26 | R.E.P.O | hook | x64 | Photon auth bypass installed |
-| 27 | RV There Yet | hook | x64 | UE5, EOS (RedpointEOS) |
+| 26 | RV There Yet | hook | x64 | UE5, EOS (RedpointEOS) |
 | 28 | Satisfactory | hook | x64 | UE5, 1.4GB loaded |
 | 29 | Stick Fight | hook | x64 | Unity PvP, 4 proxy hooks |
 | 30 | Terraria | proxy | x86 | .NET, needs DisableGPAHook=1 + DisableLLHooks=1 |
