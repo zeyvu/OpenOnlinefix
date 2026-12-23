@@ -111,6 +111,7 @@ static FILE* g_log = NULL;
 static DWORD g_real_appid = 4001890;
 static DWORD g_fake_appid = 480;
 static BOOL g_delay_fake_appid = FALSE;
+static BOOL g_force_proxy = FALSE;
 static BOOL g_fake_appid_applied = FALSE;
 static HMODULE g_real_sc = NULL;
 static char g_our_path[MAX_PATH] = {{0}};
@@ -2715,9 +2716,11 @@ static void hook_steam_api(HMODULE steam_api) {{
              image_size, image_size/1024, num_exports, is_goldberg_api ? "GOLDBERG" : "REAL VALVE");
     }}
 
-    if (is_proxy_mode() || is_goldberg_api) {{
+    if (is_proxy_mode() || is_goldberg_api || g_force_proxy) {{
         if (is_goldberg_api)
             dlog("Goldberg steam_api detected (%s) - hooking only callbacks (Goldberg handles the rest)", STEAMAPI_DLL);
+        else if (g_force_proxy)
+            dlog("ForceProxy=1 - using lightweight proxy hooks (hook mode disabled by INI)");
         else
             dlog("Proxy mode detected - hooking only callback dispatch for relay");
         // init_stats_paths() deferred to first use — CreateDirectoryA crashes on x86 during DllMain
@@ -3822,7 +3825,8 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         g_delay_fake_appid = GetPrivateProfileIntA("Misc", "DelayFakeAppId", 0, ini_path);
         int disable_gpa_hook = GetPrivateProfileIntA("Misc", "DisableGPAHook", 0, ini_path);
         int disable_ll_hooks = GetPrivateProfileIntA("Misc", "DisableLLHooks", 0, ini_path);
-        dlog("Config: RealAppId=%u, FakeAppId=%u, DelayFakeAppId=%d", g_real_appid, g_fake_appid, g_delay_fake_appid);
+        g_force_proxy = GetPrivateProfileIntA("Misc", "ForceProxy", 0, ini_path);
+        dlog("Config: RealAppId=%u, FakeAppId=%u, DelayFakeAppId=%d, ForceProxy=%d", g_real_appid, g_fake_appid, g_delay_fake_appid, (int)g_force_proxy);
         if (disable_gpa_hook) dlog("DisableGPAHook=1: skipping GetProcAddress hook");
         if (disable_ll_hooks) dlog("DisableLLHooks=1: skipping LoadLibrary hooks");
 
