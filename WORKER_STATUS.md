@@ -1,6 +1,12 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 29
+- Verified all 8 re-patched games at new folder paths (dunekeeper→domekeeper, overcooked2→overcooked)
+- All 8 confirmed: REAL VALVE, FakeAppId=480, Relay Enabled=1 — R28 patches intact
+- **Payday 2 (NEW)**: REAL VALVE, 32 hooks, ISteamMatchmaking 17 hooks, relay CONNECTED — but exits after full hook
+- Results in docs/R29_RESULTS.md
+
 ## Round 28
 - Re-patched 8 games after Goldberg detection fix (export count -> file size)
 - **All 8 games now correctly detect REAL VALVE** (was: falsely detected as Goldberg)
