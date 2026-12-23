@@ -29,12 +29,12 @@ STEAMLESS_CLI = SCRIPT_DIR / "tools" / "Steamless" / "Steamless.CLI.exe"
 # detect engine, architecture, DRM, third-party SDKs, and injection method.
 # Any unknown game gets patched correctly just by scanning its files.
 APPID_CACHE = {
-    "moon sweepers": (5335510, "hook", "Unity IL2CPP, MP confirmed 2 players"),
-    "moonsweepers": (5335510, "hook", "Unity IL2CPP, MP confirmed 2 players"),
+    "moon sweepers": (5335510, "hook", "Unity IL2CPP, NEEDS LEGACY BUILD — new build incompatible"),
+    "moonsweepers": (5335510, "hook", "Unity IL2CPP, NEEDS LEGACY BUILD — new build incompatible"),
     "how to fish": (4001890, "hook", "Unity Mono, Steamstub DRM, relay confirmed"),
     "stardew valley": (413150, "proxy", ".NET 6, MP confirmed 2 players"),
     "teardown": (1167630, "proxy", "Custom engine, lobby works"),
-    "terraria": (105600, "proxy", ".NET/Mono x86, lobby works"),
+    "terraria": (105600, "proxy", ".NET/Mono x86, BROKEN — no winmm import, proxy breaks window"),
     "raft": (648800, "hook", "Unity Mono, network issues (PlayFab)"),
     "valheim": (892970, "hook", "Unity Mono, lobby works"),
     "bread & fred": (1607680, "hook", "Unity x86, EOS proxy, lobby works"),

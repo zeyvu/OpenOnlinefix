@@ -4038,8 +4038,7 @@ def build(arch="x64", release=False):
     dll_path = BUILD_DIR / dll_name
 
     defines = "/DRELEASE_BUILD " if release else ""
-    opt = "/O1" if release else "/O2"
-    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo {opt} /LD /GS- {defines}/Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib advapi32.lib'
+    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo /O2 /LD /GS- {defines}/Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib advapi32.lib'
     print(f"[*] Compiling {dll_name} ({arch})...")
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=str(BUILD_DIR))
     if r.returncode != 0:

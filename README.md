@@ -121,75 +121,37 @@ Enabled=1
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Game Status (38 games tested)
+## Game Status (13 verified working)
 
-### ✅ MP confirmed (2 players tested) — 5 games
+### ✅ MP confirmed (2 players tested) — 4 games
 
 | # | Game | Mode | Arch |
 |---|------|------|------|
-| 1 | Lethal Company | Hook | x64 |
-| 2 | Moon Sweepers | Hook | x64 |
-| 3 | Stardew Valley | Hook | x64 |
-| 4 | Gamble With Friends | Hook | x64 |
-| 5 | Necesse | Hook | x64 |
+| 1 | Lethal Company | Proxy | x64 |
+| 2 | Stardew Valley | Proxy | x64 |
+| 3 | Gamble With Friends | Proxy | x64 |
+| 4 | Necesse | Proxy | x64 |
 
-### 🟢 Lobby works (can make a public match, no 2nd player connected) — 11 games
-
-| # | Game | Mode | Arch | Notes |
-|---|------|------|------|-------|
-| 6 | Teardown | Hook | x64 | |
-| 7 | The Forest | Hook | x64 | |
-| 8 | Valheim | Hook | x64 | |
-| 9 | R.E.P.O | Hook | x64 | |
-| 10 | Project Zomboid | Proxy | x64 | |
-| 11 | Terraria | Proxy | x86 | |
-| 12 | Stick Fight | Hook | x64 | |
-| 13 | Bread and Fred | Hook | x64 | EOS proxy |
-| 14 | Cuphead | Hook | x64 | |
-| 15 | Deep Rock Galactic | Hook | x64 | Spacewar invites |
-| 16 | RV There Yet | Hook | x64 | Relay lobby, EOS+Steam |
-
-### 🟡 Runs but network issues — 4 games
-
-| # | Game | Mode | Arch | Issue |
-|---|------|------|------|-------|
-| 17 | Golf With Your Friends | Hook | x64 | Network issues |
-| 18 | Barotrauma | Hook | x64 | "Error starting Steam client" |
-| 19 | Factorio | Hook | x64 | Server-side ticket verification |
-| 20 | Raft | Hook | x64 | PlayFab server blocks auth |
-
-### 🔧 Not personally tested — 4 games
+### 🟢 Lobby works (host + Shift+Tab verified) — 9 games
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
-| 21 | Noita | Hook | x86 | Needs DisableGPAHook=1 |
-| 22 | Phasmophobia | Hook | x64 | Needs VR runtime |
-| 23 | Ravenswatch | Hook | x64 | Runs, MP unclear |
-| 24 | Risk of Rain 2 | Hook | x64 | Relay connected |
+| 5 | Teardown | Proxy | x64 | |
+| 6 | The Forest | Proxy | x64 | |
+| 7 | Valheim | Proxy | x64 | |
+| 8 | R.E.P.O | Proxy | x64 | |
+| 9 | Project Zomboid | Proxy | x64 | |
+| 10 | Stick Fight | Proxy | x64 | |
+| 11 | Bread & Fred | Proxy | x64 | |
+| 12 | Cuphead | Proxy | x64 | |
+| 13 | Deep Rock Galactic | Proxy | x64 | |
 
-### ❌ Game broken — 10 games
+### 🔧 Needs investigation — 2 games
 
-| # | Game | Arch | Problem |
-|---|------|------|---------|
-| 25 | Castle Crashers | x86 | Exits after init |
-| 26 | Core Keeper | x64 | Stuck on loading screen |
-| 27 | Defilade | x64 | Uses Steam library license |
-| 28 | Dome Keeper | x64 | "ConnectToGlobalUser failed" |
-| 29 | Hearts of Iron 4 | x64 | Paradox launcher crash |
-| 30 | Human Fall Flat | x86 | Blank screen |
-| 31 | Moving Out 2 | x64 | Exits after 20s |
-| 32 | Overcooked 1 | x86 | Exits after 15s |
-| 33 | PlateUp | x64 | Crashed on screen |
-| 34 | Satisfactory | x64 | Uses legit Steam license |
-
-### ❌ Can't patch — 4 games
-
-| # | Game | Arch | Reason |
-|---|------|------|--------|
-| 35 | Bodycam | x64 | EOS + EAC |
-| 36 | Meccha Chameleon | x64 | EOS only |
-| 37 | Palworld | x64 | EOS SDK crash |
-| 38 | PEAK | x64 | Xbox GDK |
+| # | Game | Arch | Issue |
+|---|------|------|-------|
+| 14 | Moon Sweepers | x64 | Only works with legacy hook-mode build, not current proxy-mode build |
+| 15 | Terraria | x86 | .NET pure exe (no winmm import), proxy breaks window creation |
 
 ## Third-Party Backend Support
 
