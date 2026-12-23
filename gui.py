@@ -501,10 +501,10 @@ def detect_injection_method(exe_path, game_dir):
         result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
         result["reason"] = f".NET game (mscoree.dll) — proxy mode required"
     elif has_steam and result["has_steamstub"]:
-        result["method"] = "proxy"
+        result["method"] = "hook"
         result["proxy_dll"] = "winmm"
-        result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
-        result["reason"] = f"Game has Steamstub DRM — proxy needed for DRM bypass"
+        result["method_desc"] = "Hook Mode (winmm.dll proxy)"
+        result["reason"] = "Game has Steamstub DRM — hook mode + StubDRM64.dll (proven method)"
     elif is_selfcontained_dotnet:
         result["method"] = "hook"
         result["proxy_dll"] = "winmm"
@@ -2273,8 +2273,17 @@ class PatchBuilderApp:
                 shutil.copy2(overlay_src, game_dir / overlay_name)
                 self.root.after(0, lambda n=overlay_name: self.log(f"  Deployed {n}\n", "ok"))
 
-            # dlllist.txt for DLLs loaded by OnlineFix from DllMain
-            dll_list = [overlay_name]
+            # Deploy RelayClient DLL
+            relay_name = f"RelayClient{suffix}.dll"
+            relay_src = BUILD_DIR / relay_name
+            if relay_src.exists():
+                shutil.copy2(relay_src, game_dir / relay_name)
+                self.root.after(0, lambda n=relay_name: self.log(f"  Deployed {n}\n", "ok"))
+
+            # dlllist.txt — list all DLLs for the loader
+            dll_list = [overlay_name, onlinefix_name]
+            if relay_src.exists():
+                dll_list.append(relay_name)
             (game_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
 
             # Write OnlineFix.ini
@@ -2294,13 +2303,6 @@ class PatchBuilderApp:
                 self.root.after(0, lambda: self.log(f"  OnlineFix.ini written (DisableGPAHook=1 for .NET)\n", "ok"))
             else:
                 self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
-
-            # Deploy RelayClient DLL (loaded via proxy import)
-            relay_name = f"RelayClient{suffix}.dll"
-            relay_src = BUILD_DIR / relay_name
-            if relay_src.exists():
-                shutil.copy2(relay_src, game_dir / relay_name)
-                self.root.after(0, lambda n=relay_name: self.log(f"  Deployed {n}\n", "ok"))
 
             # Auto-deploy System.Native.dll stub (proxy mode too)
             detection = getattr(self, '_detection_result', None)
@@ -2479,12 +2481,13 @@ class PatchBuilderApp:
             if has_stubdrm and not exe_swapped:
                 dll_list.append(stubdrm_name)
 
-            # Deploy RelayClient DLL (loaded by OnlineFix via LoadLibrary, not dlllist)
+            # Deploy RelayClient DLL and add to dlllist.txt (matches reference OnlineFix method)
             relay_name = f"RelayClient{suffix}.dll"
             relay_src = BUILD_DIR / relay_name
             if relay_src.exists():
                 shutil.copy2(relay_src, game_dir / relay_name)
-                self.root.after(0, lambda n=relay_name: self.log(f"  {n} (loaded by OnlineFix)\n", "ok"))
+                dll_list.append(relay_name)
+                self.root.after(0, lambda n=relay_name: self.log(f"  {n}\n", "ok"))
 
             # Deploy extra files from reference OnlineFix patch if available
             ref_dir = getattr(self, '_reference_patch_dir', None)
