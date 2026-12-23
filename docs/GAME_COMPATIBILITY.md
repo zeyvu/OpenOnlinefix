@@ -1,13 +1,13 @@
 # Game Compatibility Summary
 
-Updated: 2026-12-23 (R23)
+Updated: 2026-12-23 (R24)
 
 ## Overview
 
-- **Total tested**: 33 games
-- **Confirmed working**: 27 games
-- **Init OK / exits quickly**: 2 games (need Goldberg config tuning)
-- **Crashes / blocked**: 4 games (Palworld, Raft, Bodycam, PEAK)
+- **Total tested**: 36 games
+- **Confirmed working**: 30 games
+- **Init OK / exits quickly**: 1 game (Overcooked 1)
+- **Crashes / blocked**: 5 games (Palworld, Meccha Chameleon, Raft, Bodycam, PEAK)
 
 ## Working Games
 
@@ -40,12 +40,14 @@ Updated: 2026-12-23 (R23)
 | 25 | Terraria | proxy | x86 | yes | loaded | .NET — requires DisableGPAHook=1 + DisableLLHooks=1 |
 | 26 | The Forest | hook | x64 | yes | confirmed | Coordinator confirmed MP |
 | 28 | Valheim | hook | x64 | yes | confirmed | Coordinator confirmed MP |
+| 29 | PlateUp | hook | x64 | no | loaded | Unity co-op, Goldberg, 8 proxy hooks, 992MB |
+| 30 | Stick Fight | hook | x64 | no | loaded | Unity PvP, Goldberg, 4 proxy hooks, RunCallbacks ticking |
+| 31 | Human Fall Flat | hook | x86 | no | loaded | FIXED R24! DisableGPAHook + real AppID + -no-vr, 1.77GB |
 
 ## Init OK but Exits Quickly
 
 | Game | Mode | Arch | Notes |
 |------|------|------|-------|
-| Human Fall Flat | hook | x86 | Unity, steam_api found via Plugins/ fallback, hooks OK, exits (Goldberg config) |
 | Overcooked 1 | hook | x86 | Actually OC1 (AppID 448510), hooks OK, exits (Goldberg config) |
 
 ## Crashes / Blocked
@@ -53,7 +55,8 @@ Updated: 2026-12-23 (R23)
 | Game | Mode | Arch | Issue | Notes |
 |------|------|------|-------|-------|
 | Bodycam | — | x64 | EOS + EAC | No Steam API — uses EOSSDK, needs EAC bypass |
-| Palworld | hook | x64 | UE5+EOS crash | Patch loads but game crashes during UE5 engine init |
+| Meccha Chameleon | — | x64 | EOS only | UE5, RedpointEOS only, no Steam API |
+| Palworld | hook | x64 | UE5+EOS crash | Patch loads but game crashes during EOS auth flow |
 | PEAK | — | x64 | Xbox GDK | Not a Steam game — uses Xbox GDK, incompatible |
 | Raft | hook | x64 | PlayFab blocked | Server rejects LoginWithCustomID — no client-side fix |
 
@@ -87,13 +90,13 @@ OnlineFix hooks install correctly (8 hooks, ISteamMatchmaking patched, RunCallba
 ### .NET CLR Conflict (Terraria — FIXED)
 GetProcAddress hook conflicts with .NET CLR's internal DLL loading. Fixed with `DisableGPAHook=1` and `DisableLLHooks=1` INI options. Proxy callback hooks still work without GPA/LL hooks.
 
-### EOS-Only Games (Bodycam)
-No Steam API — uses Epic Online Services SDK exclusively. Needs EOS-specific patching approach.
+### EOS-Only Games (Bodycam, Meccha Chameleon)
+No Steam API — uses Epic Online Services SDK exclusively. Meccha Chameleon uses RedpointEOS. Needs EOS-specific patching approach.
 
 ## Architecture Distribution
 
-- **x64 hook mode**: 22 games
+- **x64 hook mode**: 24 games
 - **x64 proxy mode**: 2 games (Project Zomboid, Hearts of Iron 4)
 - **x86 hook mode**: 5 games (Castle Crashers, Human Fall Flat, Noita, Overcooked 1, Terraria)
 - **dinput8 proxy**: 1 game (Castle Crashers)
-- **EOS only**: 1 game (Bodycam)
+- **EOS only**: 2 games (Bodycam, Meccha Chameleon)

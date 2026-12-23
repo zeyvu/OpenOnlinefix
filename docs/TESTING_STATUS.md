@@ -1,6 +1,6 @@
 # Testing Status
 
-Updated: 2026-12-23 (R23)
+Updated: 2026-12-23 (R24)
 
 ## Confirmed Working (launch tested, hooks installed)
 | # | Game | Proxy | Arch | Complexity | Test Round | Notes |
@@ -33,17 +33,20 @@ Updated: 2026-12-23 (R23)
 | 26 | necesse | winmm | x64 | simple | R22 | Java (steamworks4j), 2GB loaded, ISteamMatchmaking patched |
 | 27 | peak | winmm | x64 | simple | R22 | Unity x64, relay player_joined received |
 | 28 | noita | winmm | x86 | simple | R23 | FIXED! DisableGPAHook=1 + DisableLLHooks=1 + real AppID, RunCallbacks ticking |
+| 29 | plateup | winmm | x64 | simple | R24 | Unity co-op, Goldberg (995 exports), 8 proxy hooks, 992MB, relay loaded |
+| 30 | stickfight | winmm | x64 | simple | R24 | Unity PvP, Goldberg (822 exports), 4 proxy hooks, RunCallbacks ticking |
+| 31 | humanfallflat | winmm | x86 | simple | R24 | FIXED! DisableGPAHook=1 + DisableLLHooks=1 + real AppID + -no-vr, 1.77GB |
 
 ## Init OK but Exits Quickly
 | Game | Proxy | Arch | Hooks | Round | Notes |
 |------|-------|------|-------|-------|-------|
-| humanfallflat | winmm | x86 | 4 | R23 | Unity, steam_api found via Plugins/ fallback, hooks OK, exits (Goldberg config) |
 | overcooked | winmm | x86 | 4 | R23 | Actually Overcooked 1 (AppID 448510), hooks OK, exits (Goldberg config) |
 
 ## Crashes / Blocked
 | Game | Proxy | Arch | Issue | Round | Notes |
 |------|-------|------|-------|-------|-------|
 | palworld | winmm | x64 | EOS crash | R23 | OnlineFix hooks OK, crash in EOSSDK auth flow (null ptr at 14-19s) |
+| mecchacharmeleon | — | x64 | EOS only | R24 | UE5, RedpointEOS only, no Steam API — same as Bodycam |
 | bodycam | — | x86 | EOS only | R22 | No Steam API — uses EOSSDK only, needs EOS-specific patching |
 | raft | winmm | x64 | PlayFab blocked | R18 | Server rejects LoginWithCustomID (TitleId 475A1) |
 
@@ -55,8 +58,8 @@ Updated: 2026-12-23 (R23)
 
 ## Summary
 
-- **Total patched**: 35 games
-- **Confirmed working**: 28 games (80%)
-- **Init OK / exits quickly**: 2 games (Human Fall Flat, Overcooked 1)
-- **Crashes/blocked**: 3 games (Palworld EOS crash, Bodycam EOS-only, Raft PlayFab)
+- **Total patched**: 36 games
+- **Confirmed working**: 31 games (86%)
+- **Init OK / exits quickly**: 1 game (Overcooked 1)
+- **Crashes/blocked**: 4 games (Palworld EOS, Meccha Chameleon EOS, Bodycam EOS, Raft PlayFab)
 - **Not installed**: 2 games

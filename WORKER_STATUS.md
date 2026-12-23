@@ -1,6 +1,14 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 24
+- Task 1: PlateUp WORKING — Unity x64, Goldberg (995 exports), 8 proxy hooks, 992MB, relay loaded
+- Task 2: Stick Fight WORKING — Unity x64, Goldberg (822 exports), 4 proxy hooks, RunCallbacks ticking
+- Task 3: Meccha Chameleon BLOCKED — EOS-only (RedpointEOS), no Steam API, same as Bodycam
+- Task 4: Human Fall Flat FIXED! DisableGPAHook + DisableLLHooks + real AppID + -no-vr = 1.77GB running
+- Task 5: Updated docs
+- Total confirmed working: 31 games (+3: PlateUp, Stick Fight, Human Fall Flat)
+
 ## Round 23
 - Task 1: HFF improved — added Unity Plugins/ fallback, hooks now install, still exits (Goldberg config)
 - Task 2: Noita FIXED — DisableGPAHook + DisableLLHooks + real AppID = running with RunCallbacks
