@@ -1,6 +1,13 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 34
+- Stick Fight VERIFIED: RunCallbacks uses 14-byte inline hook (not short-jmp)
+- Running 681MB, 65+ seconds stable, 3000+ ticks, no crash
+- Hook mode: 5 hooked (1 short-jmp = RegisterCallResult E9 thunk only)
+- ISteamClient vtable patched, lobby creation working
+- Results in docs/R34_RESULTS.md
+
 ## Round 33
 - Terraria FIXED: steam_appid.txt 105600→480, deployed latest OnlineFix.dll
 - Running 176MB, REAL VALVE, proxy mode 8 hooks + MM17, relay CONNECTED
