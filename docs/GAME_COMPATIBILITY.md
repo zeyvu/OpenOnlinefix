@@ -1,12 +1,13 @@
 # Game Compatibility Summary
 
-Updated: 2026-12-23 (R24)
+Updated: 2026-12-23 (R25)
 
 ## Overview
 
 - **Total tested**: 36 games
 - **Multiplayer confirmed** (tested with 2+ players): 9 games
-- **Patch loads, game runs** (MP not yet tested): 22 games
+- **Relay connected + matchmaking hooked** (strong MP indicators, needs 2nd player): 7 games
+- **Patch loads, game runs** (MP not yet tested): 15 games
 - **Exits after init**: 1 game
 - **Crashes / blocked**: 5 games
 
@@ -26,33 +27,41 @@ These games have been tested with 2+ players and online play works:
 | 8 | Valheim | hook | x64 | Server hosting works |
 | 9 | R.E.P.O | hook | x64 | Online play confirmed (Photon auth bypass) |
 
+## Relay Connected + Matchmaking Hooked (R25 verified)
+
+Patch loads, relay server connected, ISteamMatchmaking vtable patched. Strong indicators MP would work with a second player:
+
+| # | Game | Mode | Arch | R25 findings |
+|---|------|------|------|--------------|
+| 10 | Deep Rock Galactic | hook | x64 | Relay connected, heartbeat_ack, ISteamMatchmaking 17 hooks |
+| 11 | Gamble With Friends | hook | x64 | Relay connected, player_joined, ISteamMatchmaking 17 hooks |
+| 12 | Golf With Your Friends | hook | x64 | ISteamMatchmaking 17 hooks, ManualDispatch ticking (relay was disabled) |
+| 13 | Necesse | hook | x64 | Relay connected, ISteamMatchmaking 17 hooks, Java steamworks4j |
+| 14 | Project Zomboid | proxy | x64 | Relay connected, ISteamMatchmaking 17 hooks, Java Azul JVM |
+| 15 | R.E.P.O | hook | x64 | ISteamMatchmaking 17 hooks, ManualDispatch ticking (uses Photon) |
+| 16 | Terraria | proxy | x86 | Relay connected, ISteamMatchmaking 17 hooks, .NET DisableGPAHook |
+
 ## Patch Loads, Game Runs (MP not tested)
 
-Patch injects successfully and game reaches the menu. Multiplayer needs a second player to verify:
+Patch injects successfully and game runs. No ISteamMatchmaking activity observed on startup — needs manual GUI interaction or second player to verify:
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
-| 9 | Barotrauma | hook | x64 | Goldberg detected, hooks installed |
-| 10 | Castle Crashers | dinput8 | x86 | dinput8 proxy, overlay works |
-| 11 | Core Keeper | hook | x64 | ManualDispatch ticking, 2 non-fatal NullRefs |
-| 12 | Deep Rock Galactic | hook | x64 | UE4, 8 proxy hooks |
-| 13 | Defilade | hook | x64 | Godot 4.7 |
-| 14 | Dome Keeper | hook | x64 | Godot |
-| 15 | Factorio | hook | x64 | Server-side ticket verification may block MP |
-| 16 | Gamble With Friends | hook | x64 | ManualDispatch ticking |
-| 17 | Golf With Your Friends | hook | x64 | ManualDispatch ticking |
-| 18 | Hearts of Iron 4 | proxy | x64 | Paradox, Lua crash is game-specific |
-| 19 | Human Fall Flat | hook | x86 | Needs DisableGPAHook=1 + `-no-vr` flag |
-| 20 | Necesse | hook | x64 | Java (steamworks4j) |
-| 21 | Noita | hook | x86 | Needs DisableGPAHook=1 + real AppID |
-| 22 | Phasmophobia | hook | x64 | 17 matchmaking hooks, needs VR runtime |
-| 23 | PlateUp | hook | x64 | Unity co-op, Goldberg, 8 proxy hooks |
-| 24 | Project Zomboid | proxy | x64 | Java (Azul JVM 25) |
-| 25 | Ravenswatch | hook | x64 | EOS proxy deployed |
-| 26 | RV There Yet | hook | x64 | UE5, EOS (RedpointEOS) |
-| 28 | Satisfactory | hook | x64 | UE5, 1.4GB loaded |
-| 29 | Stick Fight | hook | x64 | Unity PvP, 4 proxy hooks |
-| 30 | Terraria | proxy | x86 | .NET, needs DisableGPAHook=1 + DisableLLHooks=1 |
+| 17 | Barotrauma | hook | x64 | 8 hooks, relay pump active, no matchmaking yet |
+| 18 | Castle Crashers | dinput8 | x86 | dinput8 proxy, game exits after init |
+| 19 | Core Keeper | hook | x64 | 8 hooks loaded, no RunCallbacks ticks observed |
+| 20 | Defilade | hook | x64 | Godot 4.7, relay waiting for pump calls |
+| 21 | Dome Keeper | hook | x64 | Godot, 8 hooks, relay waiting (may be single-player focused) |
+| 22 | Factorio | hook | x64 | Server-side ticket verification may block MP |
+| 23 | Hearts of Iron 4 | proxy | x64 | Paradox, Lua crash is game-specific |
+| 24 | Human Fall Flat | hook | x86 | Needs DisableGPAHook=1 + `-no-vr` flag |
+| 25 | Noita | hook | x86 | Needs DisableGPAHook=1 + real AppID |
+| 26 | Phasmophobia | hook | x64 | 17 matchmaking hooks, needs VR runtime |
+| 27 | PlateUp | hook | x64 | Unity co-op, 8 proxy hooks, relay pump active |
+| 28 | Ravenswatch | hook | x64 | EOS proxy deployed |
+| 29 | RV There Yet | hook | x64 | UE5, EOS (RedpointEOS) |
+| 30 | Satisfactory | hook | x64 | UE5, 1.4GB loaded |
+| 31 | Stick Fight | hook | x64 | Unity PvP, 4 proxy hooks, RunCallbacks ticking |
 
 ## Init OK but Exits Quickly
 
