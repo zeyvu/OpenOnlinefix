@@ -37,7 +37,17 @@ Same approach for:
 4. **Defilade** (5246700) — Try to create a match
 5. **Barotrauma** (602960) — Try to host a server
 
-## Task 3: Check problematic games
+## Task 3: Patch and test 2 NEW games
+User just installed these:
+
+1. **Cuphead** (268910) — Custom engine, local+online co-op
+   - Find game folder, auto-detect arch, build, deploy, test
+   - Try to start online co-op session
+2. **Moving Out 2** (1641700) — Unity, online co-op
+   - Find game folder, auto-detect, build, deploy, test
+   - Try to create an online lobby
+
+## Task 4: Check problematic games
 These have known complications — test if online features show up:
 
 1. **Core Keeper** (1621690) — Has NullRefs, check if online mode works
@@ -45,7 +55,7 @@ These have known complications — test if online features show up:
 3. **Terraria** (105600) — .NET with DisableGPAHook, try to host a server
 4. **Project Zomboid** (108600) — Java, try to host a server
 
-## Task 4: Document honest results
+## Task 5: Document honest results
 - For each game tested, rate it:
   - **MP WORKS**: Can create lobby, relay registers it, another player could join
   - **MP SHOWS**: Online menu exists and is accessible, but couldn't verify connection

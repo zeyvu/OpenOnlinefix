@@ -96,6 +96,9 @@ APPID_CACHE = {
     "stickfight": (674940, "hook", "Unity, Landfall, local+online PvP"),
     "meccha chameleon": (4704690, "hook", "hide-and-seek body painting game"),
     "mecha chameleon": (4704690, "hook", "hide-and-seek body painting game"),
+    "cuphead": (268910, "hook", "Custom engine, local+online co-op"),
+    "moving out 2": (1641700, "hook", "Unity, online co-op"),
+    "movingout2": (1641700, "hook", "Unity, online co-op"),
 }
 
 
