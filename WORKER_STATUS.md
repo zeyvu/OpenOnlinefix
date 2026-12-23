@@ -979,3 +979,25 @@ Status: done
 Status: done
 RV There Yet: fixed steam_appid (480→3949040), added RelayClient64 to dlllist, fixed empty relay config.
 Satisfactory: fixed relay IP (192.168.100.66→127.0.0.1), added missing interfaces, deployed latest DLLs.
+
+## Round 19
+
+### R19-Task 1: Castle Crashers Multiplayer Test
+Status: PARTIAL SUCCESS
+dinput8 proxy loaded, Goldberg detected, 7 hooks, RelayClient active. Overlay error 193 (x86 build loads 64-bit GameOverlayRenderer). Non-fatal. Game runs.
+
+### R19-Task 2: Palworld Launch Test
+Status: CRASH
+First try: segfault (steam_api64.dll not in Binaries/Win64). Fixed by copying Goldberg DLL locally + DelayFakeAppId=1. Second try: hooks installed OK but UE5/EOS crash. Needs further investigation.
+
+### R19-Task 3: RV There Yet Launch Test
+Status: SUCCESS
+UE5 fully initialized (1.5GB). Watcher found Goldberg steam_api64.dll. 8 proxy hooks, ISteamMatchmaking vtable patched (17 hooks). RestartAppIfNecessary intercepted. RunCallbacks reached tick #3.
+
+### R19-Task 4: Satisfactory Launch Test
+Status: SUCCESS
+UE5 fully initialized (1.4GB). Watcher found Goldberg steam_api64.dll after 2300ms. 8 proxy hooks, ISteamMatchmaking vtable patched. Must launch via root FactoryGameSteam.exe (not direct Binaries exe).
+
+### R19-Task 5: Testing Status Scan
+Status: done
+Created docs/TESTING_STATUS.md. 7 games confirmed working, 27 patched untested. Top candidates for next testing: Deep Rock Galactic, Lethal Company, Terraria, Factorio, Project Zomboid.
