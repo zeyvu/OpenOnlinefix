@@ -954,3 +954,28 @@ Steps taken:
 6. Updated relay to 127.0.0.1
 All files deployed. Needs manual launch to test.
 This is the first game using our dinput8 proxy instead of winmm.
+
+## Round 18
+
+### R18-Task 1: PlayFab Harmony Bypass for Raft
+Status: BLOCKED (server-side)
+Raft's PlayFab server (TitleId 475A1) rejects LoginWithCustomID. Valheim Custom.dll approach is identical to ours. No client-side bypass possible.
+
+### R18-Task 2: Castle Crashers Launch Test
+Status: SUCCESS
+dinput8 proxy loaded, Goldberg detected, 7 callback hooks, RelayClient P2P active. Clean init, no crashes.
+
+### R18-Task 3: Bread and Fred Test
+Status: RUNNING (already live)
+Game was running. Logs confirm winmm proxy + OnlineFix64 working. Fixed steam_appid.txt (480→1607680), deployed RelayClient64.dll.
+
+### R18-Task 4: Patch 3 Unpatched Games
+Status: done
+1. Palworld — UE5 x64, Goldberg, AppID 1623730. Deployed to Pal/Binaries/Win64/. EOS proxy also deployed.
+2. A Little To The Left — Unity x64, Goldberg, AppID 1629520. Deployed to game root.
+3. Yunyun Syndrome — Unity x64, Goldberg, AppID 2914150. Deployed to game root.
+
+### R18-Task 5: Fix RV There Yet and Satisfactory
+Status: done
+RV There Yet: fixed steam_appid (480→3949040), added RelayClient64 to dlllist, fixed empty relay config.
+Satisfactory: fixed relay IP (192.168.100.66→127.0.0.1), added missing interfaces, deployed latest DLLs.

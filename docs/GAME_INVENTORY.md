@@ -24,7 +24,7 @@ Generated: 2026-12-23
 | 16 | necesse | Necesse.exe | x64 | None | YES | — |
 | 17 | noita | noita.exe | x86 | Goldberg | YES | — |
 | 18 | overcooked2 | Overcooked.exe | x86 | Goldberg | YES | — |
-| 19 | paalworld | Palworld.exe | x64 | Goldberg | no | — |
+| 19 | paalworld | Palworld.exe | x64 | Goldberg | YES | — |
 | 20 | peak | PEAK.exe | x64 | Goldberg | YES | YES |
 | 21 | phasmophobia | Phasmophobia.exe | x64 | Goldberg | YES | — |
 | 22 | projectzomboid | ProjectZomboid64.exe | x64 | Goldberg | YES | YES |
@@ -32,8 +32,8 @@ Generated: 2026-12-23
 | 24 | ravenswatch | Ravenswatch.exe | x64 | Goldberg | YES | YES |
 | 25 | repo | REPO.exe | x64 | Goldberg | YES | — |
 | 26 | riskofrain2 | Risk of Rain 2.exe | x64 | Goldberg | YES | — |
-| 27 | rvthereyet | Ride.exe | x64 | Goldberg | no | YES |
-| 28 | satisfactory | FactoryGameSteam.exe | x64 | Goldberg | no | — |
+| 27 | rvthereyet | Ride.exe | x64 | Goldberg | YES | YES |
+| 28 | satisfactory | FactoryGameSteam.exe | x64 | Goldberg | YES | — |
 | 29 | stardewvalley | Stardew Valley.exe | x64 | Goldberg | YES | YES |
 | 30 | teardown | teardown.exe | x64 | Goldberg | YES | YES |
 | 31 | terraria | Terraria.exe | x86 | Goldberg | YES | YES |
@@ -44,19 +44,19 @@ Generated: 2026-12-23
 
 | # | Game | EXE | Arch | Steam API | Patched | Notes |
 |---|------|-----|------|-----------|---------|-------|
-| 34 | A Little To The Left | A Little To The Left.exe | x64 | Goldberg | no | Puzzle game, limited MP |
+| 34 | A Little To The Left | A Little To The Left.exe | x64 | Goldberg | YES | Puzzle game, limited MP |
 | 35 | Neuron Activation | Neuron Activation.exe | x64 | Goldberg | no | New game |
 | 36 | PUKEY_GODDESS_SHOT_TRICK | PUKEY_GODDESS_SHOT_TRICK.exe | x64 | Goldberg | no | — |
 | 37 | SUPERHOT | SH.exe | x64 | Goldberg | no | Single-player |
 | 38 | SUPERHOTMCD | SHMCD.exe | x86 | Goldberg | no | Single-player |
 | 39 | Spacewar | SteamworksExample.exe | x64 | Goldberg | no | Steam test app (AppID 480) |
-| 40 | Yunyun_Syndrome | Yunyun_Syndrome.exe | x64 | Goldberg | no | — |
+| 40 | Yunyun_Syndrome | Yunyun_Syndrome.exe | x64 | Goldberg | YES | — |
 
 ## Summary
 
 - **Total installed**: 40 games
-- **Patched**: 30 games
-- **Unpatched**: 10 games (3 in C:\Games, 7 in D:\SteamLibrary)
+- **Patched**: 35 games
+- **Unpatched**: 5 games (4 in Steam library, 1 test app)
 - **With reference patches**: 17 games (in other-ofme-games/)
 - **Reference-only (not installed)**: howtofish (How to Fish — reference exists but not in C:\Games)
 
