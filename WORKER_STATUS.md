@@ -1,6 +1,14 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 35
+- Fresh test of new OnlineFix64.dll (226,304B) on 3 games
+- Bread & Fred: FAIL — EOS auth error (needs EOS proxy, not a hook issue)
+- Stardew Valley: PASS — 355MB, 14-byte inline, relay connected, user confirms hosting works
+- Lethal Company: PASS — 794MB, 14-byte inline, relay connected, stable 60s+
+- All 3 games: RunCallbacks = 14-byte inline, 0 short-jmp for normal functions
+- Results in docs/R35_FRESH_TEST_RESULTS.md
+
 ## Round 34
 - Stick Fight VERIFIED: RunCallbacks uses 14-byte inline hook (not short-jmp)
 - Running 681MB, 65+ seconds stable, 3000+ ticks, no crash
