@@ -112,6 +112,7 @@ static DWORD g_real_appid = 4001890;
 static DWORD g_fake_appid = 480;
 static BOOL g_delay_fake_appid = FALSE;
 static BOOL g_force_proxy = FALSE;
+static BOOL g_force_hook = FALSE;
 static BOOL g_fake_appid_applied = FALSE;
 static HMODULE g_real_sc = NULL;
 static char g_our_path[MAX_PATH] = {{0}};
@@ -2013,6 +2014,7 @@ static LONG WINAPI hk_RegQueryValueExW(HKEY hKey, LPCWSTR name, LPDWORD res,
 // ============ STEAM_API64.DLL HOOKS ============
 
 static BYTE g_getappid_orig[HOOK_SIZE]; static BYTE* g_getappid_func = NULL;
+static BYTE g_bloggedon_orig[HOOK_SIZE]; static BYTE* g_bloggedon_func = NULL;
 static BYTE g_bissub_orig[HOOK_SIZE]; static BYTE* g_bissub_func = NULL;
 static BYTE g_bissubapp_orig[HOOK_SIZE]; static BYTE* g_bissubapp_func = NULL;
 static BYTE g_getpname_orig[HOOK_SIZE]; static BYTE* g_getpname_func = NULL;
@@ -2025,6 +2027,8 @@ static unsigned int hooked_GetAppID(void* iface) {{
     dlog("GetAppID() -> %u", g_real_appid);
     return g_real_appid;
 }}
+
+static int hooked_BLoggedOn(void* iface) {{ return 1; }}
 
 static int hooked_BIsSubscribed(void* iface) {{ return 1; }}
 
@@ -2716,13 +2720,20 @@ static void hook_steam_api(HMODULE steam_api) {{
              image_size, image_size/1024, num_exports, is_goldberg_api ? "GOLDBERG" : "REAL VALVE");
     }}
 
-    if (is_proxy_mode() || is_goldberg_api || g_force_proxy) {{
+    // Default: enhanced proxy mode (safe flat API hooks + callbacks) for ALL games.
+    // Hook mode (32 aggressive hooks + vtable patching) only via ForceHookMode=1 in INI.
+    // Proxy mode is stable on all games; hook mode crashes some (Valheim, Cuphead, etc).
+    int use_proxy = !g_force_hook;  // proxy is default; hook mode is opt-in
+    if (is_goldberg_api) use_proxy = 1;  // always proxy for Goldberg
+    if (g_force_proxy) use_proxy = 1;    // explicit ForceProxy overrides everything
+
+    if (use_proxy) {{
         if (is_goldberg_api)
             dlog("Goldberg steam_api detected (%s) - hooking only callbacks (Goldberg handles the rest)", STEAMAPI_DLL);
-        else if (g_force_proxy)
-            dlog("ForceProxy=1 - using lightweight proxy hooks (hook mode disabled by INI)");
+        else if (g_force_hook)
+            dlog("BUG: ForceHookMode and ForceProxy both set - proxy wins");
         else
-            dlog("Proxy mode detected - hooking only callback dispatch for relay");
+            dlog("Enhanced proxy mode (safe flat API hooks + callbacks)");
         // init_stats_paths() deferred to first use — CreateDirectoryA crashes on x86 during DllMain
         BYTE* fn;
         int hooked = 0;
@@ -2762,7 +2773,17 @@ static void hook_steam_api(HMODULE steam_api) {{
         if (fn) hooked += try_hook_any(fn, hooked_ManualDispatch_GetAPICallResult, g_mdga_orig, &g_mdga_func, "ManualDispatch_GetAPICallResult (proxy)");
         fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ManualDispatch_FreeLastCallback");
         if (fn) hooked += try_hook_any(fn, hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, &g_mdfl_func, "ManualDispatch_FreeLastCallback (proxy)");
-        dlog("Proxy mode: %d callback hooks installed", hooked);
+        // Essential flat API hooks — safe (no vtable patching, no inline SteamAPI_Init hooks)
+        // These make games report "logged in" and correct AppID even in proxy mode
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUser_BLoggedOn");
+        if (fn) hooked += try_hook_any(fn, hooked_BLoggedOn, g_bloggedon_orig, &g_bloggedon_func, "BLoggedOn (proxy)");
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamUtils_GetAppID");
+        if (fn) hooked += try_hook_any(fn, hooked_GetAppID, g_getappid_orig, &g_getappid_func, "GetAppID (proxy)");
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamApps_BIsSubscribed");
+        if (fn) hooked += try_hook_any(fn, hooked_BIsSubscribed, g_bissub_orig, &g_bissub_func, "BIsSubscribed (proxy)");
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_ISteamApps_BIsSubscribedApp");
+        if (fn) hooked += try_hook_any(fn, hooked_BIsSubscribedApp, g_bissubapp_orig, &g_bissubapp_func, "BIsSubscribedApp (proxy)");
+        dlog("Proxy mode: %d hooks installed (callbacks + essential flat API)", hooked);
         // Remove LoadLibrary hooks in proxy mode — not needed (steam_api already loaded)
         // and they cause stack overflow on .NET Core games (hundreds of DLL loads)
         if (g_loadA_func) {{ pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE); g_loadA_func = NULL; dlog("Removed LoadLibraryA hook (proxy mode)"); }}
@@ -2772,7 +2793,7 @@ static void hook_steam_api(HMODULE steam_api) {{
         return;
     }}
 
-    dlog("Hooking steam_api at %p (hook mode)", steam_api);
+    dlog("Hooking steam_api at %p (hook mode via ForceHookMode=1)", steam_api);
     BYTE* fn;
     int hooked = 0, skipped = 0, short_jmp = 0;
 
@@ -3826,6 +3847,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         int disable_gpa_hook = GetPrivateProfileIntA("Misc", "DisableGPAHook", 0, ini_path);
         int disable_ll_hooks = GetPrivateProfileIntA("Misc", "DisableLLHooks", 0, ini_path);
         g_force_proxy = GetPrivateProfileIntA("Misc", "ForceProxy", 0, ini_path);
+        g_force_hook = GetPrivateProfileIntA("Misc", "ForceHookMode", 0, ini_path);
         dlog("Config: RealAppId=%u, FakeAppId=%u, DelayFakeAppId=%d, ForceProxy=%d", g_real_appid, g_fake_appid, g_delay_fake_appid, (int)g_force_proxy);
         if (disable_gpa_hook) dlog("DisableGPAHook=1: skipping GetProcAddress hook");
         if (disable_ll_hooks) dlog("DisableLLHooks=1: skipping LoadLibrary hooks");
