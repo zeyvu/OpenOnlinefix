@@ -160,19 +160,18 @@ static int pmem(BYTE* addr, const BYTE* data, DWORD len) {{
     return 1;
 }}
 
-// Check if function has enough TOTAL space (code + CC padding) for an inline hook.
-// Old version rejected functions shorter than 14 bytes even when CC padding after
-// them provided enough room. Now: count code bytes, then count trailing CC bytes.
-// If code + padding >= need, we can safely overwrite both.
+// Check if function has enough space for an inline hook without bleeding into
+// the next function. Detects JMP/CALL thunks (FF 25, E9, etc.) that are only
+// 5-6 bytes, packed back-to-back with no CC padding — these MUST use short hooks.
 static int fn_size_ok(BYTE* fn, int need) {{
-    int code_len = 0;
-    // Count code bytes (non-CC)
-    while (code_len < need && fn[code_len] != 0xCC) code_len++;
-    if (code_len >= need) return 1;  // function itself is big enough
-    // Count trailing CC padding
-    int total = code_len;
-    while (total < need && fn[total] == 0xCC) total++;
-    return (total >= need) ? 1 : 0;
+    // Detect JMP thunks: FF 25 (JMP [rip+disp32]) = exactly 6 bytes
+    if (fn[0] == 0xFF && fn[1] == 0x25) return (need <= 6) ? 1 : 0;
+    // Detect E9 (JMP rel32) thunks = exactly 5 bytes
+    if (fn[0] == 0xE9) return (need <= 5) ? 1 : 0;
+    // Detect short JMP thunks: EB (JMP rel8) = 2 bytes
+    if (fn[0] == 0xEB) return (need <= 2) ? 1 : 0;
+    // For normal functions: use fn_actual_size (scans for CC padding = function end)
+    return (fn_actual_size(fn, 128) >= need) ? 1 : 0;
 }}
 
 #ifdef _WIN64
@@ -417,6 +416,11 @@ static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR);
 static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR, HANDLE, DWORD);
 static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName);
 static void hook_steam_api(HMODULE steam_api);
+static BYTE* g_steam_api_base = NULL;
+static DWORD g_steam_api_size = 0;
+static int _is_tramp(BYTE* func) {{
+    return (g_steam_api_base && func && (func < g_steam_api_base || func >= g_steam_api_base + g_steam_api_size));
+}}
 
 // ============ STEAMCLIENT64.DLL PROXY ============
 
@@ -2401,13 +2405,17 @@ static void __cdecl hooked_RegisterCallResult(void* pCallback, UINT64 hAPICall) 
         dlog("RegisterCallResult: fake call %llu -> callback %p", hAPICall, pCallback);
         return;
     }}
-    hook_cs_init();
-    EnterCriticalSection(&g_hook_cs);
     typedef void (__cdecl *fn_t)(void*, UINT64);
-    pmem(g_regcr_func, g_regcr_orig, HOOK_SIZE);
-    ((fn_t)g_regcr_func)(pCallback, hAPICall);
-    ihook(g_regcr_func, hooked_RegisterCallResult, g_regcr_orig, &g_regcr_func);
-    LeaveCriticalSection(&g_hook_cs);
+    if (_is_tramp(g_regcr_func)) {{
+        ((fn_t)g_regcr_func)(pCallback, hAPICall);
+    }} else {{
+        hook_cs_init();
+        EnterCriticalSection(&g_hook_cs);
+        pmem(g_regcr_func, g_regcr_orig, HOOK_SIZE);
+        ((fn_t)g_regcr_func)(pCallback, hAPICall);
+        ihook(g_regcr_func, hooked_RegisterCallResult, g_regcr_orig, &g_regcr_func);
+        LeaveCriticalSection(&g_hook_cs);
+    }}
 }}
 
 static void dispatch_fake_callbacks(void) {{
@@ -2520,13 +2528,17 @@ static void __cdecl hooked_RunCallbacks(void) {{
     if (pfn_relay_pump) pfn_relay_pump();
     process_relay_control();
     dispatch_fake_callbacks();
-    hook_cs_init();
-    EnterCriticalSection(&g_hook_cs);
     typedef void (__cdecl *fn_t)(void);
-    pmem(g_runcb_func, g_runcb_orig, HOOK_SIZE);
-    ((fn_t)g_runcb_func)();
-    ihook(g_runcb_func, hooked_RunCallbacks, g_runcb_orig, &g_runcb_func);
-    LeaveCriticalSection(&g_hook_cs);
+    if (_is_tramp(g_runcb_func)) {{
+        ((fn_t)g_runcb_func)();
+    }} else {{
+        hook_cs_init();
+        EnterCriticalSection(&g_hook_cs);
+        pmem(g_runcb_func, g_runcb_orig, HOOK_SIZE);
+        ((fn_t)g_runcb_func)();
+        ihook(g_runcb_func, hooked_RunCallbacks, g_runcb_orig, &g_runcb_func);
+        LeaveCriticalSection(&g_hook_cs);
+    }}
 }}
 
 // ============ ManualDispatch hooks (Steamworks.NET uses this) ============
@@ -2560,13 +2572,17 @@ static void __cdecl hooked_ManualDispatch_RunFrame(INT32 hSteamPipe) {{
     if (c == 1) try_trigger_managed_loading();
     try_patch_mm_vtable();
     process_relay_control();
-    hook_cs_init();
-    EnterCriticalSection(&g_hook_cs);
     typedef void (__cdecl *fn_t)(INT32);
-    pmem(g_mdrf_func, g_mdrf_orig, HOOK_SIZE);
-    ((fn_t)g_mdrf_func)(hSteamPipe);
-    ihook(g_mdrf_func, hooked_ManualDispatch_RunFrame, g_mdrf_orig, &g_mdrf_func);
-    LeaveCriticalSection(&g_hook_cs);
+    if (_is_tramp(g_mdrf_func)) {{
+        ((fn_t)g_mdrf_func)(hSteamPipe);
+    }} else {{
+        hook_cs_init();
+        EnterCriticalSection(&g_hook_cs);
+        pmem(g_mdrf_func, g_mdrf_orig, HOOK_SIZE);
+        ((fn_t)g_mdrf_func)(hSteamPipe);
+        ihook(g_mdrf_func, hooked_ManualDispatch_RunFrame, g_mdrf_orig, &g_mdrf_func);
+        LeaveCriticalSection(&g_hook_cs);
+    }}
 }}
 
 static SteamAPICallCompleted_t g_inject_completed;
@@ -2576,13 +2592,18 @@ static int g_injecting_regular = 0;
 static int g_injecting_regular_idx = -1;
 
 static int __cdecl hooked_ManualDispatch_GetNextCallback(INT32 hSteamPipe, CallbackMsg_t* pCallbackMsg) {{
-    hook_cs_init();
-    EnterCriticalSection(&g_hook_cs);
     typedef int (__cdecl *fn_gn_t)(INT32, CallbackMsg_t*);
-    pmem(g_mdgn_func, g_mdgn_orig, HOOK_SIZE);
-    int r = ((fn_gn_t)g_mdgn_func)(hSteamPipe, pCallbackMsg);
-    ihook(g_mdgn_func, hooked_ManualDispatch_GetNextCallback, g_mdgn_orig, &g_mdgn_func);
-    LeaveCriticalSection(&g_hook_cs);
+    int r;
+    if (_is_tramp(g_mdgn_func)) {{
+        r = ((fn_gn_t)g_mdgn_func)(hSteamPipe, pCallbackMsg);
+    }} else {{
+        hook_cs_init();
+        EnterCriticalSection(&g_hook_cs);
+        pmem(g_mdgn_func, g_mdgn_orig, HOOK_SIZE);
+        r = ((fn_gn_t)g_mdgn_func)(hSteamPipe, pCallbackMsg);
+        ihook(g_mdgn_func, hooked_ManualDispatch_GetNextCallback, g_mdgn_orig, &g_mdgn_func);
+        LeaveCriticalSection(&g_hook_cs);
+    }}
     if (r) return r;
     // Real queue empty - inject pending regular callbacks first
     mm_init();
@@ -2638,13 +2659,17 @@ static void __cdecl hooked_ManualDispatch_FreeLastCallback(INT32 hSteamPipe) {{
         g_injecting_fake = 0;
         return;
     }}
-    hook_cs_init();
-    EnterCriticalSection(&g_hook_cs);
     typedef void (__cdecl *fn_fl_t)(INT32);
-    pmem(g_mdfl_func, g_mdfl_orig, HOOK_SIZE);
-    ((fn_fl_t)g_mdfl_func)(hSteamPipe);
-    ihook(g_mdfl_func, hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, &g_mdfl_func);
-    LeaveCriticalSection(&g_hook_cs);
+    if (_is_tramp(g_mdfl_func)) {{
+        ((fn_fl_t)g_mdfl_func)(hSteamPipe);
+    }} else {{
+        hook_cs_init();
+        EnterCriticalSection(&g_hook_cs);
+        pmem(g_mdfl_func, g_mdfl_orig, HOOK_SIZE);
+        ((fn_fl_t)g_mdfl_func)(hSteamPipe);
+        ihook(g_mdfl_func, hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, &g_mdfl_func);
+        LeaveCriticalSection(&g_hook_cs);
+    }}
 }}
 
 static int __cdecl hooked_ManualDispatch_GetAPICallResult(INT32 hSteamPipe, UINT64 hSteamAPICall,
@@ -2671,13 +2696,18 @@ static int __cdecl hooked_ManualDispatch_GetAPICallResult(INT32 hSteamPipe, UINT
         }}
     }}
     LeaveCriticalSection(&g_mm_cs);
-    hook_cs_init();
-    EnterCriticalSection(&g_hook_cs);
     typedef int (__cdecl *fn_ga_t)(INT32, UINT64, void*, int, int, int*);
-    pmem(g_mdga_func, g_mdga_orig, HOOK_SIZE);
-    int r2 = ((fn_ga_t)g_mdga_func)(hSteamPipe, hSteamAPICall, pCallback, cubCallback, iCallbackExpected, pbFailed);
-    ihook(g_mdga_func, hooked_ManualDispatch_GetAPICallResult, g_mdga_orig, &g_mdga_func);
-    LeaveCriticalSection(&g_hook_cs);
+    int r2;
+    if (_is_tramp(g_mdga_func)) {{
+        r2 = ((fn_ga_t)g_mdga_func)(hSteamPipe, hSteamAPICall, pCallback, cubCallback, iCallbackExpected, pbFailed);
+    }} else {{
+        hook_cs_init();
+        EnterCriticalSection(&g_hook_cs);
+        pmem(g_mdga_func, g_mdga_orig, HOOK_SIZE);
+        r2 = ((fn_ga_t)g_mdga_func)(hSteamPipe, hSteamAPICall, pCallback, cubCallback, iCallbackExpected, pbFailed);
+        ihook(g_mdga_func, hooked_ManualDispatch_GetAPICallResult, g_mdga_orig, &g_mdga_func);
+        LeaveCriticalSection(&g_hook_cs);
+    }}
     return r2;
 }}
 
@@ -2693,6 +2723,12 @@ static int __cdecl hooked_SteamInternal_Init(const char* versions, void* errMsg)
 static int __cdecl hooked_IsSteamRunning(void);
 static void post_steam_init(void);
 static void reapply_hook_if_removed(BYTE* func, void* hook_fn, const char* name);
+
+static int _addr_already_hooked(BYTE** list, int count, BYTE* addr) {{
+    int i;
+    for (i = 0; i < count; i++) {{ if (list[i] == addr) return 1; }}
+    return 0;
+}}
 
 static void hook_steam_api(HMODULE steam_api) {{
     if (InterlockedCompareExchange(&g_steam_api_hooked, 1, 0) != 0) return;
@@ -2716,16 +2752,18 @@ static void hook_steam_api(HMODULE steam_api) {{
             PIMAGE_EXPORT_DIRECTORY exp_dir = (PIMAGE_EXPORT_DIRECTORY)((BYTE*)steam_api + exp_rva);
             num_exports = exp_dir->NumberOfNames;
         }}
+        g_steam_api_base = (BYTE*)steam_api;
+        g_steam_api_size = image_size;
         dlog("steam_api detection: SizeOfImage=%u (%u KB), exports=%u -> %s",
              image_size, image_size/1024, num_exports, is_goldberg_api ? "GOLDBERG" : "REAL VALVE");
     }}
 
-    // Default: enhanced proxy mode (safe flat API hooks + callbacks) for ALL games.
-    // Hook mode (32 aggressive hooks + vtable patching) only via ForceHookMode=1 in INI.
-    // Proxy mode is stable on all games; hook mode crashes some (Valheim, Cuphead, etc).
-    int use_proxy = !g_force_hook;  // proxy is default; hook mode is opt-in
-    if (is_goldberg_api) use_proxy = 1;  // always proxy for Goldberg
-    if (g_force_proxy) use_proxy = 1;    // explicit ForceProxy overrides everything
+    // Default: full hook mode for all games. fn_size_ok now properly detects JMP thunks
+    // and routes them to 5-byte short hooks, so no more adjacent function corruption.
+    // Goldberg APIs use lightweight mode (Goldberg handles ownership internally).
+    int use_proxy = 0;  // hook mode is default
+    if (is_goldberg_api) use_proxy = 1;  // Goldberg handles its own ownership checks
+    if (g_force_proxy) use_proxy = 1;    // explicit ForceProxy overrides
 
     if (use_proxy) {{
         if (is_goldberg_api)
@@ -2787,24 +2825,48 @@ static void hook_steam_api(HMODULE steam_api) {{
         return;
     }}
 
-    dlog("Hooking steam_api at %p (hook mode via ForceHookMode=1)", steam_api);
+    dlog("Hooking steam_api at %p (full hook mode)", steam_api);
     BYTE* fn;
     int hooked = 0, skipped = 0, short_jmp = 0;
+    // Track hooked addresses to avoid double-hooking aliased exports
+    // (Valve's steam_api exports multiple names pointing to the same thunk)
+    BYTE* hooked_addrs[64]; int n_hooked_addrs = 0;
+    {{ int _i; for (_i = 0; _i < 64; _i++) hooked_addrs[_i] = NULL; }}
+    #define ADDR_ALREADY_HOOKED(a) _addr_already_hooked(hooked_addrs, n_hooked_addrs, (a))
+    #define ADDR_RECORD(a) do {{ if (n_hooked_addrs < 64) hooked_addrs[n_hooked_addrs++] = (a); }} while(0)
 
 #ifdef _WIN64
 #define TRY_HOOK(export_name, hook_fn, orig_buf, func_ptr, label) \\
     fn = (BYTE*)GetProcAddress(steam_api, export_name); \\
     if (fn) {{ \\
-        if (fn_size_ok(fn, HOOK_SIZE)) {{ \\
+        if (ADDR_ALREADY_HOOKED(fn)) {{ \\
+            dlog("SKIPPED %s (address %p already hooked by another export)", label, fn); skipped++; \\
+        }} else if (fn_size_ok(fn, HOOK_SIZE)) {{ \\
             ihook(fn, hook_fn, orig_buf, &func_ptr); \\
+            ADDR_RECORD(fn); \\
             dlog("Hooked %s", label); hooked++; \\
         }} else {{ \\
             BYTE* _tramp = install_short_hook(fn, hook_fn); \\
             if (_tramp) {{ \\
-                func_ptr = _tramp; \\
+                func_ptr = _tramp; ADDR_RECORD(fn); \\
                 dlog("Hooked %s (short-jmp trampoline)", label); hooked++; short_jmp++; \\
             }} else {{ \\
                 dlog("SKIPPED %s (function too small for any hook)", label); skipped++; \\
+            }} \\
+        }} \\
+    }}
+#define TRY_SHORT_HOOK(export_name, hook_fn, orig_buf, func_ptr, label) \\
+    fn = (BYTE*)GetProcAddress(steam_api, export_name); \\
+    if (fn) {{ \\
+        if (ADDR_ALREADY_HOOKED(fn)) {{ \\
+            dlog("SKIPPED %s (address %p already hooked by another export)", label, fn); skipped++; \\
+        }} else {{ \\
+            BYTE* _tramp = install_short_hook(fn, hook_fn); \\
+            if (_tramp) {{ \\
+                func_ptr = _tramp; ADDR_RECORD(fn); \\
+                dlog("Hooked %s (safe 5-byte)", label); hooked++; short_jmp++; \\
+            }} else {{ \\
+                dlog("SKIPPED %s (short hook failed)", label); skipped++; \\
             }} \\
         }} \\
     }}
@@ -2812,48 +2874,44 @@ static void hook_steam_api(HMODULE steam_api) {{
 #define TRY_HOOK(export_name, hook_fn, orig_buf, func_ptr, label) \\
     fn = (BYTE*)GetProcAddress(steam_api, export_name); \\
     if (fn) {{ \\
-        if (fn_size_ok(fn, HOOK_SIZE)) {{ \\
+        if (ADDR_ALREADY_HOOKED(fn)) {{ \\
+            dlog("SKIPPED %s (address %p already hooked by another export)", label, fn); skipped++; \\
+        }} else if (fn_size_ok(fn, HOOK_SIZE)) {{ \\
             ihook(fn, hook_fn, orig_buf, &func_ptr); \\
+            ADDR_RECORD(fn); \\
             dlog("Hooked %s", label); hooked++; \\
         }} else {{ \\
             BYTE* _tramp = install_short_hook_x86(fn, hook_fn); \\
             if (_tramp) {{ \\
-                func_ptr = _tramp; \\
+                func_ptr = _tramp; ADDR_RECORD(fn); \\
                 dlog("Hooked %s (short-jmp trampoline)", label); hooked++; short_jmp++; \\
             }} else {{ \\
                 dlog("SKIPPED %s (function too small for any hook)", label); skipped++; \\
             }} \\
         }} \\
     }}
+#define TRY_SHORT_HOOK(export_name, hook_fn, orig_buf, func_ptr, label) \\
+    fn = (BYTE*)GetProcAddress(steam_api, export_name); \\
+    if (fn) {{ \\
+        if (ADDR_ALREADY_HOOKED(fn)) {{ \\
+            dlog("SKIPPED %s (address %p already hooked by another export)", label, fn); skipped++; \\
+        }} else {{ \\
+            BYTE* _tramp = install_short_hook_x86(fn, hook_fn); \\
+            if (_tramp) {{ \\
+                func_ptr = _tramp; ADDR_RECORD(fn); \\
+                dlog("Hooked %s (safe 5-byte)", label); hooked++; short_jmp++; \\
+            }} else {{ \\
+                dlog("SKIPPED %s (short hook failed)", label); skipped++; \\
+            }} \\
+        }} \\
+    }}
 #endif
 
     TRY_HOOK("SteamAPI_RestartAppIfNecessary", hooked_RestartAppIfNecessary, g_restart_orig, g_restart_func, "RestartAppIfNecessary")
-    // NOTE: GetAppID/BIsSubscribed/BIsSubscribedApp are NOT inline-hooked here.
-    // These flat API exports are tiny thunks (~7 bytes) and our 14-byte hook overwrites
-    // adjacent functions, causing crashes. They are safely redirected via GPA hook instead.
-    TRY_HOOK("SteamAPI_ISteamFriends_GetPersonaName", hooked_GetPersonaName, g_getpname_orig, g_getpname_func, "GetPersonaName")
-
-    // init_stats_paths() deferred to first use — CreateDirectoryA crashes on x86 during DllMain
-    TRY_HOOK("SteamAPI_ISteamUserStats_SetAchievement", hooked_SetAchievement, g_setach_orig, g_setach_func, "SetAchievement (local)")
-    TRY_HOOK("SteamAPI_ISteamUserStats_ClearAchievement", hooked_ClearAchievement, g_clearach_orig, g_clearach_func, "ClearAchievement (local)")
-    TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievement", hooked_GetAchievement, g_getach_orig, g_getach_func, "GetAchievement (local)")
-    TRY_HOOK("SteamAPI_ISteamUserStats_SetStatInt32", hooked_SetStat, g_setstat_orig, g_setstat_func, "SetStatInt32 (local)")
-    TRY_HOOK("SteamAPI_ISteamUserStats_GetStatInt32", hooked_GetStat, g_getstat_orig, g_getstat_func, "GetStatInt32 (local)")
-    TRY_HOOK("SteamAPI_ISteamUserStats_SetStatFloat", hooked_SetStatFloat, g_setstatf_orig, g_setstatf_func, "SetStatFloat (local)")
-    TRY_HOOK("SteamAPI_ISteamUserStats_GetStatFloat", hooked_GetStatFloat, g_getstatf_orig, g_getstatf_func, "GetStatFloat (local)")
-    TRY_HOOK("SteamAPI_ISteamUserStats_GetNumAchievements", hooked_GetNumAchievements, g_getnumach_orig, g_getnumach_func, "GetNumAchievements")
-    TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievementName", hooked_GetAchievementName, g_getachname_orig, g_getachname_func, "GetAchievementName")
-    TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievementDisplayAttribute", hooked_GetAchievementDisplayAttribute, g_getachdisplay_orig, g_getachdisplay_func, "GetAchievementDisplayAttribute")
-    TRY_HOOK("SteamAPI_ISteamUserStats_IndicateAchievementProgress", hooked_IndicateAchievementProgress, g_indicateach_orig, g_indicateach_func, "IndicateAchievementProgress")
-    TRY_HOOK("SteamAPI_ISteamUserStats_GetAchievementAchievedPercent", hooked_GetAchievementAchievedPercent, g_getachachievedpct_orig, g_getachachievedpct_func, "GetAchievementAchievedPercent")
-
-    // P2P networking hooks (relay multiplayer)
-    TRY_HOOK("SteamAPI_ISteamNetworking_SendP2PPacket", hooked_SendP2PPacket, g_sendp2p_orig, g_sendp2p_func, "SendP2PPacket")
-    TRY_HOOK("SteamAPI_ISteamNetworking_ReadP2PPacket", hooked_ReadP2PPacket, g_readp2p_orig, g_readp2p_func, "ReadP2PPacket")
-    TRY_HOOK("SteamAPI_ISteamNetworking_IsP2PPacketAvailable", hooked_IsP2PPacketAvailable, g_isp2p_orig, g_isp2p_func, "IsP2PPacketAvailable")
-    TRY_HOOK("SteamAPI_ISteamNetworking_AcceptP2PSessionWithUser", hooked_AcceptP2PSessionWithUser, g_acceptp2p_orig, g_acceptp2p_func, "AcceptP2PSessionWithUser")
-    TRY_HOOK("SteamAPI_ISteamNetworking_GetP2PSessionState", hooked_GetP2PSessionState, g_getp2pstate_orig, g_getp2pstate_func, "GetP2PSessionState")
-    TRY_HOOK("SteamAPI_ISteamNetworking_AllowP2PPacketRelay", hooked_AllowP2PPacketRelay, g_allowp2p_orig, g_allowp2p_func, "AllowP2PPacketRelay")
+    // NO flat API thunks hooked here (ISteamUser_*, ISteamApps_*, ISteamUserStats_*, ISteamNetworking_*).
+    // Valve's linker uses ICF (Identical COMDAT Folding) — merges thunks with identical machine code
+    // into a single address. Hooking one flat API thunk silently hooks ALL functions with the same bytes.
+    // All per-interface functions are handled safely via vtable patching after SteamAPI_Init.
 
     // Callback dispatch hooks (needed for lobby callback delivery)
     TRY_HOOK("SteamAPI_RegisterCallResult", hooked_RegisterCallResult, g_regcr_orig, g_regcr_func, "RegisterCallResult")
@@ -3107,7 +3165,7 @@ static HMODULE try_load_steam_api_fallback(void) {{
 }}
 
 static volatile LONG g_lla_count = 0;
-static __declspec(thread) int g_lla_depth = 0;
+static volatile int g_lla_depth = 0;
 static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
     if (g_lla_depth > 0) {{
         if (g_loadA_func) pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE);
@@ -3154,7 +3212,7 @@ static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
 }}
 
 static volatile LONG g_llw_count = 0;
-static __declspec(thread) int g_llw_depth = 0;
+static volatile int g_llw_depth = 0;
 static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
     if (g_llw_depth > 0) {{
         if (g_loadW_func) pmem(g_loadW_func, g_loadW_orig, HOOK_SIZE);
@@ -3201,7 +3259,7 @@ static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
 }}
 
 static volatile LONG g_llexw_count = 0;
-static __declspec(thread) int g_llexw_depth = 0;
+static volatile int g_llexw_depth = 0;
 static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD dwFlags) {{
     // Recursion guard: if already inside this hook on this thread, call real directly
     if (g_llexw_depth > 0) {{
@@ -3746,8 +3804,13 @@ static volatile LONG g_maint_tick = 0;
 
 static void reapply_hook_if_removed(BYTE* func, void* hook_fn, const char* name) {{
     if (!func) return;
+    // If func points OUTSIDE steam_api, it's a trampoline from install_short_hook — never reapply to it.
+    // Trampolines hold original function bytes and would be destroyed by writing hook bytes into them.
+    if (g_steam_api_base && (func < g_steam_api_base || func >= g_steam_api_base + g_steam_api_size)) return;
     // Check if first 2 bytes match our hook signature (48 B8 = mov rax, imm64)
-    if (func[0] == 0x48 && func[1] == 0xB8) return; // hook still intact
+    if (func[0] == 0x48 && func[1] == 0xB8) return; // 14-byte hook still intact
+    // Also check for 5-byte E9 JMP (from install_short_hook)
+    if (func[0] == 0xE9) return; // short hook still intact
     BYTE jmp[HOOK_SIZE];
     jmp[0] = 0x48; jmp[1] = 0xB8;
     *(UINT64*)(jmp + 2) = (UINT64)hook_fn;
