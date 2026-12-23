@@ -1,6 +1,17 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 26
+- Task 1: Cuphead WORKING — x64 Unity, relay connected, RunCallbacks ticking, 422MB
+- Task 2: Moving Out 2 — relay connected but game exits (same as Overcooked pattern)
+- Task 3: Enabled relay on 7 games — 5 now relay connected (Stick Fight, PlateUp, Dome Keeper, Barotrauma + player_joined on PlateUp)
+  - Castle Crashers: still exits before relay connects
+  - Defilade: relay enabled but no pump calls (needs menu navigation)
+  - Core Keeper: ISteamMatchmaking patched but relay pump timing issue
+- Task 4: Documented auto-hook vs menu-nav games
+- Task 5: Updated docs — 12 games now relay connected, 9 MP confirmed, 9 patch-loads
+- Key finding: enabling Relay=1 in INI is all most games needed
+
 ## Round 25
 - Task 1: Tested 5 games (Stick Fight, PlateUp, Castle Crashers, Golf, Gamble With Friends)
   - Gamble With Friends: RELAY CONNECTED + player_joined + ISteamMatchmaking 17 hooks

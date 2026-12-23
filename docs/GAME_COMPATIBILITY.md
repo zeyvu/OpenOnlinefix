@@ -1,14 +1,14 @@
 # Game Compatibility Summary
 
-Updated: 2026-12-23 (R25)
+Updated: 2026-12-23 (R26)
 
 ## Overview
 
-- **Total tested**: 36 games
+- **Total tested**: 38 games (Cuphead, Moving Out 2 added in R26)
 - **Multiplayer confirmed** (tested with 2+ players): 9 games
-- **Relay connected + matchmaking hooked** (strong MP indicators, needs 2nd player): 6 games
-- **Patch loads, game runs** (MP not yet tested): 15 games
-- **Exits after init**: 1 game
+- **Relay connected** (strong MP indicators, needs 2nd player to verify): 12 games
+- **Patch loads, game runs** (MP not yet tested): 9 games
+- **Exits after init**: 3 games (Castle Crashers, Moving Out 2, Overcooked 1)
 - **Crashes / blocked**: 5 games
 
 ## Multiplayer Confirmed
@@ -27,45 +27,49 @@ These games have been tested with 2+ players and online play works:
 | 8 | Valheim | hook | x64 | Server hosting works |
 | 9 | R.E.P.O | hook | x64 | Online play confirmed (Photon auth bypass) |
 
-## Relay Connected + Matchmaking Hooked (R25 verified)
+## Relay Connected (R25/R26 verified)
 
-Patch loads, relay server connected, ISteamMatchmaking vtable patched. Strong indicators MP would work with a second player:
+Patch loads, relay server connected. Some also have ISteamMatchmaking patched. Needs a second player to fully verify MP:
 
-| # | Game | Mode | Arch | R25 findings |
-|---|------|------|------|--------------|
-| 10 | Deep Rock Galactic | hook | x64 | Relay connected, heartbeat_ack, ISteamMatchmaking 17 hooks |
-| 11 | Gamble With Friends | hook | x64 | Relay connected, player_joined, ISteamMatchmaking 17 hooks |
-| 12 | Golf With Your Friends | hook | x64 | ISteamMatchmaking 17 hooks, ManualDispatch ticking (relay was disabled) |
-| 13 | Necesse | hook | x64 | Relay connected, ISteamMatchmaking 17 hooks, Java steamworks4j |
-| 14 | Project Zomboid | proxy | x64 | Relay connected, ISteamMatchmaking 17 hooks, Java Azul JVM |
-| 15 | Terraria | proxy | x86 | Relay connected, ISteamMatchmaking 17 hooks, .NET DisableGPAHook |
+| # | Game | Mode | Arch | Relay | Matchmaking | Notes |
+|---|------|------|------|-------|-------------|-------|
+| 10 | Barotrauma | hook | x64 | connected | on menu nav | R26: relay connected after enabling |
+| 11 | Cuphead | hook | x64 | connected | on menu nav | R26: NEW, 422MB, RunCallbacks ticking |
+| 12 | Core Keeper | hook | x64 | waiting* | **17 hooks auto** | ISteamMatchmaking patched on startup, relay pump timing issue |
+| 13 | Deep Rock Galactic | hook | x64 | connected | **17 hooks auto** | heartbeat_ack received |
+| 14 | Dome Keeper | hook | x64 | connected | on menu nav | R26: relay connected after enabling |
+| 15 | Gamble With Friends | hook | x64 | connected | **17 hooks auto** | player_joined received |
+| 16 | Golf With Your Friends | hook | x64 | connected | **17 hooks auto** | ManualDispatch ticking |
+| 17 | Necesse | hook | x64 | connected | **17 hooks auto** | Java steamworks4j |
+| 18 | PlateUp | hook | x64 | connected | on menu nav | R26: player_joined received |
+| 19 | Project Zomboid | proxy | x64 | connected | **17 hooks auto** | Java Azul JVM |
+| 20 | Stick Fight | hook | x64 | connected | on menu nav | R26: relay connected after enabling |
+| 21 | Terraria | proxy | x86 | connected | **17 hooks auto** | .NET DisableGPAHook |
+
+\* Core Keeper: relay enabled and ISteamMatchmaking patched, but relay pump not triggered (timing)
 
 ## Patch Loads, Game Runs (MP not tested)
 
-Patch injects successfully and game runs. No ISteamMatchmaking activity observed on startup — needs manual GUI interaction or second player to verify:
+Patch injects, game runs. Relay not yet tested or needs manual GUI interaction:
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
-| 17 | Barotrauma | hook | x64 | 8 hooks, relay pump active, no matchmaking yet |
-| 18 | Castle Crashers | dinput8 | x86 | dinput8 proxy, game exits after init |
-| 19 | Core Keeper | hook | x64 | 8 hooks loaded, no RunCallbacks ticks observed |
-| 20 | Defilade | hook | x64 | Godot 4.7, relay waiting for pump calls |
-| 21 | Dome Keeper | hook | x64 | Godot, 8 hooks, relay waiting (may be single-player focused) |
-| 22 | Factorio | hook | x64 | Server-side ticket verification may block MP |
-| 23 | Hearts of Iron 4 | proxy | x64 | Paradox, Lua crash is game-specific |
-| 24 | Human Fall Flat | hook | x86 | Needs DisableGPAHook=1 + `-no-vr` flag |
-| 25 | Noita | hook | x86 | Needs DisableGPAHook=1 + real AppID |
-| 26 | Phasmophobia | hook | x64 | 17 matchmaking hooks, needs VR runtime |
-| 27 | PlateUp | hook | x64 | Unity co-op, 8 proxy hooks, relay pump active |
+| 22 | Defilade | hook | x64 | Godot 4.7, relay waiting — no pump calls on startup |
+| 23 | Factorio | hook | x64 | Server-side ticket verification may block MP |
+| 24 | Hearts of Iron 4 | proxy | x64 | Paradox, Lua crash is game-specific |
+| 25 | Human Fall Flat | hook | x86 | DisableGPAHook=1 + `-no-vr`, no relay test |
+| 26 | Noita | hook | x86 | DisableGPAHook=1 + real AppID, no relay test |
+| 27 | Phasmophobia | hook | x64 | 17 matchmaking hooks, needs VR runtime |
 | 28 | Ravenswatch | hook | x64 | EOS proxy deployed |
 | 29 | RV There Yet | hook | x64 | UE5, EOS (RedpointEOS) |
 | 30 | Satisfactory | hook | x64 | UE5, 1.4GB loaded |
-| 31 | Stick Fight | hook | x64 | Unity PvP, 4 proxy hooks, RunCallbacks ticking |
 
 ## Init OK but Exits Quickly
 
 | Game | Mode | Arch | Notes |
 |------|------|------|-------|
+| Castle Crashers | dinput8 | x86 | Hooks load, relay enabled, exits before connection |
+| Moving Out 2 | hook | x64 | R26: NEW, relay connected but game exits (Goldberg config) |
 | Overcooked 1 | hook | x86 | Actually OC1 (AppID 448510), hooks OK, exits (Goldberg config) |
 
 ## Crashes / Blocked
@@ -94,7 +98,7 @@ No Steam API — uses Epic Online Services SDK exclusively. Meccha Chameleon use
 
 ## Architecture Distribution
 
-- **x64 hook mode**: 24 games
+- **x64 hook mode**: 26 games (Cuphead, Moving Out 2 added R26)
 - **x64 proxy mode**: 2 games (Project Zomboid, Hearts of Iron 4)
 - **x86 hook mode**: 5 games (Castle Crashers, Human Fall Flat, Noita, Overcooked 1, Terraria)
 - **dinput8 proxy**: 1 game (Castle Crashers)
