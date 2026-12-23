@@ -123,7 +123,7 @@ Enabled=1
 
 ## Game Status (33 games tested)
 
-### ✅ Confirmed working (26 games)
+### ✅ Confirmed working (27 games)
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
@@ -141,33 +141,33 @@ Enabled=1
 | 12 | Lethal Company | Hook | x64 | Coordinator confirmed MP |
 | 13 | Moon Sweepers | Hook | x64 | Relay player_joined confirmed |
 | 14 | Necesse | Hook | x64 | Java (steamworks4j) |
-| 15 | Phasmophobia | Hook | x64 | 17 matchmaking hooks (needs VR runtime) |
-| 16 | Project Zomboid | Proxy | x64 | Java (Azul JVM 25) |
-| 17 | Ravenswatch | Hook | x64 | Deferred assembly loading |
-| 18 | R.E.P.O | Hook | x64 | 12 hooks |
-| 19 | Risk of Rain 2 | Hook | x64 | Relay player_joined confirmed |
-| 20 | RV There Yet | Hook | x64 | UE5, 17 matchmaking hooks |
-| 21 | Satisfactory | Hook | x64 | UE5, 1.4GB loaded |
-| 22 | Stardew Valley | Hook | x64 | Coordinator confirmed relay MP |
-| 23 | Teardown | Hook | x64 | Relay player_joined, RunCallbacks ticking |
-| 24 | Terraria | Proxy | x86 | .NET — requires DisableGPAHook=1 + DisableLLHooks=1 |
-| 25 | The Forest | Hook | x64 | Coordinator confirmed MP |
-| 26 | Valheim | Hook | x64 | Coordinator confirmed MP |
+| 15 | Noita | Hook | x86 | Lua+SDL2, needs DisableGPAHook=1 + real AppID |
+| 16 | Phasmophobia | Hook | x64 | 17 matchmaking hooks (needs VR runtime) |
+| 17 | Project Zomboid | Proxy | x64 | Java (Azul JVM 25) |
+| 18 | Ravenswatch | Hook | x64 | Deferred assembly loading |
+| 19 | R.E.P.O | Hook | x64 | 12 hooks |
+| 20 | Risk of Rain 2 | Hook | x64 | Relay player_joined confirmed |
+| 21 | RV There Yet | Hook | x64 | UE5, 17 matchmaking hooks |
+| 22 | Satisfactory | Hook | x64 | UE5, 1.4GB loaded |
+| 23 | Stardew Valley | Hook | x64 | Coordinator confirmed relay MP |
+| 24 | Teardown | Hook | x64 | Relay player_joined, RunCallbacks ticking |
+| 25 | Terraria | Proxy | x86 | .NET — requires DisableGPAHook=1 + DisableLLHooks=1 |
+| 26 | The Forest | Hook | x64 | Coordinator confirmed MP |
+| 27 | Valheim | Hook | x64 | Coordinator confirmed MP |
 
-### 🔧 Init OK but exits quickly (3 games)
+### 🔧 Init OK but exits quickly (2 games)
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
-| 27 | Human Fall Flat | Hook | x86 | Unity, needs Goldberg config tuning |
-| 28 | Noita | Hook | x86 | Lua+SDL2, exits quickly |
-| 29 | Overcooked 2 | Hook | x86 | Unity, exits quickly |
+| 28 | Human Fall Flat | Hook | x86 | Unity, Plugins/ fallback, hooks OK, exits after 15s |
+| 29 | Overcooked 1 | Hook | x86 | Actually OC1 (448510), hooks OK, exits after 15s |
 
 ### ❌ Crashes / Blocked (4 games)
 
 | # | Game | Arch | Reason |
 |---|------|------|--------|
 | 30 | Bodycam | x64 | EOS + EAC — needs EAC bypass |
-| 31 | Palworld | x64 | UE5+EOS — crashes during engine init |
+| 31 | Palworld | x64 | EOS SDK crash — EOSSDK null pointer at +0x1703 |
 | 32 | PEAK | x64 | Xbox GDK — not a Steam game |
 | 33 | Raft | x64 | PlayFab server blocks all client-side auth |
 
