@@ -1,6 +1,14 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 23
+- Task 1: HFF improved — added Unity Plugins/ fallback, hooks now install, still exits (Goldberg config)
+- Task 2: Noita FIXED — DisableGPAHook + DisableLLHooks + real AppID = running with RunCallbacks
+- Task 3: Overcooked corrected to OC1 (AppID 448510), hooks OK, exits (Goldberg config)
+- Task 4: Palworld still crashes — EOS SDK null ptr at 14-19s, not our hooks
+- Task 5: Updated docs
+- Total confirmed working: 28 games (Noita added)
+
 ## Round 22
 - Task 1: Investigated HFF/Noita/OC2 exits — all init OK, need Goldberg config tuning
 - Task 2: Terraria FIXED — DisableGPAHook=1 + DisableLLHooks=1 solves .NET CLR conflict

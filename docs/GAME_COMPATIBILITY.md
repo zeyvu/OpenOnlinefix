@@ -1,12 +1,12 @@
 # Game Compatibility Summary
 
-Updated: 2026-12-23 (R22)
+Updated: 2026-12-23 (R23)
 
 ## Overview
 
 - **Total tested**: 33 games
-- **Confirmed working**: 26 games
-- **Init OK / exits quickly**: 3 games (need Goldberg config tuning)
+- **Confirmed working**: 27 games
+- **Init OK / exits quickly**: 2 games (need Goldberg config tuning)
 - **Crashes / blocked**: 4 games (Palworld, Raft, Bodycam, PEAK)
 
 ## Working Games
@@ -27,7 +27,8 @@ Updated: 2026-12-23 (R22)
 | 12 | Lethal Company | hook | x64 | yes | confirmed | Coordinator confirmed MP |
 | 13 | Moon Sweepers | hook | x64 | yes | confirmed | Relay player_joined received |
 | 14 | Necesse | hook | x64 | yes | loaded | Java (steamworks4j), 2GB loaded |
-| 15 | Phasmophobia | hook | x64 | yes | loaded | 17 matchmaking hooks, needs VR runtime |
+| 15 | Noita | hook | x86 | no | loaded | Lua+SDL2, DisableGPAHook=1 + real AppID needed |
+| 16 | Phasmophobia | hook | x64 | yes | loaded | 17 matchmaking hooks, needs VR runtime |
 | 17 | Project Zomboid | proxy | x64 | yes | loaded | Java (Azul JVM 25) |
 | 18 | Ravenswatch | hook | x64 | yes | loaded | Deferred assembly loading |
 | 19 | REPO | hook | x64 | no | loaded | 12 hooks |
@@ -44,9 +45,8 @@ Updated: 2026-12-23 (R22)
 
 | Game | Mode | Arch | Notes |
 |------|------|------|-------|
-| Human Fall Flat | hook | x86 | Unity, steam_api.dll in Plugins/ not Plugins/x86/ — needs Goldberg config |
-| Noita | hook | x86 | Custom engine (Lua+SDL2), all hooks installed, exits quickly |
-| Overcooked 2 | hook | x86 | Unity, all hooks installed, exits quickly — needs Goldberg config |
+| Human Fall Flat | hook | x86 | Unity, steam_api found via Plugins/ fallback, hooks OK, exits (Goldberg config) |
+| Overcooked 1 | hook | x86 | Actually OC1 (AppID 448510), hooks OK, exits (Goldberg config) |
 
 ## Crashes / Blocked
 
@@ -81,8 +81,8 @@ These games have confirmed working multiplayer (relay connection or coordinator 
 ### PlayFab Server-Side Block (Raft)
 Server rejects `LoginWithCustomID` for TitleId 475A1. No client-side fix possible.
 
-### UE5 + EOS (Palworld — FIXED)
-Previously crashed during R19 testing. With the latest build (R22, with LL hook removal fix), Palworld now runs successfully: 1.1GB loaded, ISteamMatchmaking patched, RunCallbacks ticking.
+### UE5 + EOS (Palworld)
+OnlineFix hooks install correctly (8 hooks, ISteamMatchmaking patched, RunCallbacks ticking). Game crashes 14-19s after start with `EXCEPTION_ACCESS_VIOLATION` in `EOSSDK-Win64-Shipping + 0x1703`. The EOS auth flow fails because Goldberg can't provide valid Steam auth tickets for EOS SDK. Needs EOS auth bypass.
 
 ### .NET CLR Conflict (Terraria — FIXED)
 GetProcAddress hook conflicts with .NET CLR's internal DLL loading. Fixed with `DisableGPAHook=1` and `DisableLLHooks=1` INI options. Proxy callback hooks still work without GPA/LL hooks.
@@ -94,6 +94,6 @@ No Steam API — uses Epic Online Services SDK exclusively. Needs EOS-specific p
 
 - **x64 hook mode**: 22 games
 - **x64 proxy mode**: 2 games (Project Zomboid, Hearts of Iron 4)
-- **x86 hook mode**: 5 games (Castle Crashers, Human Fall Flat, Noita, Overcooked 2, Terraria)
+- **x86 hook mode**: 5 games (Castle Crashers, Human Fall Flat, Noita, Overcooked 1, Terraria)
 - **dinput8 proxy**: 1 game (Castle Crashers)
 - **EOS only**: 1 game (Bodycam)
