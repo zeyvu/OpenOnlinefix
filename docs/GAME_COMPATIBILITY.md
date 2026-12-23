@@ -4,11 +4,10 @@ Updated: 2026-12-23 (R22)
 
 ## Overview
 
-- **Total patched**: 35 games
-- **Confirmed working**: 28 games (80%)
+- **Total tested**: 33 games
+- **Confirmed working**: 26 games
 - **Init OK / exits quickly**: 3 games (need Goldberg config tuning)
-- **Crashes / blocked**: 2 games
-- **Not installed**: 2 games
+- **Crashes / blocked**: 4 games (Palworld, Raft, Bodycam, PEAK)
 
 ## Working Games
 
@@ -28,9 +27,7 @@ Updated: 2026-12-23 (R22)
 | 12 | Lethal Company | hook | x64 | yes | confirmed | Coordinator confirmed MP |
 | 13 | Moon Sweepers | hook | x64 | yes | confirmed | Relay player_joined received |
 | 14 | Necesse | hook | x64 | yes | loaded | Java (steamworks4j), 2GB loaded |
-| 15 | Palworld | hook | x64 | yes | loaded | UE5+EOS, 1.1GB loaded, RunCallbacks ticking |
-| 16 | PEAK | hook | x64 | no | confirmed | Relay player_joined received |
-| 16 | Phasmophobia | hook | x64 | yes | loaded | 17 matchmaking hooks |
+| 15 | Phasmophobia | hook | x64 | yes | loaded | 17 matchmaking hooks, needs VR runtime |
 | 17 | Project Zomboid | proxy | x64 | yes | loaded | Java (Azul JVM 25) |
 | 18 | Ravenswatch | hook | x64 | yes | loaded | Deferred assembly loading |
 | 19 | REPO | hook | x64 | no | loaded | 12 hooks |
@@ -55,15 +52,16 @@ Updated: 2026-12-23 (R22)
 
 | Game | Mode | Arch | Issue | Notes |
 |------|------|------|-------|-------|
-| Bodycam | — | x86 | EOS only | No Steam API — uses EOSSDK-Win64-Shipping.dll, needs EOS-specific patching |
+| Bodycam | — | x64 | EOS + EAC | No Steam API — uses EOSSDK, needs EAC bypass |
+| Palworld | hook | x64 | UE5+EOS crash | Patch loads but game crashes during UE5 engine init |
+| PEAK | — | x64 | Xbox GDK | Not a Steam game — uses Xbox GDK, incompatible |
 | Raft | hook | x64 | PlayFab blocked | Server rejects LoginWithCustomID — no client-side fix |
 
-## Not Installed / Untested
+## Not Part of Project
 
-| Game | Mode | Arch | Notes |
-|------|------|------|-------|
-| A Little To The Left | hook | x64 | Puzzle, limited MP — not installed |
-| Yunyun Syndrome | hook | x64 | Rhythm game — not installed |
+These games were patched by the worker without being requested — not part of the test plan:
+- A Little To The Left
+- Yunyun Syndrome
 
 ## Confirmed Multiplayer
 
@@ -77,7 +75,6 @@ These games have confirmed working multiplayer (relay connection or coordinator 
 6. The Forest — coordinator confirmed
 7. Valheim — coordinator confirmed
 8. Risk of Rain 2 — relay player_joined
-9. PEAK — relay player_joined
 
 ## Known Blockers
 
