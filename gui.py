@@ -1006,7 +1006,7 @@ class PatchBuilderApp:
                 self.log(f"    PlayFab: server-side auth may block online multiplayer\n", "dim")
             if info.get("has_eac"):
                 if info.get("eac_bypassable"):
-                    self.log(f"    EAC: Easy Anti-Cheat detected — BYPASSABLE (launcher replacement)\n", "warn")
+                    self.log(f"    EAC: BYPASSABLE — launcher stub will auto-deploy\n", "ok")
                 else:
                     self.log(f"    EAC: Easy Anti-Cheat detected — online may not work\n", "dim")
             if info.get("has_battleye"):
@@ -1108,7 +1108,10 @@ class PatchBuilderApp:
         if info.get("has_photon"):
             plan_items.append(f"  WARNING: Photon auth — MP may need bypass")
         if info.get("has_eac"):
-            plan_items.append(f"  WARNING: EAC detected — online blocked without bypass")
+            if info.get("eac_bypassable"):
+                plan_items.append(f"  EAC bypass: launcher stub (auto-deployed)")
+            else:
+                plan_items.append(f"  WARNING: EAC detected — online blocked without bypass")
         for item in plan_items:
             self.log(f"{item}\n", "ok" if not item.strip().startswith("WARNING") else "warn")
         self.log(f"{'=' * 60}\n", "dim")
@@ -2596,8 +2599,25 @@ class PatchBuilderApp:
                     if eos_deployed:
                         ini += "\n[EOSAuthWrapper]\nDeviceIdAuth=1\n"
 
+            # Auto-deploy EAC bypass (launcher stub) if EAC is bypassable
+            has_eac = detection.get("has_eac", False) if detection else False
+            eac_bypassable = detection.get("eac_bypassable", False) if detection else False
+            if has_eac and eac_bypassable:
+                eac_script = Path(__file__).parent / "build_eac_bypass.py"
+                if eac_script.exists():
+                    self.root.after(0, lambda: self.log("  Deploying EAC bypass (launcher stub)...\n", "info"))
+                    import subprocess as _sp
+                    r = _sp.run([sys.executable, "-I", str(eac_script),
+                                 "--game-dir", str(game_dir)],
+                                capture_output=True, text=True, timeout=60,
+                                cwd=str(Path(__file__).parent))
+                    if r.returncode == 0:
+                        self.root.after(0, lambda: self.log("  EAC bypass deployed (launcher stub replaces EAC launcher)\n", "ok"))
+                    else:
+                        self.root.after(0, lambda o=r.stdout+r.stderr: self.log(
+                            f"  EAC bypass failed: {o[:200]}\n", "warn"))
+
             # Auto-deploy System.Native.dll stub for Unity 6 / .NET Core games
-            detection = getattr(self, '_detection_result', None)
             if detection and detection.get("has_system_native"):
                 sn_name = "System.Native.dll"
                 sn_src = BUILD_DIR / sn_name
