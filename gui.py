@@ -1013,7 +1013,10 @@ class PatchBuilderApp:
         if info.get("is_il2cpp"):
             self.log(f"  IL2CPP: YES (GameAssembly.dll — native compiled, no managed DLLs)\n", "warn")
         if info.get("is_goldberg"):
-            self.log(f"  Goldberg: DETECTED ({info['goldberg_exports']} exports) — DLL hooks will auto-skip flat API\n", "info")
+            self.log(f"  Goldberg: DETECTED (>2MB DLL, {info['goldberg_exports']} exports) — proxy mode\n", "info")
+        elif info.get("steamapi_exists"):
+            steamapi_size = Path(info['steamapi_path']).stat().st_size // 1024 if info.get('steamapi_path') else 0
+            self.log(f"  Steam API: Real Valve ({steamapi_size}KB, {info['goldberg_exports']} exports) — full hook mode\n", "ok")
         if self._needs_delay_appid:
             self.log(f"  Unity Mono: DelayFakeAppId will be enabled\n", "info")
         if info.get("has_csteamworks"):
