@@ -2142,37 +2142,9 @@ class PatchBuilderApp:
             self._pre_deploy_cleanup(str(game_dir))
             time.sleep(0.5)
 
-            # EXE-swap for Steamstub DRM in proxy mode
+            # StubDRM handles Steamstub DRM at runtime — no EXE swap needed
             suffix = "64" if arch == "x64" else ""
             exe_swapped = False
-            if self.needs_stubdrm.get() and self._unpacked_exe_path and Path(self._unpacked_exe_path).exists():
-                exe_name = self.exe_name.get().strip()
-                if exe_name:
-                    game_exe = game_dir / exe_name
-                    drm_backup = game_dir / (exe_name + ".drm_backup")
-                    if game_exe.exists() and not drm_backup.exists():
-                        for attempt in range(4):
-                            try:
-                                os.rename(str(game_exe), str(drm_backup))
-                                break
-                            except (PermissionError, OSError):
-                                if attempt < 3:
-                                    self.root.after(0, lambda a=attempt: self.log(
-                                        f"  EXE locked, retrying in 2s... ({a+1}/4)\n", "warn"))
-                                    time.sleep(2)
-                                else:
-                                    raise
-                        shutil.copy2(self._unpacked_exe_path, game_exe)
-                        exe_swapped = True
-                        self.root.after(0, lambda n=exe_name: self.log(
-                            f"  Swapped {n} with unpacked (DRM-free) version\n", "ok"))
-                        self.root.after(0, lambda n=exe_name: self.log(
-                            f"  Original backed up as {n}.drm_backup\n", "dim"))
-                    elif drm_backup.exists():
-                        shutil.copy2(self._unpacked_exe_path, game_exe)
-                        exe_swapped = True
-                        self.root.after(0, lambda n=exe_name: self.log(
-                            f"  Updated {n} with unpacked version (backup exists)\n", "ok"))
 
             # Check if _o.dll is actually the original (not our proxy)
             proxy_size = proxy_built.stat().st_size
@@ -2407,40 +2379,11 @@ class PatchBuilderApp:
             import time
             time.sleep(0.5)
 
-            # EXE-swap for Steamstub DRM: replace EXE with unpacked version
+            # StubDRM handles Steamstub DRM at runtime — no EXE swap needed
+            # (matches reference OnlineFix method: keep original EXE, deploy StubDRM64.dll)
             exe_swapped = False
             stubdrm_name = f"StubDRM{suffix}.dll"
             has_stubdrm = stubdrm_name in self.dll_vars and self.dll_vars[stubdrm_name][0].get()
-            if has_stubdrm and self._unpacked_exe_path and Path(self._unpacked_exe_path).exists():
-                exe_name = self.exe_name.get().strip()
-                if exe_name:
-                    game_exe = game_dir / exe_name
-                    drm_backup = game_dir / (exe_name + ".drm_backup")
-                    if game_exe.exists() and not drm_backup.exists():
-                        import os
-                        for attempt in range(4):
-                            try:
-                                os.rename(str(game_exe), str(drm_backup))
-                                break
-                            except (PermissionError, OSError):
-                                if attempt < 3:
-                                    self.root.after(0, lambda a=attempt: self.log(
-                                        f"  EXE locked, retrying in 2s... ({a+1}/4)\n", "warn"))
-                                    time.sleep(2)
-                                else:
-                                    raise
-                        shutil.copy2(self._unpacked_exe_path, game_exe)
-                        exe_swapped = True
-                        self.root.after(0, lambda n=exe_name: self.log(
-                            f"  Swapped {n} with unpacked (DRM-free) version\n", "ok"))
-                        self.root.after(0, lambda n=exe_name: self.log(
-                            f"  Original backed up as {n}.drm_backup\n", "dim"))
-                    elif drm_backup.exists():
-                        # Already swapped in a previous deploy
-                        shutil.copy2(self._unpacked_exe_path, game_exe)
-                        exe_swapped = True
-                        self.root.after(0, lambda n=exe_name: self.log(
-                            f"  Updated {n} with unpacked version (backup exists)\n", "ok"))
 
             # Remove leftover winmm_o.dll from old approach (new winmm loads from System32 directly)
             old_winmm_o = game_dir / "winmm_o.dll"
