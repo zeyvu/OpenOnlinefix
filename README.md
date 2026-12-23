@@ -121,59 +121,55 @@ Enabled=1
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Game Status (32 games)
+## Game Status (33 games tested)
 
-### ✅ Online multiplayer confirmed (9 games)
+### ✅ Confirmed working (26 games)
 
-| # | Game | Mode | Arch | Engine | Notes |
-|---|------|------|------|--------|-------|
-| 1 | Lethal Company | Hook | x64 | Unity Mono | Public lobby joinable, Facepunch.Steamworks + Goldberg |
-| 2 | Moon Sweepers | Hook | x64 | Unity IL2CPP | Relay MP, ManualDispatch, 2 players tested |
-| 3 | Stardew Valley | Hook | x64 | .NET 6 | Relay MP, Spacewar invites + LAN both work |
-| 4 | Teardown | Proxy | x64 | Custom | Relay MP, Steamstub DRM, public matches work |
-| 5 | Gamble With Your Friends | Hook | x64 | Unity | Spacewar invites confirmed |
-| 6 | Necesse | Hook | x64 | Java | P2P LAN + Spacewar invites |
-| 7 | Defilade | Hook | x64 | Godot 4.7 | GodotSteam, relay lobbies working |
-| 8 | The Forest | Hook | x64 | Unity Mono | CSteamworks hook, public lobby works |
-| 9 | Hearts of Iron IV | Hook | x64 | Clausewitz | Launches via hoi4.exe, relay connected, vtable patched |
+| # | Game | Mode | Arch | Notes |
+|---|------|------|------|-------|
+| 1 | Barotrauma | Hook | x64 | Facepunch.Steamworks, Goldberg detected |
+| 2 | Bread and Fred | Hook | x64 | Coordinator confirmed MP |
+| 3 | Castle Crashers | dinput8 | x86 | First dinput8 proxy game, overlay verified |
+| 4 | Core Keeper | Hook | x64 | ManualDispatch ticking |
+| 5 | Deep Rock Galactic | Hook | x64 | UE4, 8 proxy hooks |
+| 6 | Defilade | Hook | x64 | Godot 4.7, GodotSteam |
+| 7 | Dome Keeper | Hook | x64 | Godot |
+| 8 | Factorio | Hook | x64 | Factorio 2.1.25 |
+| 9 | Gamble With Friends | Hook | x64 | ManualDispatch ticking |
+| 10 | Golf With Your Friends | Hook | x64 | ManualDispatch ticking |
+| 11 | Hearts of Iron 4 | Proxy | x64 | Paradox, Clausewitz engine |
+| 12 | Lethal Company | Hook | x64 | Coordinator confirmed MP |
+| 13 | Moon Sweepers | Hook | x64 | Relay player_joined confirmed |
+| 14 | Necesse | Hook | x64 | Java (steamworks4j) |
+| 15 | Phasmophobia | Hook | x64 | 17 matchmaking hooks (needs VR runtime) |
+| 16 | Project Zomboid | Proxy | x64 | Java (Azul JVM 25) |
+| 17 | Ravenswatch | Hook | x64 | Deferred assembly loading |
+| 18 | R.E.P.O | Hook | x64 | 12 hooks |
+| 19 | Risk of Rain 2 | Hook | x64 | Relay player_joined confirmed |
+| 20 | RV There Yet | Hook | x64 | UE5, 17 matchmaking hooks |
+| 21 | Satisfactory | Hook | x64 | UE5, 1.4GB loaded |
+| 22 | Stardew Valley | Hook | x64 | Coordinator confirmed relay MP |
+| 23 | Teardown | Hook | x64 | Relay player_joined, RunCallbacks ticking |
+| 24 | Terraria | Proxy | x86 | .NET — requires DisableGPAHook=1 + DisableLLHooks=1 |
+| 25 | The Forest | Hook | x64 | Coordinator confirmed MP |
+| 26 | Valheim | Hook | x64 | Coordinator confirmed MP |
 
-### 🔧 Hooks work, needs fix or MP test (19 games)
+### 🔧 Init OK but exits quickly (3 games)
 
-| # | Game | Mode | Arch | Engine | Hooks | Issue |
-|---|------|------|------|--------|-------|-------|
-| 10 | R.E.P.O | Hook | x64 | Unity Mono | Goldberg, 6 cb | Photon CustomAuth — PhotonAuthBypass.dll installed, no auth error |
-| 11 | Core Keeper | Hook | x64 | Unity 6 | Goldberg, 6 cb | System.Native stub, loads to menu, 2 non-fatal NullRefs |
-| 12 | Ravenswatch | Hook | x64 | Custom (FMOD) | 15 hooks | EOS proxy (651 exports), relay now configured |
-| 13 | RV There Yet | Hook | x64 | UE5 | EOS only | EOS proxy (RedpointEOS), no Steam API |
-| 14 | Bread & Fred | Hook | x64 | Unity + EOS | 12 + 22 skip | EOS proxy, rebuilt with short-jmp, config fixed |
-| 15 | Overcooked 2 | Hook | x86 | Unity | 6 hooks | x86, hooks installed, needs MP test |
-| 16 | Phasmophobia | Hook | x64 | Unity IL2CPP | Goldberg, 6 cb | Unity Cloud auth blocks online |
-| 17 | Project Zomboid | Hook | x64 | Java | 3 hooks | Must launch via .bat, relay loaded |
-| 18 | Terraria | Proxy | x86 | .NET | 10 hooks | ManualDispatch patching, relay loaded, needs MP test |
-| 19 | Factorio | Hook | x64 | Custom | Hooks work | Server-side ticket verification blocks relay MP |
-| 20 | PEAK | Hook | x64 | Unity Mono | Patched | Photon + EOS + Steamworks.NET, PhotonAuthBypass deployed |
-| 21 | Risk of Rain 2 | Hook | x64 | Unity Mono | Patched | Facepunch + EOS + PlayFab + Discord, needs test |
-| 22 | Deep Rock Galactic | Hook | x64 | UE4 | 8 proxy + vtable | Pure Steam, Goldberg (1019 exp), needs MP test |
-| 23 | Barotrauma | Hook | x64 | .NET 8 | Patched | Facepunch.Steamworks, Goldberg (1089 exp), needs test |
-| 24 | Castle Crashers | Hook | x86 | Custom (D3D9) | Goldberg | Pure Steam co-op, may need alt proxy (no winmm import) |
-| 25 | Noita | Hook | x86 | Lua+SDL2+FMOD | Goldberg | Imports WINMM, hook mode works, limited native MP |
-| 26 | Satisfactory | Hook | x64 | UE5 | Goldberg + EOS | EOS proxy deployed, dedicated server support |
-| 27 | Human Fall Flat | Hook | x86 | Unity Mono | Goldberg (842) | Pure Steam P2P, hook mode via UnityPlayer |
-| 28 | Golf With Your Friends | Hook | x64 | Unity IL2CPP | Goldberg (1069) | Pure Steam, Steamworks.NET |
+| # | Game | Mode | Arch | Notes |
+|---|------|------|------|-------|
+| 27 | Human Fall Flat | Hook | x86 | Unity, needs Goldberg config tuning |
+| 28 | Noita | Hook | x86 | Lua+SDL2, exits quickly |
+| 29 | Overcooked 2 | Hook | x86 | Unity, exits quickly |
 
-### 🔨 Needs work (2 games)
-
-| # | Game | Mode | Arch | Engine | Issue |
-|---|------|------|------|--------|-------|
-| 29 | Valheim | Hook | x64 | Unity | PlayFab Party + Xbox GDK, 16 hooks skipped |
-| 30 | Dome Keeper | Hook | x64 | Godot | Native PlayFab (not managed), needs PlayFab bypass |
-
-### ❌ Blocked (2 games)
+### ❌ Crashes / Blocked (4 games)
 
 | # | Game | Arch | Reason |
 |---|------|------|--------|
-| 31 | Bodycam | x64 | EAC bypass needed + EOS auth |
-| 32 | Raft | x64 | PlayFab Party auth — PlayFabBypass.dll deployed, needs test |
+| 30 | Bodycam | x64 | EOS + EAC — needs EAC bypass |
+| 31 | Palworld | x64 | UE5+EOS — crashes during engine init |
+| 32 | PEAK | x64 | Xbox GDK — not a Steam game |
+| 33 | Raft | x64 | PlayFab server blocks all client-side auth |
 
 ## Third-Party Backend Support
 
