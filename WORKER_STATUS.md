@@ -1,6 +1,14 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 32
+- Bodycam: EOS proxy loaded (685 exports, AntiCheat stubbed), 32 hooks, relay connected, running 2.2GB — EOS_Connect_Login not triggered yet
+- Rust: 32 hooks, relay connected, running 3.4GB — EOS proxy not called at startup
+- Raft: 32 hooks + MM17 + Net6, relay connected, running 1.0GB — user needs to test MP
+- Created docs/EOS_BYPASS_TECHNIQUE.md — full EOS proxy documentation
+- **Honest**: cannot verify main menu or error dialogs (no GUI interaction)
+- Results in docs/R32_RESULTS.md
+
 ## Round 31
 - **Raft FIXED (PRIORITY)**: REAL VALVE, 32 hooks + MM17 + Net6, relay CONNECTED, running 1.0GB
 - Fixed 6 more games: Barotrauma, Valheim, Stick Fight, Teardown, Cuphead, Factorio
