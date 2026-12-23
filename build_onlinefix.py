@@ -2696,16 +2696,23 @@ static void hook_steam_api(HMODULE steam_api) {{
     // resolving the original function addresses via GetProcAddress
     InterlockedExchange(&g_skip_gpa_redirect, 1);
 
-    // Detect Goldberg: >500 exports means it's already handling AppID, subscriptions, etc.
+    // Detect Goldberg: check DLL file size. Real Goldberg is 5-13MB, real Valve is <500KB.
+    // Export count is unreliable: real Valve steam_api64.dll has 690-1096 exports (varies by version),
+    // overlapping with Goldberg's ~1000-2000. File size is definitive.
     int is_goldberg_api = 0;
     {{
         PIMAGE_DOS_HEADER dos = (PIMAGE_DOS_HEADER)steam_api;
         PIMAGE_NT_HEADERS nt = (PIMAGE_NT_HEADERS)((BYTE*)steam_api + dos->e_lfanew);
+        DWORD image_size = nt->OptionalHeader.SizeOfImage;
+        if (image_size > 2 * 1024 * 1024) is_goldberg_api = 1;
         DWORD exp_rva = nt->OptionalHeader.DataDirectory[0].VirtualAddress;
+        DWORD num_exports = 0;
         if (exp_rva) {{
             PIMAGE_EXPORT_DIRECTORY exp_dir = (PIMAGE_EXPORT_DIRECTORY)((BYTE*)steam_api + exp_rva);
-            if (exp_dir->NumberOfNames > 500) is_goldberg_api = 1;
+            num_exports = exp_dir->NumberOfNames;
         }}
+        dlog("steam_api detection: SizeOfImage=%u (%u KB), exports=%u -> %s",
+             image_size, image_size/1024, num_exports, is_goldberg_api ? "GOLDBERG" : "REAL VALVE");
     }}
 
     if (is_proxy_mode() || is_goldberg_api) {{
@@ -3753,22 +3760,13 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
 
         // Check if Steam is running (skip if using Goldberg emulator)
         {{
-            // Detect Goldberg: it exports SteamInternal_FindOrCreateUserInterface
-            // AND has >500 exports (real Valve SDK has ~100-200)
+            // Detect Goldberg by DLL file size (>2MB = Goldberg, <500KB = real Valve)
             HMODULE test_sapi = GetModuleHandleA(STEAMAPI_DLL);
             int is_goldberg = 0;
-            if (test_sapi && GetProcAddress(test_sapi, "SteamAPI_SteamApps_v009") &&
-                GetProcAddress(test_sapi, "SteamAPI_GetHSteamPipe"))
-            {{
-                // Check export count to distinguish Goldberg (~1000+) from Valve (~200)
-                // Goldberg creates its own internal state, doesn't need real Steam
+            if (test_sapi) {{
                 PIMAGE_DOS_HEADER dos = (PIMAGE_DOS_HEADER)test_sapi;
                 PIMAGE_NT_HEADERS nt = (PIMAGE_NT_HEADERS)((BYTE*)test_sapi + dos->e_lfanew);
-                DWORD exp_rva = nt->OptionalHeader.DataDirectory[0].VirtualAddress;
-                if (exp_rva) {{
-                    PIMAGE_EXPORT_DIRECTORY exp_dir = (PIMAGE_EXPORT_DIRECTORY)((BYTE*)test_sapi + exp_rva);
-                    if (exp_dir->NumberOfNames > 500) is_goldberg = 1;
-                }}
+                if (nt->OptionalHeader.SizeOfImage > 2 * 1024 * 1024) is_goldberg = 1;
             }}
             if (is_goldberg) {{
                 dlog("Goldberg emulator detected (%d exports), skipping Steam check", 1);

@@ -275,10 +275,12 @@ def find_reference_patch(game_dir):
 
 
 def detect_goldberg(steamapi_path):
-    """Check if a steam_api DLL is Goldberg (>500 exports)."""
+    """Check if a steam_api DLL is Goldberg by file size (>2MB = Goldberg, <500KB = real Valve).
+    Export count is unreliable: real Valve has 690-1096 exports depending on version."""
     if not steamapi_path or not Path(steamapi_path).exists():
         return False, 0
     try:
+        file_size = Path(steamapi_path).stat().st_size
         with open(steamapi_path, 'rb') as f:
             if f.read(2) != b'MZ':
                 return False, 0
@@ -294,19 +296,20 @@ def detect_goldberg(steamapi_path):
             else:
                 f.seek(pe_off + 24 + 96)
             exp_rva = struct.unpack('<I', f.read(4))[0]
-            if exp_rva == 0:
-                return False, 0
-            num_sec = struct.unpack('<H', (f.seek(pe_off + 6), f.read(2))[1])[0]
-            opt_sz = struct.unpack('<H', (f.seek(pe_off + 20), f.read(2))[1])[0]
-            sec_start = pe_off + 24 + opt_sz
-            for i in range(num_sec):
-                f.seek(sec_start + i * 40 + 8)
-                vs, va, rs, ro = struct.unpack('<IIII', f.read(16))
-                if va <= exp_rva < va + max(vs, rs):
-                    f.seek(ro + (exp_rva - va) + 20)
-                    num_names = struct.unpack('<I', f.read(4))[0]
-                    return num_names > 500, num_names
-        return False, 0
+            num_names = 0
+            if exp_rva != 0:
+                num_sec = struct.unpack('<H', (f.seek(pe_off + 6), f.read(2))[1])[0]
+                opt_sz = struct.unpack('<H', (f.seek(pe_off + 20), f.read(2))[1])[0]
+                sec_start = pe_off + 24 + opt_sz
+                for i in range(num_sec):
+                    f.seek(sec_start + i * 40 + 8)
+                    vs, va, rs, ro = struct.unpack('<IIII', f.read(16))
+                    if va <= exp_rva < va + max(vs, rs):
+                        f.seek(ro + (exp_rva - va) + 20)
+                        num_names = struct.unpack('<I', f.read(4))[0]
+                        break
+            is_goldberg = file_size > 2 * 1024 * 1024
+            return is_goldberg, num_names
     except Exception:
         return False, 0
 
@@ -2270,21 +2273,12 @@ class PatchBuilderApp:
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
             detection = getattr(self, '_detection_result', None)
-<<<<<<< Updated upstream
-            is_dotnet_game = detection.get("is_dotnet", False) if detection else False
-            disable_gpa = "1" if is_dotnet_game else "0"
-            disable_ll = "1" if is_dotnet_game else "0"
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
-            (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
-            if is_dotnet_game:
-=======
             is_dotnet = detection.get("is_dotnet", False) if detection else False
             disable_gpa = "1" if is_dotnet else "0"
             disable_ll = "1" if is_dotnet else "0"
             ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
             if is_dotnet:
->>>>>>> Stashed changes
                 self.root.after(0, lambda: self.log(f"  OnlineFix.ini written (DisableGPAHook=1 for .NET)\n", "ok"))
             else:
                 self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
@@ -2533,16 +2527,10 @@ class PatchBuilderApp:
             relay_port = self.relay_port.get() if hasattr(self, 'relay_port') else "1337"
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
-<<<<<<< Updated upstream
             detection = getattr(self, '_detection_result', None)
-            is_dotnet_game = detection.get("is_dotnet", False) if detection else False
-            disable_gpa = "1" if is_dotnet_game else "0"
-            disable_ll = "1" if is_dotnet_game else "0"
-=======
             is_dotnet = detection.get("is_dotnet", False) if detection else False
             disable_gpa = "1" if is_dotnet else "0"
             disable_ll = "1" if is_dotnet else "0"
->>>>>>> Stashed changes
             ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             # Deploy EOS proxy if game uses Epic Online Services
             eos_deployed = False
