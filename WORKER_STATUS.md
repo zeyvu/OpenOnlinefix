@@ -1,6 +1,13 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 31
+- **Raft FIXED (PRIORITY)**: REAL VALVE, 32 hooks + MM17 + Net6, relay CONNECTED, running 1.0GB
+- Fixed 6 more games: Barotrauma, Valheim, Stick Fight, Teardown, Cuphead, Factorio
+- All 7 games: Proxy mode → Hook mode, all relay connected, all running
+- Found `is_proxy_mode()` false positive: Teardown had stale `steam_api64.of` file triggering proxy mode
+- Results in docs/R31_RESULTS.md
+
 ## Round 30
 - Full EAC+EOS+Steam patch deployed on Bodycam and Rust
 - **Bodycam**: EAC bypassed, REAL VALVE 32 hooks, EOS proxy active (685 exports, AntiCheat stubbed), relay CONNECTED, RUNNING 2.9GB
