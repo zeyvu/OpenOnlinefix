@@ -161,12 +161,38 @@ DeviceIdAuth=1
 | `winmm.dll` | 175KB | DLL proxy for Steam hook loading |
 | `OnlineFix64.dll` | 253KB | Steam API hooks (our DLL) |
 
+## Our Implementation: Real DeviceId Login
+
+The initial approach faked the EOS login entirely (fake handles, success callbacks).
+This broke all subsequent SDK calls (lobbies, sessions) because the real SDK backend
+didn't have a valid session.
+
+**Fixed approach** (build_eos_proxy.py v2):
+1. `EOS_Platform_Create` → forwarded to real SDK, get real platform handle
+2. `EOS_Connect_Login` intercepted → when DeviceIdAuth=1:
+   - Calls real `EOS_Connect_CreateDeviceId` (persistent device identity)
+   - Polls `EOS_Platform_Tick` until callback fires
+   - Calls real `EOS_Connect_Login` with `EOS_ECT_DEVICEID_ACCESS_TOKEN` credentials
+   - Handles `CreateUser` flow for first-time devices
+   - Returns REAL ProductUserId to game
+3. All forwarded functions now work because the SDK has a valid session
+4. Anti-cheat stubs (fake handles + success) remain unchanged
+
+**Key EOS credential types:**
+- `EOS_ECT_STEAM_SESSION_TICKET = 2` — game's default, requires valid Steam ticket
+- `EOS_ECT_DEVICEID_ACCESS_TOKEN = 11` — our bypass, no Steam ticket needed
+
 ## EOS Proxy Log Output (from eos_proxy.log)
 ```
 EOS Proxy loaded, DeviceIdAuth=1
 Loaded original EOS (own dir): ...\EOSSDK-Win64-Shipping_o.dll
-Resolved 651 forwarded exports
+Resolved 685 forwarded exports
 EOS_Platform_Create intercepted
 Real EOS platform: 000001F300567B50
 EOS_Platform_GetAntiCheatClientInterface -> fake handle
+Creating DeviceId...
+DeviceId created (result=0)
+Logging in with DeviceId credentials via real SDK...
+DeviceId Connect login result=0, user=<real_id>
+DeviceId login SUCCESS, ProductUserId=<real_id>
 ```
