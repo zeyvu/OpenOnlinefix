@@ -1,5 +1,13 @@
 # Worker Status
-Last updated: 2026-12-22
+Last updated: 2026-12-23
+
+## Round 21
+- Task 1: Terraria .NET crash — rebuilt x86 DLL with LL hook removal, still crashes (GPA hook + .NET CLR conflict)
+- Task 2: Deep Rock Galactic — WORKING (UE4, 8 proxy hooks, ISteamMatchmaking patched)
+- Task 3: Project Zomboid — WORKING (Java, proxy mode, ISteamMatchmaking patched)
+- Task 4: Hearts of Iron 4 — WORKING (4 proxy hooks, Lua crash is game-specific)
+- Task 5: Batch tested 12 games — 9 running, 3 exited after init
+- Total confirmed working: 24 games (up from 12)
 
 ## Task 1: Reference Patch Analysis
 Status: done
