@@ -1,6 +1,12 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 30
+- Full EAC+EOS+Steam patch deployed on Bodycam and Rust
+- **Bodycam**: EAC bypassed, REAL VALVE 32 hooks, EOS proxy active (685 exports, AntiCheat stubbed), relay CONNECTED, RUNNING 2.9GB
+- **Rust**: EAC bypassed (new stub), REAL VALVE 32 hooks, EOS proxy deployed, relay CONNECTED, RUNNING 3.4GB
+- Results in docs/R30_RESULTS.md
+
 ## Round 29
 - Verified all 8 re-patched games at new folder paths (dunekeeper→domekeeper, overcooked2→overcooked)
 - All 8 confirmed: REAL VALVE, FakeAppId=480, Relay Enabled=1 — R28 patches intact
