@@ -473,7 +473,7 @@ def detect_injection_method(exe_path, game_dir):
         "has_playfab": has_playfab,
         "has_photon": has_photon,
         "has_eac": has_eac,
-        "eac_bypassable": has_eac and any(game_dir.rglob("*-Win64-Shipping.exe")) or any(game_dir.rglob("*-Win32-Shipping.exe")),
+        "eac_bypassable": has_eac and (any(Path(game_dir).rglob("*-Win64-Shipping.exe")) or any(Path(game_dir).rglob("*-Win32-Shipping.exe")) or (Path(game_dir) / "EasyAntiCheat" / "Settings.json").exists()),
         "has_battleye": has_battleye,
         "has_denuvo": has_denuvo,
         "has_csteamworks": has_csteamworks,

@@ -50,7 +50,8 @@ def find_eac_game_info(game_dir):
     # Find the launcher exe (top-level .exe that isn't the shipping exe)
     top_exes = list(game_dir.glob("*.exe"))
 
-    # Find the real game shipping exe (usually in Binaries/Win64/)
+    # Find the real game exe
+    # Method 1: UE shipping exe pattern (Bodycam, etc.)
     shipping_exes = list(game_dir.rglob("*-Win64-Shipping.exe"))
     if not shipping_exes:
         shipping_exes = list(game_dir.rglob("*-Win32-Shipping.exe"))
@@ -58,12 +59,35 @@ def find_eac_game_info(game_dir):
     if shipping_exes:
         shipping = shipping_exes[0]
         info["real_game_exe"] = str(shipping.relative_to(game_dir))
-
-        # Extract internal name from exe name (e.g. "Bodycam-Win64-Shipping.exe" -> "Bodycam")
-        name = shipping.stem  # "Bodycam-Win64-Shipping"
+        name = shipping.stem
         parts = name.split("-")
         if len(parts) >= 3:
             info["internal_name"] = parts[0]
+
+    # Method 2: Read EAC Settings.json for executable name (Rust, etc.)
+    if not info["real_game_exe"]:
+        eac_settings = eac_dir / "Settings.json"
+        if eac_settings.exists():
+            try:
+                import json
+                settings = json.loads(eac_settings.read_text(encoding="utf-8"))
+                exe_name = settings.get("executable", "")
+                if exe_name:
+                    exe_path = game_dir / exe_name
+                    if exe_path.exists():
+                        info["real_game_exe"] = exe_name
+                        info["internal_name"] = pathlib.Path(exe_name).stem.replace("Client", "")
+            except Exception:
+                pass
+
+    # Method 3: Look for a *Client.exe (common Unity pattern)
+    if not info["real_game_exe"]:
+        client_exes = list(game_dir.glob("*Client.exe"))
+        for ce in client_exes:
+            if ce.stat().st_size > 100 * 1024:  # > 100KB
+                info["real_game_exe"] = ce.name
+                info["internal_name"] = ce.stem.replace("Client", "")
+                break
 
     # The launcher is the top-level exe that shares a name with the game folder
     # or is the only top-level exe besides EAC setup
