@@ -1,167 +1,94 @@
-# Worker Task R30 — Full EAC+EOS+Steam patch on Bodycam and Rust
+# Worker Task R31 — Re-patch Raft + fix broken games with fresh build
 
-## DO NOT MODIFY: gui.py, README.md
+## DO NOT MODIFY: gui.py, README.md, build_eac_bypass.py, build_eos_proxy.py
 
 ## Context
-We have ALL three bypass components ready:
-1. EAC launcher bypass (build_eac_bypass.py) — replaces launcher with stub
-2. EOS SDK proxy (build_eos_proxy.py) — stubs anti-cheat, forwards real SDK
-3. OnlineFix DLLs (build_onlinefix.py) — Steam API hooks for Spacewar
+Several games were patched with an OLD build that had a critical Goldberg false-detection
+bug (export count >500 instead of size >2MB). These games entered PROXY mode (only 8 hooks)
+instead of HOOK mode (32+ hooks). We need to rebuild and redeploy.
 
-Both Bodycam and Rust have EAC + EOS + Steam. Deploy all three.
+**Raft is the PRIORITY** — the user specifically wants this fixed. It uses PlayFab for
+multiplayer backend, and the current patch is in proxy mode instead of hook mode.
 
-## Step 0: Pull latest
-
+## Step 0: Pull latest and rebuild
 ```
 cd D:\ooo\decompiled\python_reconstruction
 git pull origin main
-```
-
-## Step 1: Build ALL DLLs
-
-```
 python build_onlinefix.py
 python build_onlinefix.py --x86
-python build_eos_proxy.py
 ```
 
-This gives you:
-- build/OnlineFix64.dll (x64 Steam hook)
-- build/OnlineFix.dll (x86 Steam hook)
-- build/winmm_x64.dll and build/winmm_x86.dll
-- build/EOSSDK-Win64-Shipping.dll (245KB EOS proxy)
+Verify the new build has the fix:
+- Check build_onlinefix.py around line 2699 for `SizeOfImage > 2 * 1024 * 1024`
+- NOT `NumberOfNames > 500`
 
-## Step 2: Deploy EAC bypass on Bodycam
+## Step 1: Fix Raft (PRIORITY)
 
-Bodycam already has our old patch AND the real OnlineFix's EAC bypass. Check current state:
+Game dir: `C:\Games\raft\steamapps\common\Raft`
 
-```
-Game dir: C:\Games\bodycam\steamapps\common\Bodycam
-```
+Raft info:
+- Unity Mono game (MonoBleedingEdge), x64
+- steam_api64.dll = 319KB REAL VALVE (1064 exports) — should be HOOK mode
+- Uses PlayFab for multiplayer backend
+- AppID: 648800
+- Current patch log shows "Proxy mode: 8 callback hooks" — WRONG, needs hook mode
 
-1. Check if Bodycam.exe is already a stub (small, <500KB = already bypassed)
-2. Check if Bodycam.of exists (original launcher backup)
-3. If NOT already bypassed, run:
-   ```
-   python build_eac_bypass.py --game-dir "C:\Games\bodycam\steamapps\common\Bodycam"
-   ```
-4. Verify launch_data.of contains: `Bodycam\Binaries\Win64\Bodycam-Win64-Shipping.exe`
-5. Update OnlineFix.ini:
+Steps:
+1. Kill Raft.exe if running: `taskkill /f /im Raft.exe 2>nul`
+2. Backup current OnlineFix64.dll: `copy OnlineFix64.dll OnlineFix64.dll.old`
+3. Copy fresh `build\OnlineFix64.dll` to game root
+4. Copy fresh `build\winmm_x64.dll` as `winmm.dll` to game root
+5. Ensure dlllist.txt contains `OnlineFix64.dll`
+6. Ensure steam_appid.txt contains `480`
+7. Ensure OnlineFix.ini has:
    ```ini
    [Main]
-   RealAppId=2406770
+   RealAppId=648800
    FakeAppId=480
-   
-   [Interfaces]
-   Apps=1
-   User=1
-   Utils=1
-   Storage=1
-   UserStats=1
-   Friends=1
-   
-   [EOSAuthWrapper]
-   DeviceIdAuth=1
    ```
-6. Copy fresh OnlineFix64.dll to both:
-   - `C:\Games\bodycam\steamapps\common\Bodycam\` (root, for winmm proxy)
-   - `C:\Games\bodycam\steamapps\common\Bodycam\Bodycam\Binaries\Win64\` (game exe dir)
-7. Deploy EOS proxy:
-   - The real EOSSDK is at: `Engine\Binaries\Win64\EOSSDK-Win64-Shipping.dll` (18.5MB)
-   - If `EOSSDK-Win64-Shipping_o.dll` already exists (backup), skip backup
-   - Otherwise: copy original to `EOSSDK-Win64-Shipping_o.dll`
-   - Copy `build/EOSSDK-Win64-Shipping.dll` (245KB proxy) over the original
-   - OR run: `python build_eos_proxy.py --game-dir "C:\Games\bodycam\steamapps\common\Bodycam" --deploy`
-8. Ensure dlllist.txt contains `OnlineFix64.dll`
-9. Ensure steam_appid.txt contains `480`
-10. Launch Bodycam.exe — check if game starts without EAC error
-11. Check onlinefix.log AND eos_proxy.log for detection results
-12. eos_proxy.log should show: "EOS Proxy loaded", "Resolved forwarded exports",
-    "EOS_Platform_Create intercepted", "GetAntiCheatClientInterface -> fake handle"
+8. Launch Raft.exe
+9. Check onlinefix.log — it MUST show:
+   - `REAL VALVE` (not Goldberg)
+   - `Hook mode` (not Proxy mode)
+   - `32 hooks` (not 8)
+10. Check if game reaches main menu and can create/join lobbies
 
-## Step 3: Deploy EAC bypass + Steam hook on Rust
+## Step 2: Check other games that may need re-patching
 
-```
-Game dir: C:\Games\rust\steamapps\common\Rust
-```
+For each game below, check the existing onlinefix.log. If it says "Proxy mode" or
+"Goldberg" for a game with REAL VALVE steam_api DLL, re-deploy with fresh build.
 
-Rust structure:
-- Rust.exe (3.8MB) = EAC launcher → needs replacement
-- RustClient.exe (600KB) = real game (Unity IL2CPP)
-- RustClient_Data/Plugins/x86_64/steam_api64.dll = 312KB REAL VALVE
-- RustClient_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.dll = 18.6MB real EOS
-- Rust.exe imports winmm.dll → hook mode works
+Games to check (all in C:\Games\<name>\steamapps\common\):
+- barotrauma
+- factorio
+- theforest
+- valheim
+- projectzomboid
+- stickfight
+- teardown
+- cuphead
+- movingout2
+- plateup
+- meccachameleon
 
-### Deploy steps:
+For each:
+1. Check existing onlinefix.log for mode (hook vs proxy)
+2. If proxy mode on a REAL VALVE DLL → redeploy fresh OnlineFix DLLs
+3. If hook mode → skip, already working
+4. Report which games were fixed
 
-1. Run EAC bypass:
-   ```
-   python build_eac_bypass.py --game-dir "C:\Games\rust\steamapps\common\Rust"
-   ```
-   This will:
-   - Backup Rust.exe → Rust.of (3.8MB)
-   - Write launch_data.of with "RustClient.exe"
-   - Build and deploy 112KB stub as Rust.exe
+## Step 3: Document results
 
-2. Deploy Steam hook in game ROOT (where Rust.exe is):
-   - Copy build/winmm_x64.dll → `winmm.dll` (but check: Rust.exe is now our x86 stub!)
-   
-   **IMPORTANT**: The winmm.dll proxy needs to be loaded by the REAL game exe.
-   Since RustClient.exe imports from UnityPlayer.dll (not winmm), we need to put
-   the hook where it can be found. Check RustClient.exe imports for a suitable proxy DLL.
-   
-   Alternative: put winmm.dll in the game root since Rust.exe (our stub) will start
-   RustClient.exe from the same directory, and Windows DLL search order will find it.
-
-3. Copy OnlineFix64.dll to game root
-4. Create dlllist.txt with `OnlineFix64.dll`
-5. Create steam_appid.txt with `480`
-6. Deploy EOS proxy:
-   - Real EOSSDK at: `RustClient_Data\Plugins\x86_64\EOSSDK-Win64-Shipping.dll` (18.6MB)
-   - Copy original to `EOSSDK-Win64-Shipping_o.dll` (backup)
-   - Copy `build/EOSSDK-Win64-Shipping.dll` (245KB proxy) over original
-   - OR run: `python build_eos_proxy.py --game-dir "C:\Games\rust\steamapps\common\Rust" --deploy`
-
-7. Create OnlineFix.ini in game root:
-   ```ini
-   [Main]
-   RealAppId=252490
-   FakeAppId=480
-   
-   [Interfaces]
-   Apps=1
-   User=1
-   Utils=1
-   Storage=1
-   UserStats=1
-   Friends=1
-   UGC=1
-   
-   [EOSAuthWrapper]
-   DeviceIdAuth=1
-   ```
-
-8. Launch Rust.exe (our stub)
-9. Check if RustClient.exe starts
-10. Check onlinefix.log — should show REAL VALVE detection, hook mode
-11. Check eos_proxy.log — should show EOS proxy loaded, anti-cheat stubbed
-12. Check if game reaches main menu (even if it can't connect to servers — that's ok)
-
-## Expected results:
-- Bodycam: Should launch with EAC bypassed AND EOS anti-cheat stubbed
-- Rust: Should launch via our stub, EOS anti-cheat stubbed, may not connect to servers
-- Both: Check eos_proxy.log for "fake handle" and "success" on anti-cheat calls
+Create or update `docs/R31_RESULTS.md` with:
+- Raft: hook mode working? Can create lobby?
+- Each re-patched game: before (proxy) vs after (hook)
+- Any games that have new issues
 
 ## For each game, report:
-- Did the EAC bypass work? (game exe started without EAC error)
-- What does onlinefix.log show? (REAL VALVE? hook count?)
-- Did the game reach main menu?
-- Any error messages?
+- Mode: hook or proxy (and was it changed?)
+- Steam API: Real Valve or Goldberg? File size?
+- Can it reach main menu?
+- Can it create/join a lobby?
+- Any errors in onlinefix.log?
 
-## Output
-Write results to `docs/R30_RESULTS.md`
-Commit with prefix "R30:"
-
-## Rules
-- Do NOT modify gui.py, README.md, build_eac_bypass.py, build_onlinefix.py
-- These are coordinator-owned files
+Push when done.
