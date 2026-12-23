@@ -187,7 +187,40 @@ static void* g_fake_product_handle = (void*)0xE0520001;
 static void* g_fake_platform = (void*)0xE0530001;
 static volatile int g_auth_logged_in = 0;
 static volatile int g_connect_logged_in = 0;
+static volatile int g_device_id_created = 0;
+static volatile int g_device_id_pending = 0;
+static volatile int g_connect_login_pending = 0;
+static void* g_real_product_user_id = NULL;
+
+// Saved game callback for deferred Connect login
+static void* g_game_connect_client_data = NULL;
+static void* g_game_connect_callback = NULL;
+
 typedef void (*EOS_Callback_t)(void* data);
+
+// EOS struct layouts (from SDK headers analysis)
+// EOS_Connect_Credentials
+typedef struct {{
+    int ApiVersion;     // 1
+    const char* Token;
+    int Type;           // EOS_EExternalCredentialType
+}} EOS_Connect_Credentials_t;
+
+// EOS_Connect_LoginOptions
+typedef struct {{
+    int ApiVersion;     // 2
+    EOS_Connect_Credentials_t* Credentials;
+    void* UserLoginInfo;
+}} EOS_Connect_LoginOptions_t;
+
+// EOS_Connect_CreateDeviceIdOptions
+typedef struct {{
+    int ApiVersion;     // 1
+    const char* DeviceModel;
+}} EOS_Connect_CreateDeviceIdOptions_t;
+
+#define EOS_ECT_DEVICEID_ACCESS_TOKEN 11
+#define EOS_EResult_DuplicateNotAllowed 30
 
 // Function pointer table for forwarded exports (resolved in init)
 {pfn_decls}
@@ -352,12 +385,159 @@ __declspec(dllexport) int EOS_Auth_GetLoginStatus(void* h, void* u) {{
     return fn ? fn(h, u) : (g_auth_logged_in ? EOS_ELoginStatus_LoggedIn : 0);
 }}
 
-// --- Connect ---
+// --- Connect: REAL DeviceId login flow ---
+// Instead of faking the login, we do a REAL login through the SDK using
+// DeviceId auth. This way all subsequent SDK calls (lobbies, sessions, etc.)
+// work because the SDK has a valid session.
 typedef struct {{ int ResultCode; void* ClientData; void* LocalUserId; void* ContinuanceToken; }} EOS_Connect_LoginCB;
+typedef struct {{ int ResultCode; void* ClientData; }} EOS_GenericCB;
+typedef struct {{ int ResultCode; void* ClientData; void* LocalUserId; }} EOS_CreateUserCB;
+
+// Connect handle (obtained from platform)
+static void* g_connect_handle = NULL;
+
+static void* get_connect_handle(void) {{
+    if (g_connect_handle) return g_connect_handle;
+    typedef void* (*fn_t)(void*);
+    fn_t fn = (fn_t)get_real("EOS_Platform_GetConnectInterface");
+    if (fn && g_fake_platform) {{
+        g_connect_handle = fn(g_fake_platform);
+        dlog("Got Connect interface: %p", g_connect_handle);
+    }}
+    return g_connect_handle;
+}}
+
+// Callback for our internal CreateDeviceId call
+static void __cdecl on_device_id_created(void* data) {{
+    EOS_GenericCB* info = (EOS_GenericCB*)data;
+    // EOS_EResult_DuplicateNotAllowed (30) means device ID already exists — that's fine
+    if (info->ResultCode == EOS_Success || info->ResultCode == EOS_EResult_DuplicateNotAllowed) {{
+        g_device_id_created = 1;
+        dlog("DeviceId created (result=%d)", info->ResultCode);
+    }} else {{
+        dlog("DeviceId creation failed (result=%d)", info->ResultCode);
+    }}
+    g_device_id_pending = 0;
+}}
+
+// Callback for our internal Connect login with DeviceId
+static void __cdecl on_connect_device_login(void* data) {{
+    EOS_Connect_LoginCB* info = (EOS_Connect_LoginCB*)data;
+    dlog("DeviceId Connect login result=%d, user=%p, continuance=%p",
+         info->ResultCode, info->LocalUserId, info->ContinuanceToken);
+
+    if (info->ResultCode == EOS_Success && info->LocalUserId) {{
+        g_real_product_user_id = info->LocalUserId;
+        g_connect_logged_in = 1;
+        dlog("DeviceId login SUCCESS, ProductUserId=%p", g_real_product_user_id);
+    }} else if (info->ContinuanceToken) {{
+        // Need to create a new user with this continuance token
+        dlog("DeviceId login needs CreateUser (continuance token present)");
+        typedef void (*fn_cu)(void*, void*, void*, void*);
+        fn_cu fn = (fn_cu)get_real("EOS_Connect_CreateUser");
+        if (fn && g_connect_handle) {{
+            // EOS_Connect_CreateUserOptions: ApiVersion=1, ContinuanceToken
+            struct {{ int ApiVersion; void* ContinuanceToken; }} opts;
+            opts.ApiVersion = 1;
+            opts.ContinuanceToken = info->ContinuanceToken;
+            fn(g_connect_handle, &opts, NULL, on_connect_device_login);
+            return; // Will callback again with the actual user
+        }}
+    }} else {{
+        dlog("DeviceId login FAILED (result=%d), falling back to fake", info->ResultCode);
+        g_connect_logged_in = 1; // fake it as fallback
+        g_real_product_user_id = g_fake_product_handle;
+    }}
+
+    // Forward to game's original callback
+    g_connect_login_pending = 0;
+    if (g_game_connect_callback) {{
+        EOS_Connect_LoginCB game_info;
+        game_info.ResultCode = EOS_Success;
+        game_info.ClientData = g_game_connect_client_data;
+        game_info.LocalUserId = g_real_product_user_id ? g_real_product_user_id : g_fake_product_handle;
+        game_info.ContinuanceToken = NULL;
+        ((EOS_Callback_t)g_game_connect_callback)(&game_info);
+    }}
+}}
+
+// Tick the platform to process async operations
+static void tick_platform(int max_ms) {{
+    typedef void (*fn_t)(void*);
+    fn_t fn = (fn_t)get_real("EOS_Platform_Tick");
+    if (!fn || !g_fake_platform) return;
+    for (int i = 0; i < max_ms; i++) {{
+        fn(g_fake_platform);
+        Sleep(1);
+    }}
+}}
 
 __declspec(dllexport) void EOS_Connect_Login(void* handle, void* options, void* client_data, void* callback) {{
     dlog("EOS_Connect_Login intercepted (DeviceIdAuth=%d)", g_device_id_auth);
+
     if (g_device_id_auth) {{
+        void* connect = get_connect_handle();
+        if (!connect) connect = handle; // fallback to game's handle
+
+        // Step 1: Create DeviceId if not done
+        if (!g_device_id_created && !g_device_id_pending) {{
+            dlog("Creating DeviceId...");
+            g_device_id_pending = 1;
+            typedef void (*fn_cdi)(void*, void*, void*, void*);
+            fn_cdi fn_create = (fn_cdi)get_real("EOS_Connect_CreateDeviceId");
+            if (fn_create) {{
+                EOS_Connect_CreateDeviceIdOptions_t opts;
+                opts.ApiVersion = 1;
+                opts.DeviceModel = "PC";
+                fn_create(connect, &opts, NULL, on_device_id_created);
+                // Tick until callback fires (usually < 100ms)
+                for (int i = 0; i < 3000 && g_device_id_pending; i++) {{
+                    typedef void (*tick_t)(void*);
+                    tick_t tick = (tick_t)get_real("EOS_Platform_Tick");
+                    if (tick && g_fake_platform) tick(g_fake_platform);
+                    Sleep(1);
+                }}
+            }} else {{
+                dlog("EOS_Connect_CreateDeviceId not found in real SDK");
+                g_device_id_created = 1; // proceed anyway
+            }}
+        }}
+
+        // Step 2: Login with DeviceId credentials through REAL SDK
+        if (g_device_id_created) {{
+            dlog("Logging in with DeviceId credentials via real SDK...");
+            g_game_connect_client_data = client_data;
+            g_game_connect_callback = callback;
+            g_connect_login_pending = 1;
+
+            // Build DeviceId credentials
+            EOS_Connect_Credentials_t creds;
+            creds.ApiVersion = 1;
+            creds.Token = NULL;
+            creds.Type = EOS_ECT_DEVICEID_ACCESS_TOKEN;
+
+            EOS_Connect_LoginOptions_t opts;
+            opts.ApiVersion = 2;
+            opts.Credentials = &creds;
+            opts.UserLoginInfo = NULL;
+
+            typedef void (*fn_cl)(void*, void*, void*, void*);
+            fn_cl fn_login = (fn_cl)get_real("EOS_Connect_Login");
+            if (fn_login) {{
+                fn_login(connect, &opts, NULL, on_connect_device_login);
+                // Tick until callback fires
+                for (int i = 0; i < 5000 && g_connect_login_pending; i++) {{
+                    typedef void (*tick_t)(void*);
+                    tick_t tick = (tick_t)get_real("EOS_Platform_Tick");
+                    if (tick && g_fake_platform) tick(g_fake_platform);
+                    Sleep(1);
+                }}
+                return; // callback already forwarded
+            }}
+        }}
+
+        // Fallback: fake it like before
+        dlog("DeviceId login flow failed, falling back to fake login");
         g_connect_logged_in = 1;
         if (callback) {{
             EOS_Connect_LoginCB info = {{0}};
@@ -373,38 +553,54 @@ __declspec(dllexport) void EOS_Connect_Login(void* handle, void* options, void* 
     }}
 }}
 
-typedef struct {{ int ResultCode; void* ClientData; }} EOS_GenericCB;
-
 __declspec(dllexport) void EOS_Connect_CreateDeviceId(void* h, void* o, void* cd, void* cb) {{
-    if (cb) {{ EOS_GenericCB info = {{0}}; info.ClientData = cd; ((EOS_Callback_t)cb)(&info); }}
+    // If DeviceIdAuth mode, we already created one internally
+    if (g_device_id_auth && g_device_id_created) {{
+        if (cb) {{ EOS_GenericCB info = {{0}}; info.ResultCode = EOS_EResult_DuplicateNotAllowed; info.ClientData = cd; ((EOS_Callback_t)cb)(&info); }}
+        return;
+    }}
+    // Forward to real SDK
+    typedef void (*fn_t)(void*, void*, void*, void*);
+    fn_t fn = (fn_t)get_real("EOS_Connect_CreateDeviceId");
+    if (fn) fn(h, o, cd, cb);
+    else if (cb) {{ EOS_GenericCB info = {{0}}; info.ClientData = cd; ((EOS_Callback_t)cb)(&info); }}
 }}
 
-typedef struct {{ int ResultCode; void* ClientData; void* LocalUserId; }} EOS_CreateUserCB;
-
 __declspec(dllexport) void EOS_Connect_CreateUser(void* h, void* o, void* cd, void* cb) {{
+    // Forward to real SDK
+    typedef void (*fn_t)(void*, void*, void*, void*);
+    fn_t fn = (fn_t)get_real("EOS_Connect_CreateUser");
+    if (fn) {{ fn(h, o, cd, cb); return; }}
+    // Fallback: fake
     g_connect_logged_in = 1;
     if (cb) {{ EOS_CreateUserCB info = {{0}}; info.ClientData = cd; info.LocalUserId = g_fake_product_handle; ((EOS_Callback_t)cb)(&info); }}
 }}
 
 __declspec(dllexport) int EOS_Connect_GetLoggedInUsersCount(void* h) {{
-    if (g_device_id_auth) return g_connect_logged_in ? 1 : 0;
+    // Forward to real SDK (it knows about our real DeviceId login)
     typedef int (*fn_t)(void*);
     fn_t fn = (fn_t)get_real("EOS_Connect_GetLoggedInUsersCount");
-    return fn ? fn(h) : (g_connect_logged_in ? 1 : 0);
+    int r = fn ? fn(h) : 0;
+    // If real SDK says 0 but we think we're logged in, return 1
+    if (r == 0 && g_connect_logged_in) return 1;
+    return r;
 }}
 
 __declspec(dllexport) void* EOS_Connect_GetLoggedInUserByIndex(void* h, int i) {{
-    if (g_device_id_auth && g_connect_logged_in && i == 0) return g_fake_product_handle;
     typedef void* (*fn_t)(void*, int);
     fn_t fn = (fn_t)get_real("EOS_Connect_GetLoggedInUserByIndex");
-    return fn ? fn(h, i) : g_fake_product_handle;
+    void* r = fn ? fn(h, i) : NULL;
+    if (!r && g_connect_logged_in && i == 0)
+        return g_real_product_user_id ? g_real_product_user_id : g_fake_product_handle;
+    return r;
 }}
 
 __declspec(dllexport) int EOS_Connect_GetLoginStatus(void* h, void* u) {{
-    if (g_device_id_auth && g_connect_logged_in) return EOS_ELoginStatus_LoggedIn;
     typedef int (*fn_t)(void*, void*);
     fn_t fn = (fn_t)get_real("EOS_Connect_GetLoginStatus");
-    return fn ? fn(h, u) : (g_connect_logged_in ? EOS_ELoginStatus_LoggedIn : 0);
+    int r = fn ? fn(h, u) : 0;
+    if (r != EOS_ELoginStatus_LoggedIn && g_connect_logged_in) return EOS_ELoginStatus_LoggedIn;
+    return r;
 }}
 
 // --- Platform ---
