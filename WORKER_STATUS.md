@@ -1,6 +1,14 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 22
+- Task 1: Investigated HFF/Noita/OC2 exits — all init OK, need Goldberg config tuning
+- Task 2: Terraria FIXED — DisableGPAHook=1 + DisableLLHooks=1 solves .NET CLR conflict
+- Task 3: Tested PEAK (working), Necesse (working), Bodycam (EOS-only, can't patch)
+- Task 4: Created docs/GAME_COMPATIBILITY.md — full compatibility matrix
+- Task 5: Palworld FIXED — latest build resolves UE5+EOS crash
+- Total confirmed working: 28 games (up from 24)
+
 ## Round 21
 - Task 1: Terraria .NET crash — rebuilt x86 DLL with LL hook removal, still crashes (GPA hook + .NET CLR conflict)
 - Task 2: Deep Rock Galactic — WORKING (UE4, 8 proxy hooks, ISteamMatchmaking patched)

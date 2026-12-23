@@ -1,6 +1,6 @@
 # Testing Status
 
-Updated: 2026-12-23 (R21)
+Updated: 2026-12-23 (R22)
 
 ## Confirmed Working (launch tested, hooks installed)
 | # | Game | Proxy | Arch | Complexity | Test Round | Notes |
@@ -29,34 +29,34 @@ Updated: 2026-12-23 (R21)
 | 22 | golfwithyourfriends | winmm | x64 | simple | R21 | 12 hooks, ISteamMatchmaking patched, ManualDispatch ticking |
 | 23 | domekeeper | winmm | x64 | simple | R21 | 12 hooks, relay loaded, running |
 | 24 | gamblewithyourfriends | winmm | x64 | simple | R21 | 12 hooks, ISteamMatchmaking patched, ManualDispatch ticking |
+| 25 | terraria | winmm | x86 | .NET | R22 | FIXED! DisableGPAHook=1 + DisableLLHooks=1, 8 hooks, matchmaking patched |
+| 26 | necesse | winmm | x64 | simple | R22 | Java (steamworks4j), 2GB loaded, ISteamMatchmaking patched |
+| 27 | peak | winmm | x64 | simple | R22 | Unity x64, relay player_joined received |
+| 28 | palworld | winmm | x64 | UE5+EOS | R22 | FIXED! UE5+EOS, 1.1GB loaded, ISteamMatchmaking patched, RunCallbacks ticking |
 
-## Init OK but Exited (hooks installed, game exited quickly)
+## Init OK but Exits Quickly
 | Game | Proxy | Arch | Hooks | Round | Notes |
 |------|-------|------|-------|-------|-------|
-| humanfallflat | winmm | x86 | 4 | R21 | Init OK, exited (may need launcher or specific startup) |
-| noita | winmm | x86 | 8 | R21 | Init OK, exited quickly |
-| overcooked2 | winmm | x86 | 8 | R21 | Init OK, exited (may need launcher) |
+| humanfallflat | winmm | x86 | 4 | R21 | Unity, steam_api.dll in Plugins/ not Plugins/x86/ — needs Goldberg config |
+| noita | winmm | x86 | 8 | R21/R22 | Custom engine (Lua+SDL2), all hooks installed, exits quickly |
+| overcooked2 | winmm | x86 | 8 | R21/R22 | Unity, all hooks installed, exits quickly — needs Goldberg config |
 
-## Crashes / Issues
+## Crashes / Blocked
 | Game | Proxy | Arch | Issue | Round | Notes |
 |------|-------|------|-------|-------|-------|
-| paalworld | winmm | x64 | UE5+EOS crash | R19 | Hooks install OK, crash in UE5 engine init after |
-| terraria | winmm | x86 | .NET crash | R20/R21 | Rebuilt x86 DLL with LL removal — still crashes. GPA hook conflicts with .NET CLR |
+| bodycam | — | x86 | EOS only | R22 | No Steam API — uses EOSSDK only, needs EOS-specific patching |
 | raft | winmm | x64 | PlayFab blocked | R18 | Server rejects LoginWithCustomID (TitleId 475A1) |
 
-## Patched but NOT Launch-Tested
-| Game | Proxy | Arch | Complexity | Notes |
-|------|-------|------|------------|-------|
-| bodycam | winmm | x86 | EOS | Has EOS integration |
-| necesse | — | x64 | no-steam | Java game, no Steam API |
-| peak | winmm | x64 | simple | Xbox GDK — completely different |
-| A Little To The Left | winmm | x64 | simple | Puzzle, limited MP |
-| Yunyun_Syndrome | winmm | x64 | simple | Rhythm game |
+## Not Installed
+| Game | Proxy | Arch | Notes |
+|------|-------|------|-------|
+| A Little To The Left | winmm | x64 | Puzzle, limited MP — not installed |
+| Yunyun_Syndrome | winmm | x64 | Rhythm game — not installed |
 
 ## Summary
 
 - **Total patched**: 35 games
-- **Confirmed working**: 24 games (12 R20 + 12 R21)
-- **Init OK / exited**: 3 games (Human Fall Flat, Noita, Overcooked 2)
-- **Crashes/issues**: 3 games (Palworld, Terraria, Raft)
-- **Untested**: 5 games (Bodycam, Necesse, PEAK, A Little To The Left, Yunyun Syndrome)
+- **Confirmed working**: 28 games (80%)
+- **Init OK / exits quickly**: 3 games
+- **Crashes/blocked**: 2 games (Bodycam EOS-only, Raft PlayFab server block)
+- **Not installed**: 2 games
