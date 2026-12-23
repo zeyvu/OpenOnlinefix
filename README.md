@@ -123,70 +123,73 @@ Enabled=1
 
 ## Game Status (38 games tested)
 
-### ✅ MP confirmed (played with others) — 6 games
+### ✅ MP confirmed (2 players tested) — 5 games
 
-| # | Game | Mode | Arch | How confirmed |
-|---|------|------|------|---------------|
-| 1 | Bread and Fred | Hook | x64 | 2 players tested |
-| 2 | Lethal Company | Hook | x64 | Public lobby joinable |
-| 3 | R.E.P.O | Hook | x64 | Online play works (Photon bypass) |
-| 4 | Stardew Valley | Hook | x64 | Relay MP + Spacewar invites |
-| 5 | The Forest | Hook | x64 | Public lobby joinable |
-| 6 | Valheim | Hook | x64 | Server hosting works |
+| # | Game | Mode | Arch |
+|---|------|------|------|
+| 1 | Lethal Company | Hook | x64 |
+| 2 | Moon Sweepers | Hook | x64 |
+| 3 | Stardew Valley | Hook | x64 |
+| 4 | Gamble With Friends | Hook | x64 |
+| 5 | Necesse | Hook | x64 |
 
-### 🟢 Functional (game works, lobby works, needs 2nd player) — 5 games
+### 🟢 Lobby works (can make a public match, no 2nd player connected) — 7 games
 
-| # | Game | Mode | Arch | User notes |
-|---|------|------|------|------------|
-| 7 | Cuphead | Hook | x64 | Works, relay connected |
-| 8 | Moon Sweepers | Hook | x64 | Relay player_joined received |
-| 9 | Risk of Rain 2 | Hook | x64 | Relay player_joined received |
-| 10 | Stick Fight | Hook | x64 | Can make a lobby |
-| 11 | Teardown | Hook | x64 | Relay player_joined received |
+| # | Game | Mode | Arch |
+|---|------|------|------|
+| 6 | Teardown | Hook | x64 |
+| 7 | The Forest | Hook | x64 |
+| 8 | Valheim | Hook | x64 |
+| 9 | R.E.P.O | Hook | x64 |
+| 10 | Project Zomboid | Proxy | x64 |
+| 11 | Terraria | Proxy | x86 |
+| 12 | Stick Fight | Hook | x64 |
 
-### 🟡 Patch loads, MP not user-tested — 14 games
+### 🟡 Runs but network issues — 4 games
 
-Worker logs show hooks installed, but user hasn't personally verified:
+| # | Game | Mode | Arch | Issue |
+|---|------|------|------|-------|
+| 13 | Golf With Your Friends | Hook | x64 | Network issues |
+| 14 | Barotrauma | Hook | x64 | "Error starting Steam client" |
+| 15 | Factorio | Hook | x64 | Server-side ticket verification |
+| 16 | Raft | Hook | x64 | PlayFab server blocks auth |
+
+### 🔧 Not personally tested (worker logs only) — 11 games
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
-| 12 | Deep Rock Galactic | Hook | x64 | Relay connected (worker logs) |
-| 13 | Factorio | Hook | x64 | Server-side ticket check may block |
-| 14 | Gamble With Friends | Hook | x64 | Relay connected (worker logs) |
-| 15 | Golf With Your Friends | Hook | x64 | 17 matchmaking hooks (worker logs) |
-| 16 | Hearts of Iron 4 | Proxy | x64 | Hooks work, Lua crash is game-specific |
-| 17 | Human Fall Flat | Hook | x86 | Needs DisableGPAHook=1 + `-no-vr` |
-| 18 | Necesse | Hook | x64 | Relay connected (worker logs) |
-| 19 | Noita | Hook | x86 | Needs DisableGPAHook=1 + real AppID |
-| 20 | Phasmophobia | Hook | x64 | Needs VR runtime to test |
-| 21 | Project Zomboid | Proxy | x64 | Relay connected (worker logs) |
-| 22 | Ravenswatch | Hook | x64 | EOS proxy deployed |
-| 23 | RV There Yet | Hook | x64 | UE5, EOS (RedpointEOS) |
-| 24 | Satisfactory | Hook | x64 | UE5, 1.4GB loaded |
-| 25 | Terraria | Proxy | x86 | Relay connected, .NET fix |
+| 17 | Bread and Fred | Hook | x64 | Hooks installed |
+| 18 | Cuphead | Hook | x64 | Relay connected |
+| 19 | Deep Rock Galactic | Hook | x64 | Relay connected |
+| 20 | Hearts of Iron 4 | Proxy | x64 | Hooks work |
+| 21 | Human Fall Flat | Hook | x86 | Needs DisableGPAHook=1 |
+| 22 | Noita | Hook | x86 | Needs DisableGPAHook=1 |
+| 23 | Phasmophobia | Hook | x64 | Needs VR runtime |
+| 24 | Ravenswatch | Hook | x64 | EOS proxy deployed |
+| 25 | Risk of Rain 2 | Hook | x64 | Relay connected |
+| 26 | RV There Yet | Hook | x64 | EOS (RedpointEOS) |
+| 27 | Satisfactory | Hook | x64 | 1.4GB loaded |
 
-### ❌ Game broken (user-verified issues) — 8 games
+### ❌ Game broken — 7 games
 
 | # | Game | Arch | Problem |
 |---|------|------|---------|
-| 26 | Barotrauma | x64 | "Error starting Steam client" — MP disabled |
-| 27 | Castle Crashers | x86 | Exits after init |
-| 28 | Core Keeper | x64 | Stuck on loading screen |
-| 29 | Defilade | x64 | Uses Steam library license (not patched properly) |
-| 30 | Dome Keeper | x64 | "ConnectToGlobalUser failed" — ownership check |
-| 31 | Moving Out 2 | x64 | Exits after 20s |
-| 32 | Overcooked 1 | x86 | Exits after 15s |
-| 33 | PlateUp | x64 | Crashed on screen |
+| 28 | Castle Crashers | x86 | Exits after init |
+| 29 | Core Keeper | x64 | Stuck on loading screen |
+| 30 | Defilade | x64 | Uses Steam library license |
+| 31 | Dome Keeper | x64 | "ConnectToGlobalUser failed" |
+| 32 | Moving Out 2 | x64 | Exits after 20s |
+| 33 | Overcooked 1 | x86 | Exits after 15s |
+| 34 | PlateUp | x64 | Crashed on screen |
 
-### ❌ Can't patch (no Steam API) — 5 games
+### ❌ Can't patch — 5 games
 
 | # | Game | Arch | Reason |
 |---|------|------|--------|
-| 34 | Bodycam | x64 | EOS + EAC |
-| 35 | Meccha Chameleon | x64 | EOS only (RedpointEOS) |
-| 36 | Palworld | x64 | EOS SDK crash |
-| 37 | PEAK | x64 | Xbox GDK |
-| 38 | Raft | x64 | PlayFab server blocks auth |
+| 35 | Bodycam | x64 | EOS + EAC |
+| 36 | Meccha Chameleon | x64 | EOS only |
+| 37 | Palworld | x64 | EOS SDK crash |
+| 38 | PEAK | x64 | Xbox GDK |
 
 ## Third-Party Backend Support
 
