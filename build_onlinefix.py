@@ -3818,7 +3818,11 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         g_real_appid = GetPrivateProfileIntA("Main", "RealAppId", 4001890, ini_path);
         g_fake_appid = GetPrivateProfileIntA("Main", "FakeAppId", 480, ini_path);
         g_delay_fake_appid = GetPrivateProfileIntA("Misc", "DelayFakeAppId", 0, ini_path);
+        int disable_gpa_hook = GetPrivateProfileIntA("Misc", "DisableGPAHook", 0, ini_path);
+        int disable_ll_hooks = GetPrivateProfileIntA("Misc", "DisableLLHooks", 0, ini_path);
         dlog("Config: RealAppId=%u, FakeAppId=%u, DelayFakeAppId=%d", g_real_appid, g_fake_appid, g_delay_fake_appid);
+        if (disable_gpa_hook) dlog("DisableGPAHook=1: skipping GetProcAddress hook");
+        if (disable_ll_hooks) dlog("DisableLLHooks=1: skipping LoadLibrary hooks");
 
         // Set environment for Steam
         char appid_str[32];
@@ -3841,13 +3845,16 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         // Hook LoadLibrary in kernelbase.dll (where the real implementation lives)
         HMODULE kbase = GetModuleHandleA("kernelbase.dll");
         if (kbase) {{
+            if (!disable_ll_hooks) {{
             BYTE* llA = (BYTE*)GetProcAddress(kbase, "LoadLibraryA");
             BYTE* llW = (BYTE*)GetProcAddress(kbase, "LoadLibraryW");
             BYTE* llExW = (BYTE*)GetProcAddress(kbase, "LoadLibraryExW");
             if (llA) {{ ihook(llA, hk_LoadLibraryA, g_loadA_orig, &g_loadA_func); dlog("Hooked LoadLibraryA (kernelbase)"); }}
             if (llW) {{ ihook(llW, hk_LoadLibraryW, g_loadW_orig, &g_loadW_func); dlog("Hooked LoadLibraryW (kernelbase)"); }}
             if (llExW) {{ ihook(llExW, hk_LoadLibraryExW, g_loadExW_orig, &g_loadExW_func); dlog("Hooked LoadLibraryExW (kernelbase)"); }}
+            }}
             // Hook GetProcAddress to intercept matchmaking function resolution (IL2CPP/P/Invoke)
+            if (!disable_gpa_hook) {{
             BYTE* gpa = (BYTE*)GetProcAddress(kbase, "GetProcAddress");
             // GetProcAddress hook uses a TRAMPOLINE (not unhook-rehook) for zero overhead
             if (gpa && fn_size_ok(gpa, 18)) {{
@@ -3870,6 +3877,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
                     dlog("Hooked GetProcAddress (trampoline at %p)", g_gpa_trampoline);
                 }}
             }}
+            }} // end disable_gpa_hook check
         }}
 
         // Add Unity Plugins dir to DLL search path so Mono P/Invoke finds steam_api
@@ -3955,8 +3963,12 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         dlog("Init complete (patch v3)");
 
         // Enable GPA heavy work now that DllMain is done
-        InterlockedExchange(&g_gpa_ready, 1);
-        dlog("GetProcAddress hook active - vtable patching + relay pump on game thread");
+        if (g_gpa_func) {{
+            InterlockedExchange(&g_gpa_ready, 1);
+            dlog("GetProcAddress hook active - vtable patching + relay pump on game thread");
+        }} else {{
+            dlog("GPA hook disabled - vtable patching will happen on first callback tick");
+        }}
     }}
     if (reason == DLL_PROCESS_DETACH) {{
     }}
