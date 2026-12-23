@@ -121,55 +121,67 @@ Enabled=1
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Game Status (33 games tested)
+## Game Status (36 games tested)
 
-### ✅ Confirmed working (27 games)
+### ✅ Multiplayer confirmed (8 games)
 
-| # | Game | Mode | Arch | Notes |
-|---|------|------|------|-------|
-| 1 | Barotrauma | Hook | x64 | Facepunch.Steamworks, Goldberg detected |
-| 2 | Bread and Fred | Hook | x64 | Coordinator confirmed MP |
-| 3 | Castle Crashers | dinput8 | x86 | First dinput8 proxy game, overlay verified |
-| 4 | Core Keeper | Hook | x64 | ManualDispatch ticking |
-| 5 | Deep Rock Galactic | Hook | x64 | UE4, 8 proxy hooks |
-| 6 | Defilade | Hook | x64 | Godot 4.7, GodotSteam |
-| 7 | Dome Keeper | Hook | x64 | Godot |
-| 8 | Factorio | Hook | x64 | Factorio 2.1.25 |
-| 9 | Gamble With Friends | Hook | x64 | ManualDispatch ticking |
-| 10 | Golf With Your Friends | Hook | x64 | ManualDispatch ticking |
-| 11 | Hearts of Iron 4 | Proxy | x64 | Paradox, Clausewitz engine |
-| 12 | Lethal Company | Hook | x64 | Coordinator confirmed MP |
-| 13 | Moon Sweepers | Hook | x64 | Relay player_joined confirmed |
-| 14 | Necesse | Hook | x64 | Java (steamworks4j) |
-| 15 | Noita | Hook | x86 | Lua+SDL2, needs DisableGPAHook=1 + real AppID |
-| 16 | Phasmophobia | Hook | x64 | 17 matchmaking hooks (needs VR runtime) |
-| 17 | Project Zomboid | Proxy | x64 | Java (Azul JVM 25) |
-| 18 | Ravenswatch | Hook | x64 | Deferred assembly loading |
-| 19 | R.E.P.O | Hook | x64 | 12 hooks |
-| 20 | Risk of Rain 2 | Hook | x64 | Relay player_joined confirmed |
-| 21 | RV There Yet | Hook | x64 | UE5, 17 matchmaking hooks |
-| 22 | Satisfactory | Hook | x64 | UE5, 1.4GB loaded |
-| 23 | Stardew Valley | Hook | x64 | Coordinator confirmed relay MP |
-| 24 | Teardown | Hook | x64 | Relay player_joined, RunCallbacks ticking |
-| 25 | Terraria | Proxy | x86 | .NET — requires DisableGPAHook=1 + DisableLLHooks=1 |
-| 26 | The Forest | Hook | x64 | Coordinator confirmed MP |
-| 27 | Valheim | Hook | x64 | Coordinator confirmed MP |
+These games have been tested with 2+ players and online play works:
 
-### 🔧 Init OK but exits quickly (2 games)
+| # | Game | Mode | Arch | How confirmed |
+|---|------|------|------|---------------|
+| 1 | Bread and Fred | Hook | x64 | Tested with 2 players |
+| 2 | Lethal Company | Hook | x64 | Public lobby joinable |
+| 3 | Moon Sweepers | Hook | x64 | Relay player_joined received |
+| 4 | Risk of Rain 2 | Hook | x64 | Relay player_joined received |
+| 5 | Stardew Valley | Hook | x64 | Relay MP + Spacewar invites |
+| 6 | Teardown | Hook | x64 | Relay player_joined + RunCallbacks |
+| 7 | The Forest | Hook | x64 | Public lobby joinable |
+| 8 | Valheim | Hook | x64 | Server hosting works |
+
+### 🔧 Patch loads, game runs (22 games)
+
+Patch injects successfully and the game runs to menu. Multiplayer NOT yet tested — these need a second player to verify:
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
-| 28 | Human Fall Flat | Hook | x86 | Unity, Plugins/ fallback, hooks OK, exits after 15s |
-| 29 | Overcooked 1 | Hook | x86 | Actually OC1 (448510), hooks OK, exits after 15s |
+| 9 | Barotrauma | Hook | x64 | Goldberg detected, hooks installed |
+| 10 | Castle Crashers | dinput8 | x86 | dinput8 proxy, overlay works |
+| 11 | Core Keeper | Hook | x64 | ManualDispatch ticking, 2 non-fatal NullRefs |
+| 12 | Deep Rock Galactic | Hook | x64 | UE4, 8 proxy hooks |
+| 13 | Defilade | Hook | x64 | Godot 4.7 |
+| 14 | Dome Keeper | Hook | x64 | Godot |
+| 15 | Factorio | Hook | x64 | Server-side ticket verification may block MP |
+| 16 | Gamble With Friends | Hook | x64 | ManualDispatch ticking |
+| 17 | Golf With Your Friends | Hook | x64 | ManualDispatch ticking |
+| 18 | Hearts of Iron 4 | Proxy | x64 | Paradox, Lua crash is game-specific |
+| 19 | Human Fall Flat | Hook | x86 | Needs DisableGPAHook=1 + `-no-vr` flag |
+| 20 | Necesse | Hook | x64 | Java (steamworks4j) |
+| 21 | Noita | Hook | x86 | Needs DisableGPAHook=1 + real AppID |
+| 22 | Phasmophobia | Hook | x64 | 17 matchmaking hooks, needs VR runtime |
+| 23 | PlateUp | Hook | x64 | Unity, Goldberg detected, relay loaded |
+| 24 | Project Zomboid | Proxy | x64 | Java (Azul JVM 25) |
+| 25 | Ravenswatch | Hook | x64 | EOS proxy deployed |
+| 26 | R.E.P.O | Hook | x64 | Photon auth bypass installed |
+| 27 | RV There Yet | Hook | x64 | UE5, EOS (RedpointEOS) |
+| 28 | Satisfactory | Hook | x64 | UE5, 1.4GB loaded |
+| 29 | Stick Fight | Hook | x64 | Unity, 4 proxy hooks |
+| 30 | Terraria | Proxy | x86 | .NET, needs DisableGPAHook=1 + DisableLLHooks=1 |
 
-### ❌ Crashes / Blocked (4 games)
+### 🔧 Exits after init (1 game)
+
+| # | Game | Mode | Arch | Notes |
+|---|------|------|------|-------|
+| 31 | Overcooked 1 | Hook | x86 | Hooks OK, exits after 15s |
+
+### ❌ Crashes / Blocked (5 games)
 
 | # | Game | Arch | Reason |
 |---|------|------|--------|
-| 30 | Bodycam | x64 | EOS + EAC — needs EAC bypass |
-| 31 | Palworld | x64 | EOS SDK crash — EOSSDK null pointer at +0x1703 |
-| 32 | PEAK | x64 | Xbox GDK — not a Steam game |
-| 33 | Raft | x64 | PlayFab server blocks all client-side auth |
+| 32 | Bodycam | x64 | EOS + EAC — needs EAC bypass |
+| 33 | Meccha Chameleon | x64 | EOS-only (RedpointEOS), no Steam API |
+| 34 | Palworld | x64 | EOS SDK crash — null pointer in EOSSDK |
+| 35 | PEAK | x64 | Xbox GDK — not a Steam game |
+| 36 | Raft | x64 | PlayFab server blocks all client-side auth |
 
 ## Third-Party Backend Support
 

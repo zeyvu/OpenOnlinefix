@@ -5,44 +5,54 @@ Updated: 2026-12-23 (R24)
 ## Overview
 
 - **Total tested**: 36 games
-- **Confirmed working**: 30 games
-- **Init OK / exits quickly**: 1 game (Overcooked 1)
-- **Crashes / blocked**: 5 games (Palworld, Meccha Chameleon, Raft, Bodycam, PEAK)
+- **Multiplayer confirmed** (tested with 2+ players): 8 games
+- **Patch loads, game runs** (MP not yet tested): 22 games
+- **Exits after init**: 1 game
+- **Crashes / blocked**: 5 games
 
-## Working Games
+## Multiplayer Confirmed
 
-| # | Game | Mode | Arch | Matchmaking | Relay MP | Notes |
-|---|------|------|------|-------------|----------|-------|
-| 1 | Barotrauma | hook | x64 | no | loaded | 12 hooks |
-| 2 | Bread and Fred | hook | x64 | yes | confirmed | Coordinator confirmed MP |
-| 3 | Castle Crashers | dinput8 | x86 | yes | — | First dinput8 game, overlay verified |
-| 4 | Core Keeper | hook | x64 | yes | loaded | ManualDispatch ticking |
-| 5 | Deep Rock Galactic | hook | x64 | yes | loaded | UE4, 8 proxy hooks |
-| 6 | Defilade | hook | x64 | yes | loaded | Godot 4.7 |
-| 7 | Dome Keeper | hook | x64 | no | loaded | 12 hooks |
-| 8 | Factorio | hook | x64 | yes | loaded | Factorio 2.1.25 |
-| 9 | Gamble With Friends | hook | x64 | yes | loaded | ManualDispatch ticking |
-| 10 | Golf With Friends | hook | x64 | yes | loaded | ManualDispatch ticking |
-| 11 | Hearts of Iron 4 | proxy | x64 | no | loaded | Paradox, Lua crash is game-specific |
-| 12 | Lethal Company | hook | x64 | yes | confirmed | Coordinator confirmed MP |
-| 13 | Moon Sweepers | hook | x64 | yes | confirmed | Relay player_joined received |
-| 14 | Necesse | hook | x64 | yes | loaded | Java (steamworks4j), 2GB loaded |
-| 15 | Noita | hook | x86 | no | loaded | Lua+SDL2, DisableGPAHook=1 + real AppID needed |
-| 16 | Phasmophobia | hook | x64 | yes | loaded | 17 matchmaking hooks, needs VR runtime |
-| 17 | Project Zomboid | proxy | x64 | yes | loaded | Java (Azul JVM 25) |
-| 18 | Ravenswatch | hook | x64 | yes | loaded | Deferred assembly loading |
-| 19 | REPO | hook | x64 | no | loaded | 12 hooks |
-| 20 | Risk of Rain 2 | hook | x64 | no | confirmed | Relay player_joined received |
-| 21 | RV There Yet | hook | x64 | yes | loaded | UE5, 17 matchmaking hooks |
-| 22 | Satisfactory | hook | x64 | yes | loaded | UE5, 1.4GB loaded |
-| 23 | Stardew Valley | hook | x64 | yes | confirmed | Coordinator confirmed relay MP |
-| 24 | Teardown | hook | x64 | yes | confirmed | Relay player_joined, RunCallbacks ticking |
-| 25 | Terraria | proxy | x86 | yes | loaded | .NET — requires DisableGPAHook=1 + DisableLLHooks=1 |
-| 26 | The Forest | hook | x64 | yes | confirmed | Coordinator confirmed MP |
-| 28 | Valheim | hook | x64 | yes | confirmed | Coordinator confirmed MP |
-| 29 | PlateUp | hook | x64 | no | loaded | Unity co-op, Goldberg, 8 proxy hooks, 992MB |
-| 30 | Stick Fight | hook | x64 | no | loaded | Unity PvP, Goldberg, 4 proxy hooks, RunCallbacks ticking |
-| 31 | Human Fall Flat | hook | x86 | no | loaded | FIXED R24! DisableGPAHook + real AppID + -no-vr, 1.77GB |
+These games have been tested with 2+ players and online play works:
+
+| # | Game | Mode | Arch | How confirmed |
+|---|------|------|------|---------------|
+| 1 | Bread and Fred | hook | x64 | Tested with 2 players |
+| 2 | Lethal Company | hook | x64 | Public lobby joinable |
+| 3 | Moon Sweepers | hook | x64 | Relay player_joined received |
+| 4 | Risk of Rain 2 | hook | x64 | Relay player_joined received |
+| 5 | Stardew Valley | hook | x64 | Relay MP + Spacewar invites |
+| 6 | Teardown | hook | x64 | Relay player_joined + RunCallbacks |
+| 7 | The Forest | hook | x64 | Public lobby joinable |
+| 8 | Valheim | hook | x64 | Server hosting works |
+
+## Patch Loads, Game Runs (MP not tested)
+
+Patch injects successfully and game reaches the menu. Multiplayer needs a second player to verify:
+
+| # | Game | Mode | Arch | Notes |
+|---|------|------|------|-------|
+| 9 | Barotrauma | hook | x64 | Goldberg detected, hooks installed |
+| 10 | Castle Crashers | dinput8 | x86 | dinput8 proxy, overlay works |
+| 11 | Core Keeper | hook | x64 | ManualDispatch ticking, 2 non-fatal NullRefs |
+| 12 | Deep Rock Galactic | hook | x64 | UE4, 8 proxy hooks |
+| 13 | Defilade | hook | x64 | Godot 4.7 |
+| 14 | Dome Keeper | hook | x64 | Godot |
+| 15 | Factorio | hook | x64 | Server-side ticket verification may block MP |
+| 16 | Gamble With Friends | hook | x64 | ManualDispatch ticking |
+| 17 | Golf With Your Friends | hook | x64 | ManualDispatch ticking |
+| 18 | Hearts of Iron 4 | proxy | x64 | Paradox, Lua crash is game-specific |
+| 19 | Human Fall Flat | hook | x86 | Needs DisableGPAHook=1 + `-no-vr` flag |
+| 20 | Necesse | hook | x64 | Java (steamworks4j) |
+| 21 | Noita | hook | x86 | Needs DisableGPAHook=1 + real AppID |
+| 22 | Phasmophobia | hook | x64 | 17 matchmaking hooks, needs VR runtime |
+| 23 | PlateUp | hook | x64 | Unity co-op, Goldberg, 8 proxy hooks |
+| 24 | Project Zomboid | proxy | x64 | Java (Azul JVM 25) |
+| 25 | Ravenswatch | hook | x64 | EOS proxy deployed |
+| 26 | R.E.P.O | hook | x64 | Photon auth bypass installed |
+| 27 | RV There Yet | hook | x64 | UE5, EOS (RedpointEOS) |
+| 28 | Satisfactory | hook | x64 | UE5, 1.4GB loaded |
+| 29 | Stick Fight | hook | x64 | Unity PvP, 4 proxy hooks |
+| 30 | Terraria | proxy | x86 | .NET, needs DisableGPAHook=1 + DisableLLHooks=1 |
 
 ## Init OK but Exits Quickly
 
@@ -59,25 +69,6 @@ Updated: 2026-12-23 (R24)
 | Palworld | hook | x64 | UE5+EOS crash | Patch loads but game crashes during EOS auth flow |
 | PEAK | — | x64 | Xbox GDK | Not a Steam game — uses Xbox GDK, incompatible |
 | Raft | hook | x64 | PlayFab blocked | Server rejects LoginWithCustomID — no client-side fix |
-
-## Not Part of Project
-
-These games were patched by the worker without being requested — not part of the test plan:
-- A Little To The Left
-- Yunyun Syndrome
-
-## Confirmed Multiplayer
-
-These games have confirmed working multiplayer (relay connection or coordinator verification):
-
-1. Moon Sweepers — relay player_joined
-2. Stardew Valley — relay MP confirmed
-3. Teardown — relay player_joined + RunCallbacks
-4. Bread and Fred — coordinator confirmed
-5. Lethal Company — coordinator confirmed
-6. The Forest — coordinator confirmed
-7. Valheim — coordinator confirmed
-8. Risk of Rain 2 — relay player_joined
 
 ## Known Blockers
 
