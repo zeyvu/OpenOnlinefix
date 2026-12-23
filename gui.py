@@ -760,7 +760,11 @@ class PatchBuilderApp:
 
         self.scan_btn = ttk.Button(btn_frame, text="Scan DLLs",
                                     command=self.scan_dlls)
-        self.scan_btn.pack(side="left")
+        self.scan_btn.pack(side="left", padx=(0, 8))
+
+        self.launch_btn = ttk.Button(btn_frame, text="Launch",
+                                      style="Launch.TButton", command=self.launch_game)
+        self.launch_btn.pack(side="left")
 
         cfg_btns = ttk.Frame(btn_frame)
         cfg_btns.pack(side="right")
@@ -829,6 +833,11 @@ class PatchBuilderApp:
                          font=("Segoe UI", 10, "bold"), padding=(16, 6))
         style.map("Restore.TButton",
                    background=[("active", "#eba0ac"), ("disabled", "#45475a")],
+                   foreground=[("disabled", "#6c7086")])
+        style.configure("Launch.TButton", background="#f9e2af", foreground="#1e1e2e",
+                         font=("Segoe UI", 10, "bold"), padding=(12, 6))
+        style.map("Launch.TButton",
+                   background=[("active", "#fab387"), ("disabled", "#45475a")],
                    foreground=[("disabled", "#6c7086")])
         style.configure("green.Horizontal.TProgressbar",
                          troughcolor="#313244", background="#a6e3a1")
@@ -1081,6 +1090,15 @@ class PatchBuilderApp:
 
         game_name = self.game_name.get().strip()
         if game_name:
+            db_entry = APPID_CACHE.get(game_name.lower())
+            if db_entry:
+                notes = db_entry[2] if len(db_entry) > 2 else ""
+                if "tested OK" in notes or "confirmed" in notes:
+                    self.log(f"  Status: CONFIRMED WORKING\n", "ok")
+                elif "incompatible" in notes:
+                    self.log(f"  Status: KNOWN ISSUES ({notes})\n", "warn")
+                else:
+                    self.log(f"  Status: Known game ({notes})\n", "info")
             self.log(f"  Searching Steam for \"{game_name}\"...\n", "dim")
             threading.Thread(target=self._auto_appid_search, args=(game_name, gen), daemon=True).start()
 
@@ -2238,9 +2256,16 @@ class PatchBuilderApp:
             relay_port = self.relay_port.get() if hasattr(self, 'relay_port') else "1337"
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
+            detection = getattr(self, '_detection_result', None)
+            is_dotnet_game = detection.get("is_dotnet", False) if detection else False
+            disable_gpa = "1" if is_dotnet_game else "0"
+            disable_ll = "1" if is_dotnet_game else "0"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
-            self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
+            if is_dotnet_game:
+                self.root.after(0, lambda: self.log(f"  OnlineFix.ini written (DisableGPAHook=1 for .NET)\n", "ok"))
+            else:
+                self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
 
             # Deploy RelayClient DLL (loaded via proxy import)
             relay_name = f"RelayClient{suffix}.dll"
@@ -2486,10 +2511,13 @@ class PatchBuilderApp:
             relay_port = self.relay_port.get() if hasattr(self, 'relay_port') else "1337"
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
+            detection = getattr(self, '_detection_result', None)
+            is_dotnet_game = detection.get("is_dotnet", False) if detection else False
+            disable_gpa = "1" if is_dotnet_game else "0"
+            disable_ll = "1" if is_dotnet_game else "0"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             # Deploy EOS proxy if game uses Epic Online Services
             eos_deployed = False
-            detection = getattr(self, '_detection_result', None)
             has_eos = detection.get("has_eos", False) if detection else False
             eos_sdk_path = detection.get("eos_sdk_path") if detection else None
             if not has_eos:
@@ -2677,6 +2705,28 @@ class PatchBuilderApp:
         else:
             self.log(f"all match {arch}\n", "ok")
             self.set_status(f"Scan: all OK ({arch})", "#a6e3a1")
+
+    # ===================== LAUNCH =====================
+
+    def launch_game(self):
+        game_dir = self.game_dir.get().strip()
+        exe_name = self.exe_name.get().strip()
+        if not game_dir or not exe_name:
+            messagebox.showerror("No Game", "Set Game Directory and Game EXE first.")
+            return
+        exe_path = Path(game_dir) / exe_name
+        if not exe_path.exists():
+            messagebox.showerror("Not Found", f"EXE not found: {exe_path}")
+            return
+        self.log(f"\nLaunching {exe_name}...\n", "info")
+        self.set_status("Launching...", "#f9e2af")
+        try:
+            subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent))
+            self.log(f"  Game started from {exe_path.parent}\n", "ok")
+            self.set_status("Game launched", "#a6e3a1")
+        except Exception as e:
+            self.log(f"  Launch failed: {e}\n", "err")
+            self.set_status("Launch failed", "#f38ba8")
 
     # ===================== RESTORE =====================
 
