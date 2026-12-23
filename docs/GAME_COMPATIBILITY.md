@@ -6,7 +6,7 @@ Updated: 2026-12-23 (R25)
 
 - **Total tested**: 36 games
 - **Multiplayer confirmed** (tested with 2+ players): 9 games
-- **Relay connected + matchmaking hooked** (strong MP indicators, needs 2nd player): 7 games
+- **Relay connected + matchmaking hooked** (strong MP indicators, needs 2nd player): 6 games
 - **Patch loads, game runs** (MP not yet tested): 15 games
 - **Exits after init**: 1 game
 - **Crashes / blocked**: 5 games
@@ -38,8 +38,7 @@ Patch loads, relay server connected, ISteamMatchmaking vtable patched. Strong in
 | 12 | Golf With Your Friends | hook | x64 | ISteamMatchmaking 17 hooks, ManualDispatch ticking (relay was disabled) |
 | 13 | Necesse | hook | x64 | Relay connected, ISteamMatchmaking 17 hooks, Java steamworks4j |
 | 14 | Project Zomboid | proxy | x64 | Relay connected, ISteamMatchmaking 17 hooks, Java Azul JVM |
-| 15 | R.E.P.O | hook | x64 | ISteamMatchmaking 17 hooks, ManualDispatch ticking (uses Photon) |
-| 16 | Terraria | proxy | x86 | Relay connected, ISteamMatchmaking 17 hooks, .NET DisableGPAHook |
+| 15 | Terraria | proxy | x86 | Relay connected, ISteamMatchmaking 17 hooks, .NET DisableGPAHook |
 
 ## Patch Loads, Game Runs (MP not tested)
 

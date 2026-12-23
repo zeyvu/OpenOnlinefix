@@ -123,7 +123,7 @@ Enabled=1
 
 ## Game Status (36 games tested)
 
-### ✅ Multiplayer confirmed (8 games)
+### ✅ Multiplayer confirmed (9 games)
 
 These games have been tested with 2+ players and online play works:
 
@@ -132,40 +132,47 @@ These games have been tested with 2+ players and online play works:
 | 1 | Bread and Fred | Hook | x64 | Tested with 2 players |
 | 2 | Lethal Company | Hook | x64 | Public lobby joinable |
 | 3 | Moon Sweepers | Hook | x64 | Relay player_joined received |
-| 4 | Risk of Rain 2 | Hook | x64 | Relay player_joined received |
-| 5 | Stardew Valley | Hook | x64 | Relay MP + Spacewar invites |
-| 6 | Teardown | Hook | x64 | Relay player_joined + RunCallbacks |
-| 7 | The Forest | Hook | x64 | Public lobby joinable |
-| 8 | Valheim | Hook | x64 | Server hosting works |
+| 4 | R.E.P.O | Hook | x64 | Online play confirmed (Photon bypass) |
+| 5 | Risk of Rain 2 | Hook | x64 | Relay player_joined received |
+| 6 | Stardew Valley | Hook | x64 | Relay MP + Spacewar invites |
+| 7 | Teardown | Hook | x64 | Relay player_joined + RunCallbacks |
+| 8 | The Forest | Hook | x64 | Public lobby joinable |
+| 9 | Valheim | Hook | x64 | Server hosting works |
 
-### 🔧 Patch loads, game runs (22 games)
+### 🟡 Relay connected + matchmaking hooked (6 games)
 
-Patch injects successfully and the game runs to menu. Multiplayer NOT yet tested — these need a second player to verify:
+R25 verified: relay server connected, ISteamMatchmaking vtable patched (17 hooks). Very likely to work with a second player:
+
+| # | Game | Mode | Arch | R25 findings |
+|---|------|------|------|--------------|
+| 10 | Deep Rock Galactic | Hook | x64 | Relay connected, heartbeat_ack |
+| 11 | Gamble With Friends | Hook | x64 | Relay connected, player_joined |
+| 12 | Golf With Your Friends | Hook | x64 | 17 matchmaking hooks, ManualDispatch ticking |
+| 13 | Necesse | Hook | x64 | Relay connected, Java steamworks4j |
+| 14 | Project Zomboid | Proxy | x64 | Relay connected, Java Azul JVM |
+| 15 | Terraria | Proxy | x86 | Relay connected, .NET DisableGPAHook fix |
+
+### 🔧 Patch loads, game runs (15 games)
+
+Patch loads and game runs to menu. No matchmaking activity observed on startup — needs manual testing:
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
-| 9 | Barotrauma | Hook | x64 | Goldberg detected, hooks installed |
-| 10 | Castle Crashers | dinput8 | x86 | dinput8 proxy, overlay works |
-| 11 | Core Keeper | Hook | x64 | ManualDispatch ticking, 2 non-fatal NullRefs |
-| 12 | Deep Rock Galactic | Hook | x64 | UE4, 8 proxy hooks |
-| 13 | Defilade | Hook | x64 | Godot 4.7 |
-| 14 | Dome Keeper | Hook | x64 | Godot |
-| 15 | Factorio | Hook | x64 | Server-side ticket verification may block MP |
-| 16 | Gamble With Friends | Hook | x64 | ManualDispatch ticking |
-| 17 | Golf With Your Friends | Hook | x64 | ManualDispatch ticking |
-| 18 | Hearts of Iron 4 | Proxy | x64 | Paradox, Lua crash is game-specific |
-| 19 | Human Fall Flat | Hook | x86 | Needs DisableGPAHook=1 + `-no-vr` flag |
-| 20 | Necesse | Hook | x64 | Java (steamworks4j) |
-| 21 | Noita | Hook | x86 | Needs DisableGPAHook=1 + real AppID |
-| 22 | Phasmophobia | Hook | x64 | 17 matchmaking hooks, needs VR runtime |
-| 23 | PlateUp | Hook | x64 | Unity, Goldberg detected, relay loaded |
-| 24 | Project Zomboid | Proxy | x64 | Java (Azul JVM 25) |
-| 25 | Ravenswatch | Hook | x64 | EOS proxy deployed |
-| 26 | R.E.P.O | Hook | x64 | Photon auth bypass installed |
-| 27 | RV There Yet | Hook | x64 | UE5, EOS (RedpointEOS) |
-| 28 | Satisfactory | Hook | x64 | UE5, 1.4GB loaded |
-| 29 | Stick Fight | Hook | x64 | Unity, 4 proxy hooks |
-| 30 | Terraria | Proxy | x86 | .NET, needs DisableGPAHook=1 + DisableLLHooks=1 |
+| 16 | Barotrauma | Hook | x64 | Relay pump active, no matchmaking yet |
+| 17 | Castle Crashers | dinput8 | x86 | dinput8 proxy, exits after init |
+| 18 | Core Keeper | Hook | x64 | 8 hooks loaded, no RunCallbacks ticks |
+| 19 | Defilade | Hook | x64 | Godot, relay waiting for pump |
+| 20 | Dome Keeper | Hook | x64 | Godot, may be single-player focused |
+| 21 | Factorio | Hook | x64 | Server-side ticket verification may block MP |
+| 22 | Hearts of Iron 4 | Proxy | x64 | Paradox, Lua crash is game-specific |
+| 23 | Human Fall Flat | Hook | x86 | Needs DisableGPAHook=1 + `-no-vr` flag |
+| 24 | Noita | Hook | x86 | Needs DisableGPAHook=1 + real AppID |
+| 25 | Phasmophobia | Hook | x64 | 17 matchmaking hooks, needs VR runtime |
+| 26 | PlateUp | Hook | x64 | 8 proxy hooks, no matchmaking on startup |
+| 27 | Ravenswatch | Hook | x64 | EOS proxy deployed |
+| 28 | RV There Yet | Hook | x64 | UE5, EOS (RedpointEOS) |
+| 29 | Satisfactory | Hook | x64 | UE5, 1.4GB loaded |
+| 30 | Stick Fight | Hook | x64 | 4 proxy hooks, RunCallbacks ticking |
 
 ### 🔧 Exits after init (1 game)
 

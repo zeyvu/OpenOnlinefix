@@ -2270,12 +2270,21 @@ class PatchBuilderApp:
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
             detection = getattr(self, '_detection_result', None)
+<<<<<<< Updated upstream
             is_dotnet_game = detection.get("is_dotnet", False) if detection else False
             disable_gpa = "1" if is_dotnet_game else "0"
             disable_ll = "1" if is_dotnet_game else "0"
             ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
             if is_dotnet_game:
+=======
+            is_dotnet = detection.get("is_dotnet", False) if detection else False
+            disable_gpa = "1" if is_dotnet else "0"
+            disable_ll = "1" if is_dotnet else "0"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
+            (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
+            if is_dotnet:
+>>>>>>> Stashed changes
                 self.root.after(0, lambda: self.log(f"  OnlineFix.ini written (DisableGPAHook=1 for .NET)\n", "ok"))
             else:
                 self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
@@ -2524,10 +2533,16 @@ class PatchBuilderApp:
             relay_port = self.relay_port.get() if hasattr(self, 'relay_port') else "1337"
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
+<<<<<<< Updated upstream
             detection = getattr(self, '_detection_result', None)
             is_dotnet_game = detection.get("is_dotnet", False) if detection else False
             disable_gpa = "1" if is_dotnet_game else "0"
             disable_ll = "1" if is_dotnet_game else "0"
+=======
+            is_dotnet = detection.get("is_dotnet", False) if detection else False
+            disable_gpa = "1" if is_dotnet else "0"
+            disable_ll = "1" if is_dotnet else "0"
+>>>>>>> Stashed changes
             ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             # Deploy EOS proxy if game uses Epic Online Services
             eos_deployed = False
