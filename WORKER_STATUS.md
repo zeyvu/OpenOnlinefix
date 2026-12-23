@@ -1,6 +1,16 @@
 # Worker Status
 Last updated: 2026-12-23
 
+## Round 28
+- Re-patched 8 games after Goldberg detection fix (export count -> file size)
+- **All 8 games now correctly detect REAL VALVE** (was: falsely detected as Goldberg)
+- Hook counts: 7-8 proxy -> 23-32 full hooks on all games
+- **6 of 8 relay connected**: Castle Crashers, Moving Out 2, PlateUp, Core Keeper, Dome Keeper, Defilade
+- **3 games now running to main menu**: Dome Keeper (1.1GB), Defilade (2.8GB), HFF (1.5GB w/ DisableGPAHook)
+- **2 segfault in hook mode**: PlateUp, Core Keeper (Unity IL2CPP)
+- **3 exit before ticking**: Castle Crashers, Overcooked 1, Moving Out 2
+- Results in docs/R28_RESULTS.md
+
 ## Round 27
 - Tested 11 untested games, results in docs/R27_RESULTS.md
 - **RELAY CONNECTED (7 games)**: Bread and Fred, Cuphead, DRG, Phasmophobia, Ravenswatch, Risk of Rain 2, RV There Yet
