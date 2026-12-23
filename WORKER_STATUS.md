@@ -673,7 +673,7 @@ Status: done
 - Has DedicatedServer.exe
 - Deployed: hook mode + relay enabled
 
-### Dome Keeper (C:\Games\dunekeeper)
+### Dome Keeper (C:\Games\domekeeper)
 - Godot engine (domekeeper.pck)
 - x64, PlayFab NATIVE (not managed!) + Steam
 - PlayFab DLLs: PlayFabCore.Win32 (88 exports), PlayFabServices.Win32 (535 exports), PlayFabMultiplayerWin (72 exports), PartyWin (157 exports)

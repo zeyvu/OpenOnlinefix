@@ -393,6 +393,8 @@ def detect_injection_method(exe_path, game_dir):
                 has_photon = True
             if fl == "easyanticheat_x64.dll" or fl == "easyanticheat_x86.dll" or fl == "easyanticheat.dll":
                 has_eac = True
+            if fl == "easyanticheat_eos_setup.exe" or fl == "easyanticheat_setup.exe":
+                has_eac = True
             if fl == "beclient_x64.dll" or fl == "beclient.dll":
                 has_battleye = True
             if fl == "csteamworks.dll":
@@ -471,6 +473,7 @@ def detect_injection_method(exe_path, game_dir):
         "has_playfab": has_playfab,
         "has_photon": has_photon,
         "has_eac": has_eac,
+        "eac_bypassable": has_eac and any(game_dir.rglob("*-Win64-Shipping.exe")) or any(game_dir.rglob("*-Win32-Shipping.exe")),
         "has_battleye": has_battleye,
         "has_denuvo": has_denuvo,
         "has_csteamworks": has_csteamworks,
@@ -1002,7 +1005,10 @@ class PatchBuilderApp:
             if info.get("has_playfab"):
                 self.log(f"    PlayFab: server-side auth may block online multiplayer\n", "dim")
             if info.get("has_eac"):
-                self.log(f"    EAC: Easy Anti-Cheat detected — online may not work\n", "dim")
+                if info.get("eac_bypassable"):
+                    self.log(f"    EAC: Easy Anti-Cheat detected — BYPASSABLE (launcher replacement)\n", "warn")
+                else:
+                    self.log(f"    EAC: Easy Anti-Cheat detected — online may not work\n", "dim")
             if info.get("has_battleye"):
                 self.log(f"    BattlEye: anti-cheat detected — online may not work\n", "dim")
             if info.get("has_denuvo"):

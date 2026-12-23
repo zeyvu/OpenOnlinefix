@@ -13,7 +13,7 @@ Generated: 2026-12-23
 | 5 | corekeeper | CoreKeeper.exe | x64 | Goldberg | YES | — |
 | 6 | deeprockgalactic | FSD.exe | x64 | Goldberg | YES | YES |
 | 7 | defilade | Defilade.exe | x64 | Goldberg | YES | YES |
-| 8 | dunekeeper | domekeeper.exe | x64 | Goldberg | YES | — |
+| 8 | domekeeper | domekeeper.exe | x64 | Goldberg | YES | — |
 | 9 | factorio | factorio.exe | x64 | Goldberg | YES | YES |
 | 10 | gamblewithyourfriends | Gamble With Your Friends.exe | x64 | Goldberg | YES | — |
 | 11 | golfwithyourfriends | Golf With Your Friends.exe | x64 | Goldberg | YES | — |
@@ -23,8 +23,8 @@ Generated: 2026-12-23
 | 15 | moonsweepers | MoonSweepers.exe | x64 | Goldberg | YES | YES |
 | 16 | necesse | Necesse.exe | x64 | None | YES | — |
 | 17 | noita | noita.exe | x86 | Goldberg | YES | — |
-| 18 | overcooked2 | Overcooked.exe | x86 | Goldberg | YES | — |
-| 19 | paalworld | Palworld.exe | x64 | Goldberg | YES | — |
+| 18 | overcooked | Overcooked.exe | x86 | Goldberg | YES | — |
+| 19 | palworld | Palworld.exe | x64 | Goldberg | YES | — |
 | 20 | peak | PEAK.exe | x64 | Goldberg | YES | YES |
 | 21 | phasmophobia | Phasmophobia.exe | x64 | Goldberg | YES | — |
 | 22 | projectzomboid | ProjectZomboid64.exe | x64 | Goldberg | YES | YES |
@@ -64,7 +64,7 @@ Generated: 2026-12-23
 
 | Game | Arch | Notes |
 |------|------|-------|
-| paalworld (Palworld) | x64 | Large UE5 game, Steam + EOS, worth patching |
+| palworld (Palworld) | x64 | Large UE5 game, Steam + EOS, worth patching |
 | rvthereyet (RV There Yet) | x64 | UE5 + EOS, was deployed R2 but config not in game dir |
 | satisfactory | x64 | UE5 + EOS, deployed R13 but config may need fixing |
 | A Little To The Left | x64 | Puzzle/casual, limited MP value |
