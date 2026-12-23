@@ -1,94 +1,167 @@
-# Worker Task R29 — Re-patch 8 broken games + test Payday 2
+# Worker Task R30 — Full EAC+EOS+Steam patch on Bodycam and Rust
 
 ## DO NOT MODIFY: gui.py, README.md
 
 ## Context
-Critical bug was found and fixed: Goldberg detection used export count >500, but real
-Valve steam_api DLLs have 690-1096 exports. ALL 8 "broken" games were falsely entering
-proxy mode (only 7-8 callback hooks) instead of full hook mode (23-32 hooks).
+We have ALL three bypass components ready:
+1. EAC launcher bypass (build_eac_bypass.py) — replaces launcher with stub
+2. EOS SDK proxy (build_eos_proxy.py) — stubs anti-cheat, forwards real SDK
+3. OnlineFix DLLs (build_onlinefix.py) — Steam API hooks for Spacewar
 
-Fix: build_onlinefix.py now uses DLL file size >2MB (Goldberg is 5-13MB, Valve is <500KB).
+Both Bodycam and Rust have EAC + EOS + Steam. Deploy all three.
 
-**IMPORTANT**: Folder names changed:
-- `dunekeeper` → `domekeeper`
-- `overcooked2` → `overcooked`  
-- `paalworld` → `palworld`
-
-## Step 1: Pull latest and rebuild
+## Step 0: Pull latest
 
 ```
 cd D:\ooo\decompiled\python_reconstruction
 git pull origin main
-python build_onlinefix.py
 ```
 
-This rebuilds OnlineFix64.dll and OnlineFix.dll with the fixed Goldberg detection.
+## Step 1: Build ALL DLLs
 
-## Step 2: Re-patch these 8 games
+```
+python build_onlinefix.py
+python build_onlinefix.py --x86
+python build_eos_proxy.py
+```
 
-For EACH game:
-1. Kill game process if running
-2. Delete old: OnlineFix.ini, OnlineFix64.dll/OnlineFix.dll, dlllist.txt, steam_appid.txt
-3. Copy fresh built DLLs + winmm.dll proxy
-4. Create OnlineFix.ini with FakeAppId=480, Relay Enabled=1, Server=127.0.0.1
-5. Launch game, check onlinefix.log
-6. Verify log says "REAL VALVE" (NOT "Goldberg steam_api detected")
-7. Verify hook count is 20+ (NOT 7-8)
+This gives you:
+- build/OnlineFix64.dll (x64 Steam hook)
+- build/OnlineFix.dll (x86 Steam hook)
+- build/winmm_x64.dll and build/winmm_x86.dll
+- build/EOSSDK-Win64-Shipping.dll (245KB EOS proxy)
 
-### Game list:
+## Step 2: Deploy EAC bypass on Bodycam
 
-1. **Castle Crashers** — `C:\Games\castlecrashers\steamapps\common\Castle_Crashers`
-   - x86 game, needs OnlineFix.dll (32-bit), steam_api.dll = 268KB real Valve
-   - Uses dinput8.dll proxy (not winmm)
+Bodycam already has our old patch AND the real OnlineFix's EAC bypass. Check current state:
 
-2. **Overcooked 1** — `C:\Games\overcooked\steamapps\common\Overcooked`
-   - x86 game, steam_api.dll = 182KB real Valve
-   - FakeAppId=480 (was wrongly 448510), Relay Enabled=1
+```
+Game dir: C:\Games\bodycam\steamapps\common\Bodycam
+```
 
-3. **Moving Out 2** — `C:\Games\movingout2\steamapps\common\Moving_Out_2`
-   - x64, steam_api64.dll in mo2_Data/Plugins/x86_64/ = 259KB real Valve
-   - FakeAppId=480 (was wrongly 1641700)
+1. Check if Bodycam.exe is already a stub (small, <500KB = already bypassed)
+2. Check if Bodycam.of exists (original launcher backup)
+3. If NOT already bypassed, run:
+   ```
+   python build_eac_bypass.py --game-dir "C:\Games\bodycam\steamapps\common\Bodycam"
+   ```
+4. Verify launch_data.of contains: `Bodycam\Binaries\Win64\Bodycam-Win64-Shipping.exe`
+5. Update OnlineFix.ini:
+   ```ini
+   [Main]
+   RealAppId=2406770
+   FakeAppId=480
+   
+   [Interfaces]
+   Apps=1
+   User=1
+   Utils=1
+   Storage=1
+   UserStats=1
+   Friends=1
+   
+   [EOSAuthWrapper]
+   DeviceIdAuth=1
+   ```
+6. Copy fresh OnlineFix64.dll to both:
+   - `C:\Games\bodycam\steamapps\common\Bodycam\` (root, for winmm proxy)
+   - `C:\Games\bodycam\steamapps\common\Bodycam\Bodycam\Binaries\Win64\` (game exe dir)
+7. Deploy EOS proxy:
+   - The real EOSSDK is at: `Engine\Binaries\Win64\EOSSDK-Win64-Shipping.dll` (18.5MB)
+   - If `EOSSDK-Win64-Shipping_o.dll` already exists (backup), skip backup
+   - Otherwise: copy original to `EOSSDK-Win64-Shipping_o.dll`
+   - Copy `build/EOSSDK-Win64-Shipping.dll` (245KB proxy) over the original
+   - OR run: `python build_eos_proxy.py --game-dir "C:\Games\bodycam\steamapps\common\Bodycam" --deploy`
+8. Ensure dlllist.txt contains `OnlineFix64.dll`
+9. Ensure steam_appid.txt contains `480`
+10. Launch Bodycam.exe — check if game starts without EAC error
+11. Check onlinefix.log AND eos_proxy.log for detection results
+12. eos_proxy.log should show: "EOS Proxy loaded", "Resolved forwarded exports",
+    "EOS_Platform_Create intercepted", "GetAntiCheatClientInterface -> fake handle"
 
-4. **PlateUp** — `C:\Games\plateup\steamapps\common\PlateUp\PlateUp`
-   - x64, steam_api64.dll in PlateUp_Data/Plugins/x86_64/ = 257KB real Valve
+## Step 3: Deploy EAC bypass + Steam hook on Rust
 
-5. **Core Keeper** — `C:\Games\corekeeper\steamapps\common\Core_Keeper`
-   - x64, steam_api64.dll in CoreKeeper_Data/Plugins/x86_64/ = 291KB real Valve
+```
+Game dir: C:\Games\rust\steamapps\common\Rust
+```
 
-6. **Dome Keeper** — `C:\Games\domekeeper\steamapps\common\Dome_Keeper`
-   - x64, steam_api64.dll = 312KB real Valve
+Rust structure:
+- Rust.exe (3.8MB) = EAC launcher → needs replacement
+- RustClient.exe (600KB) = real game (Unity IL2CPP)
+- RustClient_Data/Plugins/x86_64/steam_api64.dll = 312KB REAL VALVE
+- RustClient_Data/Plugins/x86_64/EOSSDK-Win64-Shipping.dll = 18.6MB real EOS
+- Rust.exe imports winmm.dll → hook mode works
 
-7. **Defilade** — `C:\Games\defilade\steamapps\common\Defilade`
-   - x64, steam_api64.dll = 312KB real Valve
+### Deploy steps:
 
-8. **Human Fall Flat** — `C:\Games\humanfallflat\steamapps\common\Human_Fall_Flat`
-   - x86, steam_api.dll in Human_Data/Plugins/ = 220KB real Valve
-   - FakeAppId=480 (was wrongly 477160)
-   - DisableGPAHook=0, DisableLLHooks=0 (not .NET, was wrongly set)
+1. Run EAC bypass:
+   ```
+   python build_eac_bypass.py --game-dir "C:\Games\rust\steamapps\common\Rust"
+   ```
+   This will:
+   - Backup Rust.exe → Rust.of (3.8MB)
+   - Write launch_data.of with "RustClient.exe"
+   - Build and deploy 112KB stub as Rust.exe
 
-## Step 3: Patch Payday 2 (new game)
+2. Deploy Steam hook in game ROOT (where Rust.exe is):
+   - Copy build/winmm_x64.dll → `winmm.dll` (but check: Rust.exe is now our x86 stub!)
+   
+   **IMPORTANT**: The winmm.dll proxy needs to be loaded by the REAL game exe.
+   Since RustClient.exe imports from UnityPlayer.dll (not winmm), we need to put
+   the hook where it can be found. Check RustClient.exe imports for a suitable proxy DLL.
+   
+   Alternative: put winmm.dll in the game root since Rust.exe (our stub) will start
+   RustClient.exe from the same directory, and Windows DLL search order will find it.
 
-`C:\Games\payday2\steamapps\common\PAYDAY 2` (or similar)
+3. Copy OnlineFix64.dll to game root
+4. Create dlllist.txt with `OnlineFix64.dll`
+5. Create steam_appid.txt with `480`
+6. Deploy EOS proxy:
+   - Real EOSSDK at: `RustClient_Data\Plugins\x86_64\EOSSDK-Win64-Shipping.dll` (18.6MB)
+   - Copy original to `EOSSDK-Win64-Shipping_o.dll` (backup)
+   - Copy `build/EOSSDK-Win64-Shipping.dll` (245KB proxy) over original
+   - OR run: `python build_eos_proxy.py --game-dir "C:\Games\rust\steamapps\common\Rust" --deploy`
 
-1. Scan the game exe — find architecture, imports, steam_api DLL location
-2. Check if winmm.dll is imported (for hook proxy)
-3. Deploy OnlineFix patch with FakeAppId=480
-4. Launch and test — Payday 2 uses Crime.NET for matchmaking (Steam P2P)
-5. Check if you can see/create a lobby
+7. Create OnlineFix.ini in game root:
+   ```ini
+   [Main]
+   RealAppId=252490
+   FakeAppId=480
+   
+   [Interfaces]
+   Apps=1
+   User=1
+   Utils=1
+   Storage=1
+   UserStats=1
+   Friends=1
+   UGC=1
+   
+   [EOSAuthWrapper]
+   DeviceIdAuth=1
+   ```
+
+8. Launch Rust.exe (our stub)
+9. Check if RustClient.exe starts
+10. Check onlinefix.log — should show REAL VALVE detection, hook mode
+11. Check eos_proxy.log — should show EOS proxy loaded, anti-cheat stubbed
+12. Check if game reaches main menu (even if it can't connect to servers — that's ok)
+
+## Expected results:
+- Bodycam: Should launch with EAC bypassed AND EOS anti-cheat stubbed
+- Rust: Should launch via our stub, EOS anti-cheat stubbed, may not connect to servers
+- Both: Check eos_proxy.log for "fake handle" and "success" on anti-cheat calls
 
 ## For each game, report:
-- Detection result: "REAL VALVE" or "Goldberg"
-- Hook count from log
-- Does game reach main menu?
-- Can you navigate to multiplayer?
-- Can you create/see a lobby?
+- Did the EAC bypass work? (game exe started without EAC error)
+- What does onlinefix.log show? (REAL VALVE? hook count?)
+- Did the game reach main menu?
+- Any error messages?
 
 ## Output
-Write results to `docs/R29_RESULTS.md`
-Commit with prefix "R29:"
+Write results to `docs/R30_RESULTS.md`
+Commit with prefix "R30:"
 
 ## Rules
-- Do NOT modify gui.py (coordinator-owned)
-- Do NOT modify README.md (coordinator-owned)
-- Test one game at a time, kill process after testing
-- Always use FakeAppId=480 (Spacewar)
+- Do NOT modify gui.py, README.md, build_eac_bypass.py, build_onlinefix.py
+- These are coordinator-owned files
