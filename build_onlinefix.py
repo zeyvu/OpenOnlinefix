@@ -3072,6 +3072,10 @@ static HMODULE try_load_steam_api_fallback(void) {{
         FindClose(hFind);
         r = LoadLibraryA(path);
         if (r) {{ dlog("Fallback loaded %s from Unity Plugins", STEAMAPI_DLL); return r; }}
+        // Also try Plugins/ without arch subfolder (some Unity games put it there)
+        snprintf(path, MAX_PATH, "%s\\\\%s\\\\Plugins\\\\" STEAMAPI_DLL, dir, fd.cFileName);
+        r = LoadLibraryA(path);
+        if (r) {{ dlog("Fallback loaded %s from Unity Plugins (no arch subfolder)", STEAMAPI_DLL); return r; }}
     }}
 
     return NULL;
