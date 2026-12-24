@@ -123,6 +123,8 @@ Enabled=1
 
 ## Game Status (23 verified working)
 
+All patching decisions are **fully scan-based** — the tool detects injection method, proxy DLL, engine type, and all settings by scanning game files. No hardcoded game lists needed.
+
 ### ✅ MP confirmed (2 players tested) — 4 games
 
 | # | Game | Mode | Arch |
@@ -130,40 +132,41 @@ Enabled=1
 | 1 | Lethal Company | Hook | x64 |
 | 2 | Stardew Valley | Hook | x64 |
 | 3 | Gamble With Friends | Hook | x64 |
-| 4 | Necesse | Hook | x64 |
+| 4 | Necesse | Proxy | x64 |
 
 ### 🟢 Lobby works (host + Shift+Tab verified) — 19 games
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
-| 5 | Teardown | Hook | x64 | StubDRM bypass |
-| 6 | The Forest | Proxy | x64 | Old steam_api |
-| 7 | Valheim | Hook | x64 | |
-| 8 | R.E.P.O | Hook | x64 | |
-| 9 | Project Zomboid | Hook | x64 | |
-| 10 | Stick Fight | Proxy | x64 | Old steam_api, Unity Plugins path |
-| 11 | Bread & Fred | Hook | x64 | EOS proxy needed for multiplayer |
+| 5 | Teardown | Hook | x64 | SteamStub DRM bypass |
+| 6 | The Forest | Proxy | x64 | Unity Mono, old steam_api |
+| 7 | Valheim | Hook | x64 | Unity Mono |
+| 8 | R.E.P.O | Hook | x64 | Unity Mono |
+| 9 | Project Zomboid | Proxy | x64 | Java game |
+| 10 | Stick Fight | Proxy | x64 | Old steam_api |
+| 11 | Bread & Fred | Proxy | x86 | Old steam_api, EOS |
 | 12 | Cuphead | Proxy | x64 | Old steam_api |
 | 13 | Moon Sweepers | Hook | x64 | |
-| 14 | Core Keeper | Hook | x64 | Unity Mono, uses family-share license |
-| 15 | Dome Keeper | Hook | x64 | Godot, DelayFakeAppId=1 |
-| 16 | PlateUp | Hook | x64 | Unity Mono, DelayFakeAppId=1 |
-| 17 | Ravenswatch | Hook | x64 | Custom engine, StubDRM + EOS |
-| 18 | Risk of Rain 2 | Hook | x64 | Unity Mono, DelayFakeAppId=1, no Shift+Tab |
-| 19 | RV There Yet | Hook | x64 | UE5, RedpointEOS, DelayFakeAppId=1 |
-| 20 | Satisfactory | Hook (version.dll) | x64 | UE5, EOS proxy, DelayFakeAppId=1, MP confirmed |
-| 21 | Defilade | Hook | x64 | Godot 4.7, DelayFakeAppId=1, can join servers |
-| 22 | Deep Rock Galactic | Hook | x64 | UE4, DisableLLHooks=1, SpoofGetAppID=0 |
-| 23 | Bodycam | Hook | x64 | UE5, EOS proxy, EAC bypass via shipping exe |
+| 14 | Core Keeper | Hook | x64 | Unity Mono |
+| 15 | Dome Keeper | Hook | x64 | Godot |
+| 16 | PlateUp | Hook | x64 | Unity Mono |
+| 17 | Ravenswatch | Hook | x64 | SteamStub, EOS |
+| 18 | Risk of Rain 2 | Proxy | x64 | Unity Mono, EOS |
+| 19 | RV There Yet | Hook (version.dll) | x64 | UE5, EOS |
+| 20 | Satisfactory | Hook (version.dll) | x64 | UE5, EOS |
+| 21 | Defilade | Hook | x64 | Godot 4.7 |
+| 22 | Deep Rock Galactic | Hook | x64 | UE4, DisableLLHooks=1 |
+| 23 | Bodycam | Hook | x64 | UE5, EOS proxy, EAC bypass |
 
 ### 🔴 Blocked — server-side auth validates Steam tickets
 
 | Game | Arch | Issue |
 |------|------|-------|
-| Phasmophobia | x64 | Unity Cloud auth rejects Spacewar token server-side |
-| PEAK | x64 | Photon server-side auth — original OnlineFix is for MS Store version, not Steam |
-| Raft | x64 | PlayFab server-side auth rejects Spacewar tickets (partially working, timing issue) |
+| Phasmophobia | x64 | Unity Cloud auth rejects Spacewar token server-side, crashes on IL2CPP |
+| PEAK | x64 | Original OnlineFix is for MS Store version (GDK/Xbox auth), not Steam. Steam version uses Photon server-side auth |
+| Raft | x64 | PlayFab server-side auth rejects Spacewar tickets |
 | Payday 2 | x64 | version.dll proxy loads, needs further testing |
+| Rust | x64 | Server-side auth (EAC + Steam ticket validation) |
 
 ### 🔴 Not working — client-side issues
 
@@ -175,12 +178,22 @@ Enabled=1
 | Moving Out 2 | x64 | Game exits without ever calling SteamAPI_Init |
 | Noita | x86 | Doesn't open with patch applied |
 
+### 🟡 Patched but untested
+
+| Game | Arch | Notes |
+|------|------|-------|
+| Barotrauma | x64 | Has patch residues, status unknown |
+| Factorio | x64 | Has patch residues, status unknown |
+| Meccha Chameleon | x64 | Has patch residues, status unknown |
+| Terraria | x86 | Has patch residues, status unknown |
+| Golf With Your Friends | x64 | Has patch residues, status unknown |
+
 ### 🟡 Untested
 
-| Game | Arch | Issue |
+| Game | Arch | Notes |
 |------|------|-------|
-| Palworld | x64 | UE5 + SteamStub + EOS, untested |
-| Hearts of Iron IV | x64 | Not installed (empty directory) |
+| Palworld | x64 | UE5 + SteamStub + EOS, likely needs server-side auth |
+| Hearts of Iron IV | x64 | Paradox Clausewitz engine |
 
 ## Third-Party Backend Support
 
@@ -195,12 +208,29 @@ Beyond Steam API hooks, OpenOnlineFix includes proxy DLLs for games that use thi
 | **Unity 6** (System.Native) | `System.Native.dll` (POSIX-to-Win32 stub) | Working | Core Keeper |
 | **Unity Auth** (Unity Cloud) | `winhttp.dll` proxy (92 exports) | Skeleton | Phasmophobia |
 
+## Auto-Detection (Scan-Based)
+
+The tool scans game files to decide everything automatically — no hardcoded game lists:
+
+| Detection | How | Result |
+|-----------|-----|--------|
+| **Hook vs Proxy** | PE imports (steam_api64.dll → hook, steam_api.dll → proxy) | Injection method |
+| **Proxy DLL** | Which DLL the exe imports (winmm, version, dinput8) | Loader DLL |
+| **DelayFakeAppId** | Detects Godot (.pck), UE4/UE5 (Shipping exe), Unity Mono (MonoBleedingEdge/) | Startup timing |
+| **DisableLLHooks** | UE4/UE5 detection | LoadLibrary hook bypass |
+| **Java games** | Detects .jar files → forces proxy mode | Method override |
+| **Old steam_api** | Detects 32-bit steam_api.dll → forces proxy mode | Method override |
+| **EOS SDK** | Finds EOSSDK-Win64-Shipping.dll | EOS proxy needed |
+| **SteamStub DRM** | PE header analysis | DRM bypass needed |
+| **Architecture** | PE header (x86/x64) | DLL selection |
+
 ## Patching Patterns
 
-- **Hook Mode (winmm.dll)**: Default for most games. Loads OnlineFix via dlllist.txt chain.
-- **Proxy Mode**: For .NET games or when hook mode fails. Replaces steam_api DLL directly.
+- **Hook Mode (winmm.dll/version.dll)**: Default for most games. Loads OnlineFix via dlllist.txt chain.
+- **Proxy Mode**: For Java, old steam_api, or .NET games. Replaces steam_api DLL directly.
 - **StubDRM**: For games with Steamstub DRM protection. Bypasses integrity checks.
-- **DelayFakeAppId**: For Unity Mono games that check AppID before our hooks are ready.
+- **DelayFakeAppId**: For UE4/UE5, Unity Mono, and Godot games that check AppID before hooks are ready.
+- **DisableLLHooks**: For UE4/UE5 games where LoadLibrary hooks conflict with GameOverlayRenderer64.
 - **PE Import Patching**: For games that don't naturally load winmm.dll.
 - **ManualDispatch**: For modern Steamworks.NET games using SteamAPI_ManualDispatch_*.
 
