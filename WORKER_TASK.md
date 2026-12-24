@@ -1,40 +1,95 @@
-# Worker Task: Patch and Test Palworld + Rust
+# Worker Task: Clean Re-patch 6 Games with Old/Broken Patches
 
 ## Context
 
 Project: `D:\ooo\decompiled\python_reconstruction`
 GitHub: https://github.com/zeyvu/OpenOnlinefix
 
-We have 23 working games using our scan-based autopatch tool. The tool auto-detects injection method, proxy DLL, engine type, and all settings by scanning game files — no hardcoded lists. Both Palworld and Rust are clean (never patched). HIGH probability both are blocked by server-side auth, but we need to confirm.
+We have 23 verified working games. These 6 games have OLD patches from previous sessions that are outdated or bugged. Your job is to **clean them all out** and **re-patch from scratch** using the current GUI tool, then verify multiplayer works on each one.
+
+The tool is fully scan-based now — it auto-detects injection method, proxy DLL, engine type, DelayFakeAppId, DisableLLHooks, everything. Just point it at the game folder.
 
 **DO NOT TOUCH THE 23 WORKING GAMES OR THEIR FILES.**
 
-## Games to Test
+## The 6 Games
 
-### 1. Palworld (AppID 1623730)
+### 1. Barotrauma (AppID 602960)
+- **Path**: `C:\Games\barotrauma\steamapps\common\Barotrauma`
+- **Engine**: Custom (FarseerPhysics / Lidgren networking)
+- **Old patch**: Hook mode (winmm + OnlineFix64 + steam_api64_o.dll proxy backup)
+- **Old log showed**: Hooks loaded, relay connected, but MP never confirmed
+- **What to do**: Clean ALL old patch files, re-patch fresh, test multiplayer (host a submarine, verify lobby)
+
+### 2. Golf With Your Friends (AppID 431240)
+- **Path**: `C:\Games\golfwithyourfriends\steamapps\common\Golf_With_Your_Friends`
+- **Engine**: Unity (x64)
+- **Old patch**: Hook mode (winmm + OnlineFix64), steam_api64.dll in Unity Plugins subfolder
+- **Old log showed**: Full vtable patching working (matchmaking + P2P), AppID shows 480
+- **What to do**: Clean old files, re-patch fresh, test multiplayer (host a game, verify lobby visible)
+
+### 3. Terraria (AppID 105600)
+- **Path**: `C:\Games\terraria\steamapps\common\Terraria`
+- **Engine**: .NET/XNA (x86, uses steam_api.dll not steam_api64.dll)
+- **Old patch**: Proxy mode (winmm + OnlineFix x86 + steam_api_o.dll backup)
+- **Old log showed**: Proxy hooks running, ManualDispatch working
+- **What to do**: Clean old files, re-patch fresh, test multiplayer (host world, verify friend can join)
+
+### 4. Factorio (AppID 427520)
+- **Path**: `C:\Games\factorio\steamapps\common\Factorio`
+- **Engine**: Custom C++ engine
+- **Old patch**: Hook mode files present (winmm + OnlineFix64 + ini + dlllist) but NEVER LAUNCHED — no log
+- **What to do**: Clean old files, re-patch fresh, launch and test multiplayer
+
+### 5. Meccha Chameleon (AppID 4704690)
+- **Path**: `C:\Games\mecchachameleon\steamapps\common\MECCHA_CHAMELEON`
+- **Engine**: Unknown (x64)
+- **Old patch**: Has BOTH winmm.dll AND version.dll (suspicious — shouldn't have both), OnlineFix64, empty log
+- **What to do**: Clean ALL old files (especially the duplicate proxy DLLs), re-patch fresh, test
+
+### 6. Palworld (AppID 1623730)
 - **Path**: `C:\Games\palworld\steamapps\common\Palworld`
-- **Engine**: UE5 (Unreal Engine 5)
-- **Likely features**: SteamStub DRM, EOS SDK, UE5 shipping exe
-- **Risk**: May be blocked by server-side auth (EAC + Steam ticket validation)
+- **Engine**: UE5 (Unreal Engine 5), EOS SDK, x64
+- **Previous test**: Hook mode works, single player OK, Shift+Tab shows Spacewar. BUT multiplayer blocked by EOS server-side token validation.
+- **What we know**: Needs DisableLLHooks=1 (LoadLibrary hooks crash during early loading). EOS proxy rename approach breaks SDK self-references (GetModuleHandle returns wrong module). EOS server rejects Spacewar tickets for MP.
+- **What to do**: Re-patch fresh with current tool. Confirm single player still works. Try multiplayer again — if still blocked by EOS server auth, that's expected. Document the exact error and clean up if MP doesn't work.
 
-### 2. Rust (AppID 252490)
-- **Path**: `C:\Games\rust\steamapps\common\Rust`
-- **Engine**: Unity
-- **Risk**: HIGH chance blocked — Rust uses EAC + server-side Steam auth. No original OnlineFix patch exists for Rust.
+## How to Patch Each Game
 
-## How to Patch
+### Step 1: Clean old patch files
+For each game, remove ALL of these if they exist:
+- `winmm.dll` (our proxy)
+- `version.dll` (our proxy)
+- `dinput8.dll` (our proxy)
+- `OnlineFix64.dll` / `OnlineFix.dll`
+- `OnlineFix.ini`
+- `dlllist.txt`
+- `steam_appid.txt`
+- `onlinefix.log`
+- `winmm_proxy.log`
+- `StubDRM64.dll`
+- `SteamOverlay64.dll`
+- `RelayClient64.dll`
+- Restore any `_o.dll` backups: if `steam_api64_o.dll` exists, delete `steam_api64.dll` and rename `_o.dll` back. Same for `steam_api_o.dll`.
 
-Use our GUI tool:
+### Step 2: Re-patch with GUI
 ```powershell
 cd D:\ooo\decompiled\python_reconstruction
 python gui.py
 ```
-1. Click Browse → select the game folder
-2. Tool auto-detects everything (method, proxy DLL, arch, delay, EOS, DRM)
-3. Click Build to compile DLLs
-4. Click Deploy to Game to install
+1. Browse to game folder
+2. Let it auto-detect (verify detection looks right)
+3. Build
+4. Deploy
 
-OR run the scanner first to see what it detects:
+### Step 3: Test
+1. Launch the game
+2. Check `onlinefix.log` in the game dir for errors
+3. Verify Steam overlay (Shift+Tab) shows Spacewar
+4. Try multiplayer: host a lobby/game, check if it's visible and joinable
+
+## Alternative: Scanner + Manual
+
+If you prefer to check detection before patching:
 ```python
 import sys
 sys.path.insert(0, r"D:\ooo\decompiled\python_reconstruction")
@@ -44,146 +99,47 @@ for k, v in sorted(info.items()):
     print(f"  {k}: {v}")
 ```
 
-## If EOS Proxy is Needed
-
-If the game has `EOSSDK-Win64-Shipping.dll`, build the EOS proxy:
-```powershell
-cd D:\ooo\decompiled\python_reconstruction
-python build_eos_proxy.py --eossdk "<path_to_EOSSDK>" --deploy "<game_dir>" --arch x64
-```
-**Must run from PowerShell** (not Git Bash) — vcvarsall.bat doesn't work from bash.
-
-## What to Check for Each Game
-
-1. **Scanner detection** — Run `detect_injection_method()`, report full results
-2. **Build** — Do all DLLs compile without error?
-3. **Launch** — Does the game start with patch applied?
-4. **Steam overlay** — Shift+Tab work? Shows Spacewar (480)?
-5. **Multiplayer** — Can you create/join a server or lobby?
-6. **If blocked** — What exact error? Check `onlinefix.log` in the game dir.
-
 ## Critical Rules
 
-- **OnlineFix.ini must be ASCII** — no UTF-8 BOM (breaks Windows GetPrivateProfileIntA)
+- **OnlineFix.ini must be ASCII** — no UTF-8 BOM (EF BB BF bytes break Windows GetPrivateProfileIntA)
 - **INI sections**: `[Main]` for RealAppId/FakeAppId, `[Misc]` for ForceProxy/DelayFakeAppId/DisableLLHooks/SpoofGetAppID
 - **ForceProxy=1** for proxy mode, **ForceProxy=0** for hook mode
-- **steam_appid.txt** = REAL AppID (not 480)
-- **DO NOT modify the 23 working game directories**
-- If a game is blocked by server-side auth, **clean up patch files** and document why — don't waste time trying to bypass
-- Always check `onlinefix.log` after launch for errors
-
-## What We Know About Similar Games
-
-**Working UE5 games** (for Palworld reference):
-- Satisfactory: Hook via version.dll, DelayFakeAppId=1, EOS proxy, works great
-- RV There Yet: Hook via version.dll, UE5, EOS, works
-- Bodycam: Hook via winmm, UE5, EOS proxy + EAC bypass, works
-- Deep Rock Galactic: Hook via winmm, UE4, DisableLLHooks=1, works
-
-**Working Unity games** (for Rust reference):
-- Valheim: Hook via winmm, Unity Mono, works
-- R.E.P.O: Hook via winmm, Unity Mono, works
-- Core Keeper: Hook via winmm, Unity Mono, works
+- **steam_appid.txt** = REAL AppID (the game's actual AppID, not 480)
+- **DO NOT modify the 23 working game directories** — only work on these 6 games
+- Always **clean before re-patching** — don't layer new files on old broken patches
+- If a game is blocked by server-side auth, clean up patch files and document why
 
 ## Report Format
 
-For each game, report:
+For each game report at the bottom of this file:
 ```
 Game: <name>
 AppID: <id>
+Cleaned: yes/no (what was removed)
 Scanner: method=<x> proxy=<x> arch=<x> delay=<x> ue4=<x> mono=<x> eos=<x> stub=<x>
-Build: OK / FAIL (details)
-Launch: OK / FAIL (details)
-Overlay: OK / FAIL
-Multiplayer: WORKING / BLOCKED (exact error)
-Log: (key lines from onlinefix.log)
+Build: OK / FAIL
+Deploy: OK / FAIL
+Launch: OK / FAIL
+Overlay: Spacewar shows / doesn't show
+Multiplayer: WORKING (details) / BLOCKED (error) / NOT WORKING (error)
+Log highlights: (key lines from onlinefix.log)
 Status: WORKING / BLOCKED / NOT WORKING
-Reason: (if not working)
 ```
 
-## After Testing
+## Priority Order
 
-- If a game works: leave the patch in place
-- If a game is blocked: remove all patch files (clean up)
-- Report results at the bottom of this file
+1. **Golf With Your Friends** — most likely to work (old log showed full vtable patching)
+2. **Barotrauma** — hooks were loading fine
+3. **Terraria** — proxy mode was running
+4. **Factorio** — never tested, fresh start
+5. **Meccha Chameleon** — unknown state, clean start
+6. **Palworld** — SP works, MP likely blocked but re-verify
+
+## Success Criteria
+
+- All 6 games cleanly re-patched with current tool
+- Each one tested for multiplayer
+- Working games documented with exact config
+- Blocked/broken games cleaned up with reason documented
+- Results written at the bottom of this file
 - Do NOT update README.md or push to GitHub — I'll do that
-
-## Build Commands Reference
-```powershell
-cd D:\ooo\decompiled\python_reconstruction
-
-# Build hook mode DLLs
-python -I build_onlinefix.py          # OnlineFix64.dll
-python -I build_winmm_proxy.py        # winmm.dll proxy
-python -I build_version_proxy.py      # version.dll proxy
-
-# Build proxy mode DLLs
-python -I build_steamapi_proxy.py     # steam_api proxy
-
-# Build extras
-python -I build_stubdrm.py            # StubDRM64.dll (if SteamStub detected)
-python -I build_eos_proxy.py          # EOS proxy (run from PowerShell!)
-python -I build_overlay.py            # SteamOverlay64.dll
-python -I build_relay_client.py       # RelayClient64.dll
-```
-
----
-
-## Test Results
-
-### Palworld (AppID 1623730)
-
-```
-Game: Palworld
-AppID: 1623730
-Scanner: method=hook proxy=winmm arch=x64 delay=1 ue4=True mono=False eos=True stub=False
-Build: OK
-Launch: OK (with DisableLLHooks=1)
-Overlay: OK — Spacewar shows in Shift+Tab
-Multiplayer: BLOCKED (EOS server-side token validation rejects Spacewar tickets)
-Status: PARTIALLY WORKING (single player OK, multiplayer blocked)
-```
-
-**Key findings:**
-- UE5 game, needs `DisableLLHooks=1` (LoadLibrary hooks crash during early loading)
-- With `DisableLLHooks=0`: crashes at ISteamUser vtable patching (SteamUser017)
-- With `DisableLLHooks=1`: delayed AppID switch doesn't fire via LL hooks. Fixed by adding `apply_fake_appid()` to `hooked_SteamAPI_Init` (before calling real Init)
-- ISteamUser vtable patching needs `__try/__except` protection (SteamUser017 ABI issue)
-- GetSteamID via vtable[2] returns garbage (CSteamID ABI mismatch) — needs flat API fallback
-- EOS proxy approach FAILED: renaming EOSSDK to `_o.dll` breaks internal SDK self-references (`GetModuleHandle` returns wrong module), causing `EOS_Platform_Tick` NULL deref crash
-- EOS multiplayer: server-side token validation — EOS backend rejects Spacewar Steam tickets
-- Palworld has EAC options in EOS_Platform_Create (ApiVersion=12, AntiCheatClient non-NULL)
-
-**Files left in place:** Hook mode only (no EOS proxy). Single player works.
-
-### Rust (AppID 252490)
-
-```
-Game: Rust
-AppID: 252490
-Scanner: method=hook proxy=winmm arch=x64 delay=0 ue4=False mono=False eos=True stub=False il2cpp=True eac=True
-Build: OK
-Launch: OK (with DisableLLHooks=1 + apply_fake_appid in SteamInternal_SteamAPI_Init)
-Overlay: N/A (stuck on loading screen)
-Multiplayer: BLOCKED (Facepunch API server-side Steam ticket validation — 401 Unauthorized)
-Status: BLOCKED
-```
-
-**Key findings:**
-- Unity IL2CPP, EAC + EOS
-- With `DisableLLHooks=0`: crashes during early LoadLibrary hook processing
-- With `DisableLLHooks=1`: `SteamInternal_SteamAPI_Init` returned 1 (FailedGeneric) because AppID switch was too late. Fixed by adding `apply_fake_appid()` to `hooked_SteamInternal_Init`
-- After fix: Init succeeds (returns 0), all hooks work, matchmaking vtable patched
-- Game loads but stuck on "Loading Menu Background" forever — Facepunch API (`api.facepunch.com/api/discord/login`) returns 401 (Unauthorized) for Spacewar Steam tickets
-- Game loops retrying auth indefinitely, never shows menu
-- Server-side auth — unfixable client-side
-
-**Files cleaned up:** All patch files removed.
-
-### Code Improvements Made During Testing
-
-1. **`hooked_SteamAPI_Init`**: Added `apply_fake_appid()` before calling real Init — ensures AppID=480 when steamclient initializes
-2. **`hooked_SteamInternal_Init`**: Same fix for the newer `SteamInternal_SteamAPI_Init` variant
-3. **GPA slow path**: Added steamclient detection via `GetModuleHandleA` for `DisableLLHooks=1` scenarios
-4. **ISteamUser vtable patching**: Wrapped in `__try/__except` to survive ABI-incompatible older interface versions (SteamUser017)
-5. **EOS proxy `EOS_Platform_Create`**: Fixed unsafe 512-byte memcpy — now only copies struct size based on ApiVersion, checks if anti-cheat pointers are set before nulling
