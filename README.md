@@ -142,16 +142,17 @@ Enabled=1
 | 8 | R.E.P.O | Hook | x64 | |
 | 9 | Project Zomboid | Hook | x64 | |
 | 10 | Stick Fight | Proxy | x64 | Old steam_api, Unity Plugins path |
-| 11 | Bread & Fred | Proxy | x86 | Old steam_api |
+| 11 | Bread & Fred | Hook | x64 | EOS proxy needed for multiplayer |
 | 12 | Cuphead | Proxy | x64 | Old steam_api |
-| 13 | Deep Rock Galactic | Hook | x64 | UE4 engine path |
-| 14 | Moon Sweepers | Hook | x64 | |
+| 13 | Moon Sweepers | Hook | x64 | |
+| 14 | Core Keeper | Hook | x64 | Unity Mono, uses family-share license |
 
-### 🔧 Needs investigation — 1 game
+### 🔧 Needs investigation — 2 games
 
 | # | Game | Mode | Arch | Issue |
 |---|------|------|------|-------|
-| 15 | Terraria | Proxy | x86 | .NET game, patch loads but game uses real Steam license |
+| 15 | Deep Rock Galactic | Hook | x64 | Patch loads fine but game black screens |
+| 16 | Terraria | Proxy | x86 | .NET game, patch loads but game uses real Steam license |
 
 ## Third-Party Backend Support
 
