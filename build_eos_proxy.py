@@ -96,6 +96,7 @@ def read_exports_from_dll(dll_path):
 # ---------------------------------------------------------------------------
 
 INTERCEPTED_FUNCTIONS = {
+    "EOS_Initialize",
     "EOS_Platform_Create",
     "EOS_Platform_GetAntiCheatClientInterface",
     "EOS_Platform_GetAntiCheatServerInterface",
@@ -111,6 +112,24 @@ INTERCEPTED_FUNCTIONS = {
     "EOS_Connect_AddNotifyLoginStatusChanged",
     "EOS_Connect_RemoveNotifyAuthExpiration",
     "EOS_Connect_RemoveNotifyLoginStatusChanged",
+    "EOS_Connect_CopyIdToken",
+    "EOS_Connect_CopyProductUserInfo",
+    "EOS_Connect_CopyProductUserExternalAccountByAccountId",
+    "EOS_Connect_CopyProductUserExternalAccountByAccountType",
+    "EOS_Connect_CopyProductUserExternalAccountByIndex",
+    "EOS_Connect_CreateUser",
+    "EOS_Connect_ExternalAccountInfo_Release",
+    "EOS_Connect_GetExternalAccountMapping",
+    "EOS_Connect_GetProductUserExternalAccountCount",
+    "EOS_Connect_GetProductUserIdMapping",
+    "EOS_Connect_IdToken_Release",
+    "EOS_Connect_LinkAccount",
+    "EOS_Connect_Logout",
+    "EOS_Connect_QueryExternalAccountMappings",
+    "EOS_Connect_QueryProductUserIdMappings",
+    "EOS_Connect_TransferDeviceIdAccount",
+    "EOS_Connect_UnlinkAccount",
+    "EOS_Connect_VerifyIdToken",
     "EOS_AntiCheatClient_AddExternalIntegrityCatalog",
     "EOS_AntiCheatClient_AddNotifyClientIntegrityViolated",
     "EOS_AntiCheatClient_AddNotifyMessageToPeer",
@@ -182,6 +201,7 @@ C_SOURCE = r"""
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 
 #pragma comment(lib, "advapi32.lib")
@@ -292,16 +312,31 @@ static FARPROC get_orig(const char* name) {
 /* Platform interceptors                                               */
 /* ------------------------------------------------------------------ */
 
+typedef int32_t       (__stdcall *pfn_Initialize)(const void*);
 typedef EOS_HPlatform (__stdcall *pfn_Platform_Create)(const void*);
 typedef EOS_HConnect  (__stdcall *pfn_Platform_GetConnectInterface)(EOS_HPlatform);
 typedef void          (__stdcall *pfn_Platform_Tick)(EOS_HPlatform);
 
 __declspec(dllexport)
+int32_t __stdcall EOS_Initialize(const void* Options) {
+    pfn_Initialize real = (pfn_Initialize)get_orig("EOS_Initialize");
+    if (!real) { eos_log("EOS_Initialize: original not found!"); return -1; }
+    eos_log("EOS_Initialize: calling real at %p with Options=%p", real, Options);
+    int32_t result = real(Options);
+    eos_log("EOS_Initialize: result=%d", result);
+    return result;
+}
+
+__declspec(dllexport)
 EOS_HPlatform __stdcall EOS_Platform_Create(const void* Options) {
     pfn_Platform_Create real = (pfn_Platform_Create)get_orig("EOS_Platform_Create");
     if (!real) { eos_log("EOS_Platform_Create: original not found!"); return NULL; }
+
+    int32_t api_ver = *(int32_t*)Options;
+    eos_log("EOS_Platform_Create: ApiVersion=%d, passing options unchanged", api_ver);
+
     g_platform = real(Options);
-    eos_log("EOS_Platform_Create intercepted, real platform: %p", g_platform);
+    eos_log("EOS_Platform_Create: real platform: %p", g_platform);
     return g_platform;
 }
 
@@ -327,10 +362,18 @@ EOS_HConnect __stdcall EOS_Platform_GetConnectInterface(EOS_HPlatform h) {
     return g_connect;
 }
 
+static int g_tick_count = 0;
 __declspec(dllexport)
 void __stdcall EOS_Platform_Tick(EOS_HPlatform h) {
     pfn_Platform_Tick real = (pfn_Platform_Tick)get_orig("EOS_Platform_Tick");
-    if (real) real(h);
+    if (real) {
+        __try {
+            real(h);
+        } __except(EXCEPTION_EXECUTE_HANDLER) {
+            if (g_tick_count == 0) eos_log("EOS_Platform_Tick CRASHED (code=0x%08X), suppressing future ticks", GetExceptionCode());
+            g_tick_count++;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -470,6 +513,26 @@ __declspec(dllexport) EOS_NotificationId __stdcall EOS_Connect_AddNotifyAuthExpi
 __declspec(dllexport) EOS_NotificationId __stdcall EOS_Connect_AddNotifyLoginStatusChanged(void* h, const void* o, void* cd, void* cb) { (void)h;(void)o;(void)cd;(void)cb; return 2; }
 __declspec(dllexport) void __stdcall EOS_Connect_RemoveNotifyAuthExpiration(void* h, EOS_NotificationId id) { (void)h;(void)id; }
 __declspec(dllexport) void __stdcall EOS_Connect_RemoveNotifyLoginStatusChanged(void* h, EOS_NotificationId id) { (void)h;(void)id; }
+
+/* Additional Connect stubs — prevent forwarding to real SDK which has no session */
+__declspec(dllexport) int32_t __stdcall EOS_Connect_CopyIdToken(void* h, const void* o, void** out) { (void)h;(void)o; if(out) *out=NULL; eos_log("EOS_Connect_CopyIdToken -> NotFound"); return 7; /* EOS_NotFound */ }
+__declspec(dllexport) int32_t __stdcall EOS_Connect_CopyProductUserInfo(void* h, const void* o, void** out) { (void)h;(void)o; if(out) *out=NULL; return 7; }
+__declspec(dllexport) int32_t __stdcall EOS_Connect_CopyProductUserExternalAccountByAccountId(void* h, const void* o, void** out) { (void)h;(void)o; if(out) *out=NULL; return 7; }
+__declspec(dllexport) int32_t __stdcall EOS_Connect_CopyProductUserExternalAccountByAccountType(void* h, const void* o, void** out) { (void)h;(void)o; if(out) *out=NULL; return 7; }
+__declspec(dllexport) int32_t __stdcall EOS_Connect_CopyProductUserExternalAccountByIndex(void* h, const void* o, void** out) { (void)h;(void)o; if(out) *out=NULL; return 7; }
+__declspec(dllexport) void __stdcall EOS_Connect_CreateUser(void* h, const void* o, void* cd, void* cb) { (void)h;(void)o;(void)cd;(void)cb; eos_log("EOS_Connect_CreateUser (stubbed)"); }
+__declspec(dllexport) void __stdcall EOS_Connect_ExternalAccountInfo_Release(void* info) { (void)info; }
+__declspec(dllexport) EOS_ProductUserId __stdcall EOS_Connect_GetExternalAccountMapping(void* h, const void* o) { (void)h;(void)o; return g_fake_puid; }
+__declspec(dllexport) uint32_t __stdcall EOS_Connect_GetProductUserExternalAccountCount(void* h, const void* o) { (void)h;(void)o; return 0; }
+__declspec(dllexport) int32_t __stdcall EOS_Connect_GetProductUserIdMapping(void* h, const void* o, char* buf, int32_t* len) { (void)h;(void)o; if(buf&&len&&*len>0) buf[0]=0; return 7; }
+__declspec(dllexport) void __stdcall EOS_Connect_IdToken_Release(void* token) { (void)token; }
+__declspec(dllexport) void __stdcall EOS_Connect_LinkAccount(void* h, const void* o, void* cd, void* cb) { (void)h;(void)o;(void)cd;(void)cb; eos_log("EOS_Connect_LinkAccount (stubbed)"); }
+__declspec(dllexport) void __stdcall EOS_Connect_Logout(void* h, const void* o, void* cd, void* cb) { (void)h;(void)o;(void)cd;(void)cb; g_logged_in=0; eos_log("EOS_Connect_Logout"); }
+__declspec(dllexport) void __stdcall EOS_Connect_QueryExternalAccountMappings(void* h, const void* o, void* cd, void* cb) { (void)h;(void)o;(void)cd;(void)cb; eos_log("EOS_Connect_QueryExternalAccountMappings (stubbed)"); }
+__declspec(dllexport) void __stdcall EOS_Connect_QueryProductUserIdMappings(void* h, const void* o, void* cd, void* cb) { (void)h;(void)o;(void)cd;(void)cb; eos_log("EOS_Connect_QueryProductUserIdMappings (stubbed)"); }
+__declspec(dllexport) void __stdcall EOS_Connect_TransferDeviceIdAccount(void* h, const void* o, void* cd, void* cb) { (void)h;(void)o;(void)cd;(void)cb; }
+__declspec(dllexport) void __stdcall EOS_Connect_UnlinkAccount(void* h, const void* o, void* cd, void* cb) { (void)h;(void)o;(void)cd;(void)cb; }
+__declspec(dllexport) int32_t __stdcall EOS_Connect_VerifyIdToken(void* h, const void* o, void* cd, void* cb) { (void)h;(void)o;(void)cd;(void)cb; return EOS_Success; }
 
 /* ------------------------------------------------------------------ */
 /* AntiCheatClient stubs - all return success                          */
@@ -656,22 +719,45 @@ def build_proxy(eossdk_path, output_dir=None, arch="x64"):
         return None
 
     out_dll = os.path.join(output_dir, "EOSSDK-Win64-Shipping.dll")
+    if os.path.exists(out_dll):
+        os.remove(out_dll)
     vc_arch = "amd64" if arch == "x64" else "x86"
-    cmd = (
-        f'call "{vcvars}" {vc_arch} >nul 2>&1 && '
-        f'cl /nologo /O2 /W3 /LD '
-        f'"{c_path}" '
-        f'/Fe:"{out_dll}" '
-        f'/link /DEF:"{def_path}" '
-        f'/OUT:"{out_dll}" '
-        f'>"{build_tmp}\\build.log" 2>&1'
-    )
+    bat_path = os.path.join(build_tmp, "compile.bat")
+    build_log = os.path.join(build_tmp, "build.log")
+    abs_c = os.path.abspath(c_path)
+    abs_def = os.path.abspath(def_path)
+    abs_out = os.path.abspath(out_dll)
+    abs_log = os.path.abspath(build_log)
+
+    # Generate import lib DEF — only forwarded exports (exclude intercepted ones)
+    orig_def_path = os.path.join(build_tmp, "orig_exports.def")
+    with open(orig_def_path, "w") as f:
+        f.write("LIBRARY EOSSDK-Win64-Shipping_o\nEXPORTS\n")
+        for name in exports:
+            if name not in INTERCEPTED_FUNCTIONS:
+                f.write(f"    {name}\n")
+    abs_orig_def = os.path.abspath(orig_def_path)
+    abs_orig_lib = os.path.abspath(os.path.join(build_tmp, "EOSSDK-Win64-Shipping_o.lib"))
+
+    with open(bat_path, "w") as bf:
+        bf.write('@echo off\n')
+        bf.write(f'call "{vcvars}" {vc_arch}\n')
+        bf.write(f'lib /nologo /def:"{abs_orig_def}" '
+                 f'/out:"{abs_orig_lib}" /machine:{vc_arch} '
+                 f'>"{abs_log}" 2>&1\n')
+        bf.write(f'cl /nologo /O2 /W3 /LD /D_CRT_SECURE_NO_WARNINGS '
+                 f'"{abs_c}" '
+                 f'/Fe:"{abs_out}" '
+                 f'/link /DEF:"{abs_def}" '
+                 f'/OUT:"{abs_out}" '
+                 f'"{abs_orig_lib}" '
+                 f'>>"{abs_log}" 2>&1\n')
 
     print(f"[*] Compiling EOS proxy ({arch})...")
-    subprocess.run(cmd, shell=True, cwd=build_tmp)
+    subprocess.run(["cmd.exe", "/c", bat_path], cwd=build_tmp,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    build_log = os.path.join(build_tmp, "build.log")
-    if os.path.exists(out_dll):
+    if os.path.exists(out_dll) and os.path.getsize(out_dll) > 0:
         size = os.path.getsize(out_dll)
         print(f"[OK] Built {out_dll} ({size:,} bytes)")
         return out_dll

@@ -158,6 +158,17 @@ All patching decisions are **fully scan-based** — the tool detects injection m
 | 22 | Deep Rock Galactic | Hook | x64 | UE4, DisableLLHooks=1 |
 | 23 | Bodycam | Hook | x64 | UE5, EOS proxy, EAC bypass |
 
+### 🟡 Patched, hooks working — needs MP verification
+
+| Game | Mode | Arch | Notes |
+|------|------|------|-------|
+| Palworld | Hook | x64 | UE5, EOS. Single player works, MP blocked by EOS server-side token validation |
+| Barotrauma | Hook | x64 | Hooks loaded, matchmaking not verified |
+| Golf With Your Friends | Hook | x64 | Full vtable patching working (matchmaking + P2P) |
+| Terraria | Proxy | x86 | Hooks loaded, ManualDispatch running |
+| Factorio | Hook | x64 | Patch deployed, never launched |
+| Meccha Chameleon | Hook | x64 | Patch deployed, empty log |
+
 ### 🔴 Blocked — server-side auth validates Steam tickets
 
 | Game | Arch | Issue |
@@ -165,8 +176,8 @@ All patching decisions are **fully scan-based** — the tool detects injection m
 | Phasmophobia | x64 | Unity Cloud auth rejects Spacewar token server-side, crashes on IL2CPP |
 | PEAK | x64 | Original OnlineFix is for MS Store version (GDK/Xbox auth), not Steam. Steam version uses Photon server-side auth |
 | Raft | x64 | PlayFab server-side auth rejects Spacewar tickets |
+| Rust | x64 | Unity IL2CPP + EAC. Facepunch API returns 401 for Spacewar tickets, stuck on loading screen |
 | Payday 2 | x64 | version.dll proxy loads, needs further testing |
-| Rust | x64 | Server-side auth (EAC + Steam ticket validation) |
 
 ### 🔴 Not working — client-side issues
 
@@ -178,21 +189,10 @@ All patching decisions are **fully scan-based** — the tool detects injection m
 | Moving Out 2 | x64 | Game exits without ever calling SteamAPI_Init |
 | Noita | x86 | Doesn't open with patch applied |
 
-### 🟡 Patched but untested
-
-| Game | Arch | Notes |
-|------|------|-------|
-| Barotrauma | x64 | Has patch residues, status unknown |
-| Factorio | x64 | Has patch residues, status unknown |
-| Meccha Chameleon | x64 | Has patch residues, status unknown |
-| Terraria | x86 | Has patch residues, status unknown |
-| Golf With Your Friends | x64 | Has patch residues, status unknown |
-
 ### 🟡 Untested
 
 | Game | Arch | Notes |
 |------|------|-------|
-| Palworld | x64 | UE5 + SteamStub + EOS, likely needs server-side auth |
 | Hearts of Iron IV | x64 | Paradox Clausewitz engine |
 
 ## Third-Party Backend Support

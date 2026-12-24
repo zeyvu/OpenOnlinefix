@@ -878,7 +878,9 @@ static void* __fastcall wrapped_GetISteamUser(void* self, void* edx, int hUser, 
         g_user_vtable_patched = 1;
         g_iface_user = user;
         dlog("GetISteamUser(%s) = %p - patching vtable", ver, user);
+        __try {{
         void** vtable = *(void***)user;
+        dlog("ISteamUser vtable at %p, slot[0]=%p slot[1]=%p slot[2]=%p", vtable, vtable[0], vtable[1], vtable[2]);
         // Get real SteamID via flat API (vtable call has ABI issues with CSteamID return)
         {{
             HMODULE hApi = GetModuleHandleA("steam_api64.dll");
@@ -887,6 +889,7 @@ static void* __fastcall wrapped_GetISteamUser(void* self, void* edx, int hUser, 
                 typedef UINT64 (*fn_flat_t)(void*);
                 fn_flat_t pFn = (fn_flat_t)GetProcAddress(hApi, "SteamAPI_ISteamUser_GetSteamID");
                 if (pFn) {{
+                    dlog("Calling SteamAPI_ISteamUser_GetSteamID at %p with user=%p", pFn, user);
                     g_real_steam_id = pFn(user);
                     dlog("Real SteamID (flat API): %llu", g_real_steam_id);
                 }} else {{
@@ -894,7 +897,7 @@ static void* __fastcall wrapped_GetISteamUser(void* self, void* edx, int hUser, 
                 }}
             }}
             if (!g_real_steam_id) {{
-                // Fallback: try vtable directly
+                dlog("Trying vtable[2] GetSteamID at %p", vtable[2]);
                 typedef UINT64 (*fn_GetSteamID)(void*);
                 g_real_steam_id = ((fn_GetSteamID)vtable[2])(user);
                 dlog("Real SteamID (vtable fallback): %llu", g_real_steam_id);
@@ -917,6 +920,9 @@ static void* __fastcall wrapped_GetISteamUser(void* self, void* edx, int hUser, 
             vtable[19] = (void*)wrapped_UserHasLicenseForApp;
             VirtualProtect(vtable, 24 * sizeof(void*), old, &old);
             dlog("ISteamUser vtable patched: BLoggedOn(1), UserHasLicenseForApp(19)");
+        }}
+        }} __except(EXCEPTION_EXECUTE_HANDLER) {{
+            dlog("CRASH in ISteamUser vtable patching! Exception=0x%08X", GetExceptionCode());
         }}
     }}
     return user;
@@ -3622,6 +3628,8 @@ static void post_steam_init(void) {{
 
 static int __cdecl hooked_SteamAPI_Init(void) {{
     dlog("=== SteamAPI_Init called ===");
+    // Switch to fake AppID BEFORE real Init reads the env var
+    if (g_delay_fake_appid) apply_fake_appid();
     typedef int (__cdecl *fn_t)(void);
     int r;
     if (g_init_trampoline) {{
@@ -3778,6 +3786,7 @@ static int __cdecl hooked_SteamAPI_Init(void) {{
 
 static int __cdecl hooked_SteamInternal_Init(const char* versions, void* errMsg) {{
     dlog("=== SteamInternal_SteamAPI_Init called ===");
+    if (g_delay_fake_appid) apply_fake_appid();
     typedef int (__cdecl *fn_t)(const char*, void*);
     int r;
     if (g_sint_trampoline) {{
@@ -4014,6 +4023,15 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {{
         if (gc <= 3) vlog("GPA heavy work ENTERING (tick %ld)", gc);
         __try {{
             // (proxy init fallback handled by watchdog thread)
+            // Detect steamclient load when LoadLibrary hooks are disabled
+            if (g_delay_fake_appid && !g_fake_appid_applied) {{
+                HMODULE sc = GetModuleHandleA(STEAMCLIENT_DLL);
+                if (sc && !g_real_sc) {{
+                    dlog("steamclient64.dll detected via GPA at %p", sc);
+                    g_real_sc = sc;
+                    if (!g_skip_steam_hooks) hook_steamclient_ci(sc);
+                }}
+            }}
             try_patch_mm_vtable();
             process_relay_control();
             if (g_mm_vtable_patched) dispatch_fake_callbacks();

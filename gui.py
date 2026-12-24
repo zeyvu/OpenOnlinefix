@@ -75,6 +75,7 @@ APPID_CACHE = {
     "meccha chameleon": 4704690, "mecha chameleon": 4704690,
     "cuphead": 268910,
     "moving out 2": 1641700, "movingout2": 1641700,
+    "rust": 252490,
 }
 
 
