@@ -25,84 +25,56 @@ BUILD_DIR = SCRIPT_DIR / "build"
 STEAMLESS_CLI = SCRIPT_DIR / "tools" / "Steamless" / "Steamless.CLI.exe"
 
 # AppID lookup cache — ONLY used for quick AppID resolution (no network needed).
-# Patching decisions are NEVER based on this list. The tool scans game files to
-# detect engine, architecture, DRM, third-party SDKs, and injection method.
-# Any unknown game gets patched correctly just by scanning its files.
+# AppID lookup cache: maps game name -> Steam AppID. Saves a network call.
+# This is ONLY for AppID lookup. ALL patching decisions (mode, injection method,
+# DelayFakeAppId, DisableLLHooks, etc.) come from scanning the game's files.
+# The tool works on ANY game without needing it to be in this list.
 APPID_CACHE = {
-    "moon sweepers": (5335510, "hook", "Unity IL2CPP x64, lobby works + Spacewar confirmed"),
-    "moonsweepers": (5335510, "hook", "Unity IL2CPP x64, lobby works + Spacewar confirmed"),
-    "how to fish": (4001890, "hook", "Unity Mono, Steamstub DRM, relay confirmed"),
-    "stardew valley": (413150, "hook", ".NET 6, MP confirmed 2 players"),
-    "teardown": (1167630, "hook", "Custom engine, StubDRM, lobby works"),
-    "terraria": (105600, "proxy", ".NET/Mono x86, proxy with steam_api_o.dll, needs verification"),
-    "valheim": (892970, "hook", "Unity Mono x64, lobby works"),
-    "bread & fred": (1607680, "hook", "Unity x64, EOS proxy needed, lobby works"),
-    "bread and fred": (1607680, "hook", "Unity x64, EOS proxy needed, lobby works"),
-    "factorio": (427520, "hook", "Custom engine, network issues (ticket verification)"),
-    "defilade": (5246700, "hook", "Godot 4.7, DelayFakeAppId=1, can join servers"),
-    "bodycam": (2406770, "hook", "UE5, EOS proxy needed, EAC bypass via shipping exe, lobby works"),
-    "raft": (648800, "emulator", "Unity Mono, PlayFab auth, GBE emulator mode"),
-    "palworld": (1623730, "hook", "UE5, SteamStub+EOS, untested"),
-    "payday 2": (218620, "emulator", "Diesel engine, server-side auth, GBE emulator mode"),
-    "payday2": (218620, "emulator", "Diesel engine, server-side auth, GBE emulator mode"),
-    "hearts of iron iv": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
-    "hearts of iron 4": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
-    "hoi4": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
-    "project zomboid": (108600, "hook", "Java game, lobby works"),
-    "lethal company": (1966720, "hook", "Unity Mono x64, MP confirmed 2 players"),
-    "r.e.p.o": (3241660, "hook", "Unity Mono x64, Photon PUN, lobby works"),
-    "r.e.p.o.": (3241660, "hook", "Unity Mono x64, Photon PUN, lobby works"),
-    "repo": (3241660, "hook", "Unity Mono x64, Photon PUN, lobby works"),
-    "ravenswatch": (2071280, "hook", "Custom engine x64, StubDRM+EOS, lobby works"),
-    "gamble with your friends": (2793440, "hook", "MP confirmed 2 players"),
-    "necesse": (1169040, "hook", "Java (steamworks4j), MP confirmed 2 players"),
-    "content warning": (2881650, "hook", "Unity, Photon networking"),
-    "phasmophobia": (739630, "emulator", "Unity Auth server-side ticket validation, GBE emulator mode"),
-    "peak": (2707030, "emulator", "Photon server-side ticket validation, GBE emulator mode"),
-    "the forest": (242760, "proxy", "Unity Mono x64, old steam_api, lobby works"),
-    "theforest": (242760, "proxy", "Unity Mono x64, old steam_api, lobby works"),
-    "overcooked 2": (728880, "hook", "Unity x86, pure Steam, Goldberg"),
-    "overcooked! 2": (728880, "hook", "Unity x86, pure Steam, Goldberg"),
-    "overcooked": (448510, "hook", "Unity x86, BLOCKED: old CSteamworks, SteamAPI_Init never called"),
-    "overcooked 1": (448510, "hook", "Unity x86, BLOCKED: old CSteamworks, SteamAPI_Init never called"),
-    "core keeper": (1621690, "hook", "Unity Mono x64, works (family-share license)"),
-    "corekeeper": (1621690, "hook", "Unity Mono x64, works (family-share license)"),
-    "deep rock galactic": (548430, "hook", "UE4, DisableLLHooks=1, SpoofGetAppID=0, launch shipping exe directly"),
-    "deeprockgalactic": (548430, "hook", "UE4, DisableLLHooks=1, SpoofGetAppID=0, launch shipping exe directly"),
-    "drg": (548430, "hook", "UE4, DisableLLHooks=1, SpoofGetAppID=0, launch shipping exe directly"),
-    "risk of rain 2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
-    "riskofrain2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
-    "ror2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
-    "barotrauma": (602960, "hook", "Custom engine, network issues (Steam init error)"),
-    "dome keeper": (1637320, "hook", "Godot x64, DelayFakeAppId=1, lobby works"),
-    "domekeeper": (1637320, "hook", "Godot x64, DelayFakeAppId=1, lobby works"),
-    "grounded": (962130, "hook", "UE4, Xbox GDK+PlayFab"),
-    "crawl": (293780, "hook", "Custom engine, pure Steam"),
-    "sm64 coop dx": (0, "hook", "Custom engine, direct connect"),
-    "sm64coopdx": (0, "hook", "Custom engine, direct connect"),
-    "castle crashers": (204360, "hook", "Custom engine x86, BLOCKED: SteamStub exits before SteamAPI_Init"),
-    "castlecrashers": (204360, "hook", "Custom engine x86, BLOCKED: SteamStub exits before SteamAPI_Init"),
-    "noita": (881100, "hook", "Custom engine x86, BROKEN: doesn't open with patch"),
-    "satisfactory": (526870, "hook", "UE5 x64, version.dll proxy, EOS proxy, DelayFakeAppId=1, MP confirmed"),
-    "human fall flat": (477160, "hook", "Unity, BLOCKED: crashes during ISteamMatchmaking vtable patching"),
-    "human: fall flat": (477160, "hook", "Unity, BLOCKED: crashes during ISteamMatchmaking vtable patching"),
-    "humanfallflat": (477160, "hook", "Unity x86, BLOCKED: crashes during ISteamMatchmaking vtable patching"),
-    "golf with your friends": (431240, "hook", "Unity IL2CPP x64, network issues"),
-    "golfwithyourfriends": (431240, "hook", "Unity IL2CPP x64, network issues"),
-    "plateup": (1599600, "hook", "Unity Mono, lobby works, DelayFakeAppId=1"),
-    "plateup!": (1599600, "hook", "Unity Mono, lobby works, DelayFakeAppId=1"),
-    "plate up": (1599600, "hook", "Unity Mono, lobby works, DelayFakeAppId=1"),
-    "stick fight": (674940, "proxy", "Unity, old steam_api, lobby works"),
-    "stick fight the game": (674940, "proxy", "Unity, old steam_api, lobby works"),
-    "stick fight: the game": (674940, "proxy", "Unity, old steam_api, lobby works"),
-    "stickfight": (674940, "proxy", "Unity, old steam_api, lobby works"),
-    "rv there yet": (3949040, "hook", "UE5 x64, RedpointEOS, DelayFakeAppId=1, lobby works"),
-    "rvthereyet": (3949040, "hook", "UE5 x64, RedpointEOS, DelayFakeAppId=1, lobby works"),
-    "meccha chameleon": (4704690, "hook", "hide-and-seek body painting game"),
-    "mecha chameleon": (4704690, "hook", "hide-and-seek body painting game"),
-    "cuphead": (268910, "proxy", "Unity, older steam_api (690 exports) — needs proxy mode"),
-    "moving out 2": (1641700, "hook", "Unity, BROKEN: exits after 20s"),
-    "movingout2": (1641700, "hook", "Unity, BROKEN: exits after 20s"),
+    "moon sweepers": 5335510, "moonsweepers": 5335510,
+    "how to fish": 4001890,
+    "stardew valley": 413150,
+    "teardown": 1167630,
+    "terraria": 105600,
+    "valheim": 892970,
+    "bread & fred": 1607680, "bread and fred": 1607680,
+    "factorio": 427520,
+    "defilade": 5246700,
+    "bodycam": 2406770,
+    "raft": 648800,
+    "palworld": 1623730,
+    "payday 2": 218620, "payday2": 218620,
+    "hearts of iron iv": 394360, "hearts of iron 4": 394360, "hoi4": 394360,
+    "project zomboid": 108600,
+    "lethal company": 1966720,
+    "r.e.p.o": 3241660, "r.e.p.o.": 3241660, "repo": 3241660,
+    "ravenswatch": 2071280,
+    "gamble with your friends": 2793440,
+    "necesse": 1169040,
+    "content warning": 2881650,
+    "phasmophobia": 739630,
+    "peak": 2707030,
+    "the forest": 242760, "theforest": 242760,
+    "overcooked 2": 728880, "overcooked! 2": 728880,
+    "overcooked": 448510, "overcooked 1": 448510,
+    "core keeper": 1621690, "corekeeper": 1621690,
+    "deep rock galactic": 548430, "deeprockgalactic": 548430, "drg": 548430,
+    "risk of rain 2": 632360, "riskofrain2": 632360, "ror2": 632360,
+    "barotrauma": 602960,
+    "dome keeper": 1637320, "domekeeper": 1637320,
+    "grounded": 962130,
+    "crawl": 293780,
+    "sm64 coop dx": 0, "sm64coopdx": 0,
+    "castle crashers": 204360, "castlecrashers": 204360,
+    "noita": 881100,
+    "satisfactory": 526870,
+    "human fall flat": 477160, "human: fall flat": 477160, "humanfallflat": 477160,
+    "golf with your friends": 431240, "golfwithyourfriends": 431240,
+    "plateup": 1599600, "plateup!": 1599600, "plate up": 1599600,
+    "stick fight": 674940, "stick fight the game": 674940, "stick fight: the game": 674940, "stickfight": 674940,
+    "rv there yet": 3949040, "rvthereyet": 3949040,
+    "meccha chameleon": 4704690, "mecha chameleon": 4704690,
+    "cuphead": 268910,
+    "moving out 2": 1641700, "movingout2": 1641700,
 }
 
 
@@ -352,8 +324,13 @@ def detect_java_game(game_dir):
 
 def detect_ue4_shipping_dir(game_dir):
     """Find UE4/UE5 shipping EXE subdirectory (e.g., FSD/Binaries/Win64/).
-    Returns (shipping_exe_path, shipping_dir) or (None, None)."""
+    Returns (shipping_exe_path, shipping_dir) or (None, None).
+    Also detects UE games with small launcher stubs (Satisfactory) by checking
+    for Engine/Binaries/ folder structure."""
     gd = Path(game_dir)
+    best_exe = None
+    best_dir = None
+    best_size = 0
     for sub in gd.iterdir():
         if not sub.is_dir() or sub.name.startswith("."):
             continue
@@ -361,8 +338,18 @@ def detect_ue4_shipping_dir(game_dir):
             bin_dir = sub / "Binaries" / arch_dir
             if bin_dir.is_dir():
                 for exe in bin_dir.glob("*-Shipping.exe"):
-                    if exe.stat().st_size > 500000:
-                        return exe, bin_dir
+                    sz = exe.stat().st_size
+                    if sz > best_size:
+                        best_exe = exe
+                        best_dir = bin_dir
+                        best_size = sz
+    if best_exe:
+        return best_exe, best_dir
+    # Fallback: detect UE game by Engine/ folder structure even if shipping exe is small/stub
+    engine_dir = gd / "Engine" / "Binaries" / "Win64"
+    if engine_dir.is_dir():
+        for exe in engine_dir.glob("*-Shipping.exe"):
+            return exe, engine_dir
     return None, None
 
 
@@ -414,10 +401,7 @@ def detect_injection_method(exe_path, game_dir):
     # Detect Godot games (have .pck files or godot engine DLLs)
     is_godot = any(f.suffix == ".pck" for f in game_dir_path.iterdir() if f.is_file())
 
-    # Delay fake AppID: use real AppID during early startup, switch to 480 when steamclient loads
-    # Only for Godot games — crashed Stick Fight (Unity Mono) with corrupted vtable pointer
-    # PlateUp also needs it but is handled via DELAY_APPID_APPIDS override in GUI
-    needs_delay_appid = is_godot
+    # needs_delay_appid computed after UE4 detection below
 
     # Detect EOS (Epic Online Services) SDK
     has_eos = False
@@ -514,6 +498,11 @@ def detect_injection_method(exe_path, game_dir):
     is_java = detect_java_game(game_dir)
     is_old_steamapi = detect_old_steamapi(steamapi_path)
     ue4_shipping_exe, ue4_shipping_dir = detect_ue4_shipping_dir(game_dir)
+
+    # Delay fake AppID: use real AppID during early startup, switch to 480 when steamclient loads
+    # Needed for: Godot (always), UE4/UE5 (steam_api loads before our hooks), Unity Mono (some)
+    # Safe to enable broadly — worst case it sets real AppID first then switches (no harm)
+    needs_delay_appid = is_godot or bool(ue4_shipping_exe) or is_unity_mono
 
     result = {
         "arch": arch,
@@ -1084,16 +1073,8 @@ class PatchBuilderApp:
         self._detection_result = info
         self._steamapi_path = info.get("steamapi_path")
         self._needs_delay_appid = info.get("needs_delay_appid", False)
-        # Some non-Godot games also need DelayFakeAppId (PlateUp). Override by AppID.
-        DELAY_APPID_APPIDS = {1637320, 1599600, 632360, 3949040, 526870, 5246700, 648800}  # Dome Keeper, PlateUp, Risk of Rain 2, RV There Yet, Satisfactory, Defilade, Raft
-        SPOOF_GETAPPID_OFF = {548430, 2406770, 739630, 218620, 2707030}  # DRG, Bodycam, Phasmophobia, Payday 2, PEAK
-        try:
-            appid_int = int(self.real_appid.get())
-            if appid_int in DELAY_APPID_APPIDS:
-                self._needs_delay_appid = True
-            self._spoof_getappid = 0 if appid_int in SPOOF_GETAPPID_OFF else 1
-        except (ValueError, AttributeError):
-            self._spoof_getappid = 1
+        # SpoofGetAppID defaults to 1 (spoof to Spacewar). OnlineFix.dll reads from INI.
+        self._spoof_getappid = 1
 
         # Show detected third-party SDKs
         third_party = info.get("third_party", [])
@@ -1228,18 +1209,9 @@ class PatchBuilderApp:
 
         game_name = self.game_name.get().strip()
         if game_name:
-            db_entry = APPID_CACHE.get(game_name.lower())
-            if db_entry:
-                db_mode = db_entry[1] if len(db_entry) > 1 else "hook"
-                notes = db_entry[2] if len(db_entry) > 2 else ""
-                if db_mode == "emulator":
-                    self.log(f"  Status: NEEDS GBE EMULATOR ({notes})\n", "warn")
-                elif "tested OK" in notes or "confirmed" in notes:
-                    self.log(f"  Status: CONFIRMED WORKING\n", "ok")
-                elif "incompatible" in notes:
-                    self.log(f"  Status: KNOWN ISSUES ({notes})\n", "warn")
-                else:
-                    self.log(f"  Status: Known game ({notes})\n", "info")
+            cached_appid = APPID_CACHE.get(game_name.lower())
+            if cached_appid is not None:
+                self.log(f"  Status: Known game (AppID {cached_appid})\n", "info")
             self.log(f"  Searching Steam for \"{game_name}\"...\n", "dim")
             threading.Thread(target=self._auto_appid_search, args=(game_name, gen), daemon=True).start()
 
@@ -1247,21 +1219,14 @@ class PatchBuilderApp:
 
     def _auto_appid_search(self, game_name, gen=0):
         """Background: auto-search Steam for AppID by game name."""
-        # Check local game database first (instant, no network)
-        db_entry = APPID_CACHE.get(game_name.lower())
-        if db_entry and db_entry[0] > 0:
-            appid, mode, notes = db_entry
+        # Check local AppID cache first (instant, no network)
+        cached_appid = APPID_CACHE.get(game_name.lower())
+        if cached_appid and cached_appid > 0:
             if gen == self._detect_gen:
-                def _apply_db(a=appid, m=mode, n=notes):
-                    self.real_appid.set(str(a))
-                    self.log(f"  AppID: {a} (from database: {n})\n", "ok")
-                    if m == "emulator" and self.mode_var.get() != "emulator":
-                        self.mode_var.set("emulator")
-                        self._on_mode_change()
-                        self.log(f"  AUTO-SWITCHED to Emulator Mode (server-side auth)\n", "warn")
-                        self.log(f"  This game validates Steam tickets server-side.\n", "warn")
-                        self.log(f"  GBE emulator generates fake tickets to bypass this.\n", "info")
-                self.root.after(0, _apply_db)
+                self.root.after(0, lambda a=cached_appid: (
+                    self.real_appid.set(str(a)),
+                    self.log(f"  AppID: {a} (from cache)\n", "ok"),
+                ))
             return
 
         results = search_steam_appid(game_name)
