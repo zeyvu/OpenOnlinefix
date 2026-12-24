@@ -411,9 +411,8 @@ def detect_injection_method(exe_path, game_dir):
     is_godot = any(f.suffix == ".pck" for f in game_dir_path.iterdir() if f.is_file())
 
     # Delay fake AppID: use real AppID during early startup, switch to 480 when steamclient loads
-    # Needed for Godot games and Unity Mono games that check ownership before SteamAPI_Init
-    # NOT safe for all games (crashed Stick Fight with corrupted vtable pointer)
-    needs_delay_appid = is_unity_mono or is_godot
+    # Only for Godot games — crashed Stick Fight (Unity Mono) with corrupted vtable pointer
+    needs_delay_appid = is_godot
 
     # Detect EOS (Epic Online Services) SDK
     has_eos = False
