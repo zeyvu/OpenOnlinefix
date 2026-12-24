@@ -68,9 +68,9 @@ APPID_CACHE = {
     "deep rock galactic": (548430, "hook", "UE4, Spacewar invites work, lobby works"),
     "deeprockgalactic": (548430, "hook", "UE4, Spacewar invites work, lobby works"),
     "drg": (548430, "hook", "UE4, Spacewar invites work, lobby works"),
-    "risk of rain 2": (632360, "hook", "Unity Mono, Facepunch+EOS+PlayFab, heavy third-party"),
-    "riskofrain2": (632360, "hook", "Unity Mono, Facepunch+EOS+PlayFab, heavy third-party"),
-    "ror2": (632360, "hook", "Unity Mono, Facepunch+EOS+PlayFab, heavy third-party"),
+    "risk of rain 2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
+    "riskofrain2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
+    "ror2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
     "barotrauma": (602960, "hook", "Custom engine, network issues (Steam init error)"),
     "dome keeper": (1637320, "hook", "Godot x64, DelayFakeAppId=1, lobby works"),
     "domekeeper": (1637320, "hook", "Godot x64, DelayFakeAppId=1, lobby works"),
@@ -94,6 +94,9 @@ APPID_CACHE = {
     "stick fight the game": (674940, "hook", "Unity, Landfall, lobby works"),
     "stick fight: the game": (674940, "hook", "Unity, Landfall, lobby works"),
     "stickfight": (674940, "hook", "Unity, Landfall, lobby works"),
+    "ravenswatch": (2071280, "hook", "Custom engine x64, StubDRM+EOS, lobby works"),
+    "rv there yet": (3949040, "hook", "UE5 x64, RedpointEOS, DelayFakeAppId=1, lobby works"),
+    "rvthereyet": (3949040, "hook", "UE5 x64, RedpointEOS, DelayFakeAppId=1, lobby works"),
     "meccha chameleon": (4704690, "hook", "hide-and-seek body painting game"),
     "mecha chameleon": (4704690, "hook", "hide-and-seek body painting game"),
     "cuphead": (268910, "proxy", "Unity, older steam_api (690 exports) — needs proxy mode"),
@@ -1080,7 +1083,7 @@ class PatchBuilderApp:
         self._steamapi_path = info.get("steamapi_path")
         self._needs_delay_appid = info.get("needs_delay_appid", False)
         # Some non-Godot games also need DelayFakeAppId (PlateUp). Override by AppID.
-        DELAY_APPID_APPIDS = {1637320, 1599600}  # Dome Keeper, PlateUp
+        DELAY_APPID_APPIDS = {1637320, 1599600, 632360, 3949040}  # Dome Keeper, PlateUp, Risk of Rain 2, RV There Yet
         try:
             if int(self.real_appid.get()) in DELAY_APPID_APPIDS:
                 self._needs_delay_appid = True
