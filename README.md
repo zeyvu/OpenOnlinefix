@@ -152,12 +152,33 @@ Enabled=1
 | 18 | Risk of Rain 2 | Hook | x64 | Unity Mono, DelayFakeAppId=1, no Shift+Tab |
 | 19 | RV There Yet | Hook | x64 | UE5, RedpointEOS, DelayFakeAppId=1 |
 
-### 🔧 Needs investigation — 2 games
+### 🔴 Not working — tested and failed
 
-| # | Game | Mode | Arch | Issue |
-|---|------|------|------|-------|
-| 20 | Deep Rock Galactic | Hook | x64 | Patch loads fine but game black screens |
-| 21 | Terraria | Proxy | x86 | .NET game, patch loads but game uses real Steam license |
+| # | Game | Arch | Issue |
+|---|------|------|-------|
+| — | Deep Rock Galactic | x64 | Black screen after patch loads |
+| — | Terraria | x86 | .NET, uses real Steam license |
+| — | Phasmophobia | x64 | Unity Cloud auth rejects Spacewar token server-side |
+| — | PEAK | x64 | Photon + EOS auth both reject Spacewar token |
+| — | Overcooked | x86 | Old CSteamworks, SteamAPI_Init never called |
+| — | Bodycam | x64 | UE5 + EAC anti-cheat blocks injection |
+| — | Castle Crashers | x86 | No winmm import, proxy mode steam_api_o.dll not found |
+| — | Hearts of Iron IV | x64 | Paradox launcher crash |
+| — | Satisfactory | x64 | Uses legit Steam license |
+| — | Human Fall Flat | x86 | Blank screen |
+| — | Moving Out 2 | x64 | Exits after 20s |
+| — | Defilade | x64 | Uses Steam library license |
+
+### 🟡 Partial / untested
+
+| # | Game | Arch | Issue |
+|---|------|------|-------|
+| — | Raft | x64 | Steam hooks work, needs multiplayer test (PlayFab auth) |
+| — | MECCHA CHAMELEON | x64 | EOS DeviceId creation fails, OnlineFix never loaded |
+| — | Palworld | x64 | UE5 + SteamStub + EOS, untested |
+| — | Payday 2 | x64 | Diesel engine + EOS, untested |
+| — | Overcooked 2 | x86 | Pure Steam + Goldberg, untested |
+| — | Noita | x86 | DisableGPAHook=1 needed, tested OK but no MP verification |
 
 ## Third-Party Backend Support
 
