@@ -121,37 +121,37 @@ Enabled=1
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Game Status (13 verified working)
+## Game Status (14 verified working)
 
 ### ✅ MP confirmed (2 players tested) — 4 games
 
 | # | Game | Mode | Arch |
 |---|------|------|------|
-| 1 | Lethal Company | Proxy | x64 |
-| 2 | Stardew Valley | Proxy | x64 |
-| 3 | Gamble With Friends | Proxy | x64 |
-| 4 | Necesse | Proxy | x64 |
+| 1 | Lethal Company | Hook | x64 |
+| 2 | Stardew Valley | Hook | x64 |
+| 3 | Gamble With Friends | Hook | x64 |
+| 4 | Necesse | Hook | x64 |
 
-### 🟢 Lobby works (host + Shift+Tab verified) — 9 games
+### 🟢 Lobby works (host + Shift+Tab verified) — 10 games
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
-| 5 | Teardown | Proxy | x64 | |
-| 6 | The Forest | Proxy | x64 | |
-| 7 | Valheim | Proxy | x64 | |
-| 8 | R.E.P.O | Proxy | x64 | |
-| 9 | Project Zomboid | Proxy | x64 | |
-| 10 | Stick Fight | Proxy | x64 | |
-| 11 | Bread & Fred | Proxy | x64 | |
-| 12 | Cuphead | Proxy | x64 | |
-| 13 | Deep Rock Galactic | Proxy | x64 | |
+| 5 | Teardown | Hook | x64 | StubDRM bypass |
+| 6 | The Forest | Proxy | x64 | Old steam_api |
+| 7 | Valheim | Hook | x64 | |
+| 8 | R.E.P.O | Hook | x64 | |
+| 9 | Project Zomboid | Hook | x64 | |
+| 10 | Stick Fight | Proxy | x64 | Old steam_api, Unity Plugins path |
+| 11 | Bread & Fred | Proxy | x86 | Old steam_api |
+| 12 | Cuphead | Proxy | x64 | Old steam_api |
+| 13 | Deep Rock Galactic | Hook | x64 | UE4 engine path |
+| 14 | Moon Sweepers | Hook | x64 | |
 
-### 🔧 Needs investigation — 2 games
+### 🔧 Needs investigation — 1 game
 
-| # | Game | Arch | Issue |
-|---|------|------|-------|
-| 14 | Moon Sweepers | x64 | Only works with legacy hook-mode build, not current proxy-mode build |
-| 15 | Terraria | x86 | .NET pure exe (no winmm import), proxy breaks window creation |
+| # | Game | Mode | Arch | Issue |
+|---|------|------|------|-------|
+| 15 | Terraria | Proxy | x86 | .NET game, patch loads but game uses real Steam license |
 
 ## Third-Party Backend Support
 

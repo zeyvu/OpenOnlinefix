@@ -1007,8 +1007,8 @@ static int wrapped_UserHasLicenseForApp(void* self, UINT64 steamID, unsigned int
     return 0;
 }}
 static unsigned int wrapped_Utils_GetAppID(void* self) {{
-    dlog("ISteamUtils::GetAppID() -> %u (vtable)", g_real_appid);
-    return g_real_appid;
+    dlog("ISteamUtils::GetAppID() -> %u (vtable)", g_fake_appid);
+    return g_fake_appid;
 }}
 static void* wrapped_GetISteamApps(void* self, int hUser, int hPipe, const char* ver) {{
     typedef void* (*fn_t)(void*, int, int, const char*);
@@ -1044,8 +1044,8 @@ static int __fastcall wrapped_UserHasLicenseForApp(void* self, void* edx_unused,
 }}
 static unsigned int __fastcall wrapped_Utils_GetAppID(void* self, void* edx_unused) {{
     (void)edx_unused;
-    dlog("ISteamUtils::GetAppID() -> %u (vtable)", g_real_appid);
-    return g_real_appid;
+    dlog("ISteamUtils::GetAppID() -> %u (vtable)", g_fake_appid);
+    return g_fake_appid;
 }}
 static void* __fastcall wrapped_GetISteamApps(void* self, void* edx_unused, int hUser, int hPipe, const char* ver) {{
     (void)edx_unused;
@@ -2028,8 +2028,8 @@ static char g_persona_name[256] = "Player";
 static volatile LONG g_persona_fetched = 0;
 
 static unsigned int hooked_GetAppID(void* iface) {{
-    dlog("GetAppID() -> %u", g_real_appid);
-    return g_real_appid;
+    dlog("GetAppID() -> %u", g_fake_appid);
+    return g_fake_appid;
 }}
 
 static int hooked_BLoggedOn(void* iface) {{ return 1; }}
@@ -2444,6 +2444,155 @@ static void dispatch_fake_callbacks(void) {{
 }}
 
 static volatile LONG g_runcb_count = 0;
+static volatile LONG g_steam_inited;  // defined later, forward decl for RunCallbacks fallback
+static void post_steam_init(void);    // defined later, forward decl for RunCallbacks fallback
+static void try_patch_mm_vtable(void); // forward decl for pump thread
+static void dispatch_fake_callbacks(void); // forward decl for pump thread
+
+// Background thread: waits for Steam to initialize, then forces post_steam_init
+// if Init/RunCallbacks hooks never fired (proxy mode bypass).
+static DWORD WINAPI proxy_init_watchdog(LPVOID param) {{
+    (void)param;
+    // Wait for game to settle after startup
+    Sleep(3000);
+    if (g_steam_inited) {{
+        dlog("Watchdog: g_steam_inited=1 at 3s, skipping init");
+        goto pump_loop;
+    }}
+    // Find the real DLL to call Init on
+    HMODULE sapi = GetModuleHandleA(STEAMAPI_DLL_BASE "_o.dll");
+    if (!sapi) sapi = GetModuleHandleA(STEAMAPI_DLL);
+    if (!sapi) {{
+        dlog("Watchdog: no steam_api module found, cannot init");
+        return 0;
+    }}
+    // Check if Steam is already initialized
+    typedef INT32 (__cdecl *pipe_t)(void);
+    pipe_t pGetPipe = (pipe_t)GetProcAddress(sapi, "SteamAPI_GetHSteamPipe");
+    INT32 pipe = pGetPipe ? pGetPipe() : 0;
+    dlog("Watchdog: 3s check — sapi=%p pipe=%d g_steam_inited=%d", sapi, pipe, g_steam_inited);
+    if (pipe == 0) {{
+        // Steam not initialized — load steamclient64.dll and call Init ourselves
+        // Init needs steamclient64.dll to establish IPC with the Steam client
+        dlog("Watchdog: loading steamclient64.dll from %s", g_real_sc_path);
+        HMODULE sc = GetModuleHandleA(STEAMCLIENT_DLL);
+        if (!sc && g_real_sc_path[0]) {{
+            // Add Steam dir to DLL search path so steamclient's dependencies resolve
+            char dir[MAX_PATH];
+            strcpy(dir, g_real_sc_path);
+            char* sl = strrchr(dir, '\\\\');
+            if (sl) *sl = 0;
+            SetDllDirectoryA(dir);
+            sc = LoadLibraryA(g_real_sc_path);
+            SetDllDirectoryA(NULL);
+        }}
+        dlog("Watchdog: steamclient64.dll = %p", sc);
+        // Use Spacewar AppID (480) — free for all Steam users
+        dlog("Watchdog: setting SteamAppId=480 for Init");
+        SetEnvironmentVariableA("SteamAppId", "480");
+        SetEnvironmentVariableA("SteamGameId", "480");
+        SetEnvironmentVariableA("SteamOverlayGameId", "480");
+        // Temporarily unhook registry so Init can read real Steam paths
+        if (g_regA_func) {{ pmem(g_regA_func, g_regA_orig, HOOK_SIZE); dlog("Watchdog: unhooked registry"); }}
+        typedef int (__cdecl *init_t)(void);
+        init_t pInit = (init_t)GetProcAddress(sapi, "SteamAPI_Init");
+        if (pInit) {{
+            dlog("Watchdog: calling SteamAPI_Init with AppID=480");
+            int r = pInit();
+            dlog("Watchdog: SteamAPI_Init returned %d", r);
+            pipe = pGetPipe ? pGetPipe() : 0;
+            dlog("Watchdog: pipe after Init = %d", pipe);
+        }}
+        // If Init failed, try manual steamclient connection
+        if (pipe == 0 && sc) {{
+            dlog("Watchdog: Init failed, trying manual steamclient...");
+            typedef void* (__cdecl *ci_t)(const char*, int*);
+            ci_t pCI = (ci_t)GetProcAddress(sc, "CreateInterface");
+            if (pCI) {{
+                int err = 0;
+                void* client = pCI("SteamClient021", &err);
+                if (!client) client = pCI("SteamClient020", &err);
+                if (!client) client = pCI("SteamClient019", &err);
+                dlog("Watchdog: CreateInterface -> client=%p err=%d", client, err);
+                if (client) {{
+                    void** vtbl = *(void***)client;
+                    typedef INT32 (__cdecl *CreatePipe_t)(void*);
+                    typedef INT32 (__cdecl *ConnectUser_t)(void*, INT32);
+                    INT32 p = ((CreatePipe_t)vtbl[0])(client);
+                    dlog("Watchdog: CreateSteamPipe -> %d", p);
+                    if (p) {{
+                        INT32 user = ((ConnectUser_t)vtbl[2])(client, p);
+                        dlog("Watchdog: ConnectToGlobalUser(480) -> %d", user);
+                        if (user > 0) {{
+                            pipe = p;
+                            dlog("Watchdog: Steam connected! pipe=%d user=%d. Retrying Init...", p, user);
+                            // Now try Init again — steamclient has an active connection
+                            int r2 = pInit ? pInit() : 0;
+                            INT32 pipe2 = pGetPipe ? pGetPipe() : 0;
+                            dlog("Watchdog: Init retry returned %d, pipe=%d", r2, pipe2);
+                            if (pipe2 > 0) pipe = pipe2;
+                            // Get sub-interfaces via ISteamClient vtable
+                            // vtable[5]=GetISteamUser, [8]=GetISteamFriends, [9]=GetISteamUtils, [10]=GetISteamMatchmaking
+                            typedef void* (__cdecl *GetIface4_t)(void*, INT32, INT32, const char*);
+                            typedef void* (__cdecl *GetIface3_t)(void*, INT32, const char*);
+                            void* iuser = ((GetIface4_t)vtbl[5])(client, user, p, "SteamUser023");
+                            if (!iuser) iuser = ((GetIface4_t)vtbl[5])(client, user, p, "SteamUser022");
+                            if (!iuser) iuser = ((GetIface4_t)vtbl[5])(client, user, p, "SteamUser021");
+                            void* ifriends = ((GetIface4_t)vtbl[8])(client, user, p, "SteamFriends017");
+                            if (!ifriends) ifriends = ((GetIface4_t)vtbl[8])(client, user, p, "SteamFriends015");
+                            void* iutils = ((GetIface3_t)vtbl[9])(client, p, "SteamUtils010");
+                            if (!iutils) iutils = ((GetIface3_t)vtbl[9])(client, p, "SteamUtils009");
+                            void* imm = ((GetIface4_t)vtbl[10])(client, user, p, "SteamMatchMaking009");
+                            if (!imm) imm = ((GetIface4_t)vtbl[10])(client, user, p, "SteamMatchMaking008");
+                            dlog("Watchdog: ISteamUser=%p ISteamFriends=%p ISteamUtils=%p ISteamMatchmaking=%p",
+                                 iuser, ifriends, iutils, imm);
+                            // Init retry created new interfaces — must re-patch vtables
+                            g_steam_inited = 0;
+                            g_mm_vtable_patched = 0;
+                            dlog("Watchdog: re-patching vtables for new interfaces after Init retry");
+                            post_steam_init();
+                        }}
+                    }}
+                }}
+            }}
+        }}
+        // Re-hook registry
+        if (g_regA_func) ihook(g_regA_func, hk_RegQueryValueExA, g_regA_orig, &g_regA_func);
+    }}
+    if (!g_steam_inited) {{
+        dlog("Watchdog: forcing post_steam_init (pipe=%d)", pipe);
+        post_steam_init();
+    }}
+pump_loop:
+    // Become the callback pump thread — game's RunCallbacks bypasses our hooks
+    // Use REAL DLL directly to avoid recursion through our hook
+    dlog("Watchdog: entering callback pump loop (50ms interval)");
+    LONG pump_count = 0;
+    typedef void (__cdecl *rcb_t)(void);
+    rcb_t pRealRCB = NULL;
+    if (pipe > 0) {{
+        HMODULE real_sa = GetModuleHandleA(STEAMAPI_DLL_BASE "_o.dll");
+        if (!real_sa) real_sa = GetModuleHandleA(STEAMAPI_DLL);
+        if (real_sa) pRealRCB = (rcb_t)GetProcAddress(real_sa, "SteamAPI_RunCallbacks");
+        dlog("Watchdog: real RunCallbacks at %p (module %p)", pRealRCB, real_sa);
+    }}
+    for (;;) {{
+        Sleep(50);
+        pump_count++;
+        // Pump relay network
+        if (pfn_relay_pump) pfn_relay_pump();
+        process_relay_control();
+        // Dispatch fake callbacks (lobby results etc.)
+        if (g_mm_vtable_patched) dispatch_fake_callbacks();
+        // Also try patching vtables if not done yet
+        try_patch_mm_vtable();
+        // Call real RunCallbacks directly (NOT through our hook)
+        if (pRealRCB) pRealRCB();
+        if (pump_count <= 5 || (pump_count % 600) == 0)
+            dlog("Pump tick #%ld (mm_patched=%d relay_pump=%p pipe=%d)", pump_count, g_mm_vtable_patched, pfn_relay_pump, pipe);
+    }}
+    return 0;
+}}
 static void try_patch_mm_vtable(void) {{
     if (g_mm_vtable_patched) return;
     HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
@@ -2523,6 +2672,12 @@ static void __cdecl hooked_RunCallbacks(void) {{
     if (c <= 3 || (c % 3000) == 0) dlog("RunCallbacks tick #%ld", c);
     // Trigger managed assembly loading on first callback tick
     if (c == 1) try_trigger_managed_loading();
+    // Fallback: if Init hook never fired, run post_steam_init on first RunCallbacks
+    // This handles proxy mode where the game calls Init through a path we can't hook
+    if (!g_steam_inited && c == 1) {{
+        dlog("Init hook never fired — running post_steam_init from RunCallbacks fallback");
+        post_steam_init();
+    }}
     try_patch_mm_vtable();
     // Pump relay on every RunCallbacks tick (games that don't use ManualDispatch)
     if (pfn_relay_pump) pfn_relay_pump();
@@ -2815,12 +2970,81 @@ static void hook_steam_api(HMODULE steam_api) {{
         // Real Valve flat API exports are tiny thunks (~7 bytes) and our 14-byte inline hook
         // overwrites adjacent functions (e.g. IsSteamRunningOnSteamDeck), causing crashes.
         // The real Steam API already handles these correctly when Steam is running.
-        dlog("Proxy mode: %d hooks installed (callbacks only, no flat API hooks)", hooked);
+        // Hook ALL Init variants in proxy mode — post_steam_init() patches ISteamMatchmaking,
+        // ISteamApps, ISteamUtils vtables which are REQUIRED for multiplayer/lobby/ownership.
+        // Games use different Init functions depending on SDK version.
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_Init");
+        if (fn) hooked += try_hook_any(fn, hooked_SteamAPI_Init, g_init_orig, &g_init_func, "SteamAPI_Init (proxy)");
+        if (!g_init_func) {{
+            fn = (BYTE*)GetProcAddress(steam_api, "SteamAPI_InitFlat");
+            if (fn) hooked += try_hook_any(fn, hooked_SteamAPI_Init, g_init_orig, &g_init_func, "SteamAPI_InitFlat (proxy)");
+        }}
+        fn = (BYTE*)GetProcAddress(steam_api, "SteamInternal_SteamAPI_Init");
+        if (fn) hooked += try_hook_any(fn, hooked_SteamInternal_Init, g_sint_orig, &g_sint_func, "SteamInternal_Init (proxy)");
+        dlog("Proxy mode: %d hooks on proxy DLL (callbacks + Init, no flat API hooks)", hooked);
+        // CRITICAL FIX: Also hook the REAL steam_api DLL (steam_api64_o.dll).
+        // The proxy DLL forwards calls to the real DLL, but the game may bypass our
+        // proxy hooks entirely (IAT resolves to asm stubs, not C functions).
+        // Hooking the real DLL catches everything regardless of call path.
+        {{
+            char real_name[MAX_PATH];
+            snprintf(real_name, MAX_PATH, STEAMAPI_DLL_BASE "_o.dll");
+            HMODULE real_api = GetModuleHandleA(real_name);
+            if (!real_api) {{
+                // Try full path
+                char real_path[MAX_PATH];
+                char dir[MAX_PATH];
+                strcpy(dir, g_our_path);
+                char* sl = strrchr(dir, '\\\\');
+                if (sl) *sl = 0;
+                snprintf(real_path, MAX_PATH, "%s\\\\" STEAMAPI_DLL_BASE "_o.dll", dir);
+                real_api = LoadLibraryA(real_path);
+            }}
+            if (real_api && real_api != steam_api) {{
+                int rh = 0;
+                BYTE* rfn;
+                // Update steam_api base/size to real DLL for _is_tramp checks
+                PIMAGE_DOS_HEADER rdos = (PIMAGE_DOS_HEADER)real_api;
+                PIMAGE_NT_HEADERS rnt = (PIMAGE_NT_HEADERS)((BYTE*)real_api + rdos->e_lfanew);
+                g_steam_api_base = (BYTE*)real_api;
+                g_steam_api_size = rnt->OptionalHeader.SizeOfImage;
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_RestartAppIfNecessary");
+                if (rfn) rh += try_hook_any(rfn, hooked_RestartAppIfNecessary, g_restart_orig, &g_restart_func, "RestartAppIfNecessary (real)");
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_RegisterCallResult");
+                if (rfn) rh += try_hook_any(rfn, hooked_RegisterCallResult, g_regcr_orig, &g_regcr_func, "RegisterCallResult (real)");
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_RunCallbacks");
+                if (rfn) rh += try_hook_any(rfn, hooked_RunCallbacks, g_runcb_orig, &g_runcb_func, "RunCallbacks (real)");
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_ManualDispatch_RunFrame");
+                if (rfn) rh += try_hook_any(rfn, hooked_ManualDispatch_RunFrame, g_mdrf_orig, &g_mdrf_func, "ManualDispatch_RunFrame (real)");
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_ManualDispatch_GetNextCallback");
+                if (rfn) rh += try_hook_any(rfn, hooked_ManualDispatch_GetNextCallback, g_mdgn_orig, &g_mdgn_func, "ManualDispatch_GetNextCallback (real)");
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_ManualDispatch_GetAPICallResult");
+                if (rfn) rh += try_hook_any(rfn, hooked_ManualDispatch_GetAPICallResult, g_mdga_orig, &g_mdga_func, "ManualDispatch_GetAPICallResult (real)");
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_ManualDispatch_FreeLastCallback");
+                if (rfn) rh += try_hook_any(rfn, hooked_ManualDispatch_FreeLastCallback, g_mdfl_orig, &g_mdfl_func, "ManualDispatch_FreeLastCallback (real)");
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_IsSteamRunning");
+                if (rfn) rh += try_hook_any(rfn, hooked_IsSteamRunning, g_isr_orig, &g_isr_func, "IsSteamRunning (real)");
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_Init");
+                if (rfn) rh += try_hook_any(rfn, hooked_SteamAPI_Init, g_init_orig, &g_init_func, "SteamAPI_Init (real)");
+                if (!g_init_func) {{
+                    rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_InitFlat");
+                    if (rfn) rh += try_hook_any(rfn, hooked_SteamAPI_Init, g_init_orig, &g_init_func, "SteamAPI_InitFlat (real)");
+                }}
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamInternal_SteamAPI_Init");
+                if (rfn) rh += try_hook_any(rfn, hooked_SteamInternal_Init, g_sint_orig, &g_sint_func, "SteamInternal_Init (real)");
+                dlog("Proxy mode: %d additional hooks on real DLL (%s) at %p", rh, real_name, real_api);
+            }} else if (!real_api) {{
+                dlog("WARNING: real DLL " STEAMAPI_DLL_BASE "_o.dll not found for proxy hooks");
+            }}
+        }}
         // Remove LoadLibrary hooks in proxy mode — not needed (steam_api already loaded)
         // and they cause stack overflow on .NET Core games (hundreds of DLL loads)
         if (g_loadA_func) {{ pmem(g_loadA_func, g_loadA_orig, HOOK_SIZE); g_loadA_func = NULL; dlog("Removed LoadLibraryA hook (proxy mode)"); }}
         if (g_loadW_func) {{ pmem(g_loadW_func, g_loadW_orig, HOOK_SIZE); g_loadW_func = NULL; dlog("Removed LoadLibraryW hook (proxy mode)"); }}
         if (g_loadExW_func) {{ pmem(g_loadExW_func, g_loadExW_orig, HOOK_SIZE); g_loadExW_func = NULL; dlog("Removed LoadLibraryExW hook (proxy mode)"); }}
+        // Start watchdog/pump thread — also retries Steam init if Init hook doesn't fire
+        CreateThread(NULL, 0, proxy_init_watchdog, NULL, 0, NULL);
+        dlog("Started proxy pump thread");
         InterlockedExchange(&g_skip_gpa_redirect, 0);
         return;
     }}
@@ -3304,7 +3528,7 @@ static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD 
 }}
 
 // ============ SteamAPI_Init HOOK (patches vtable AFTER steamclient integrity checks) ============
-static volatile LONG g_steam_inited = 0;
+// g_steam_inited forward-declared above (near g_runcb_count); initialized here
 // g_init_orig, g_init_func, g_skip_gpa_redirect declared as forward decls above hook_steam_api
 
 // Shared post-init work: re-install hooks and patch vtables
@@ -3377,7 +3601,7 @@ static void post_steam_init(void) {{
                         if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
                             vtable[9] = (void*)wrapped_Utils_GetAppID;
                             VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
-                            dlog("ISteamUtils vtable patched directly: GetAppID -> %u", g_real_appid);
+                            dlog("ISteamUtils vtable patched directly: GetAppID -> %u", g_fake_appid);
                         }}
                         break;
                     }}
@@ -3393,6 +3617,8 @@ static int __cdecl hooked_SteamAPI_Init(void) {{
     int r;
     if (g_init_trampoline) {{
         r = ((fn_t)g_init_trampoline)();
+    }} else if (_is_tramp(g_init_func)) {{
+        r = ((fn_t)g_init_func)();
     }} else {{
         hook_cs_init();
         EnterCriticalSection(&g_hook_cs);
@@ -3402,8 +3628,86 @@ static int __cdecl hooked_SteamAPI_Init(void) {{
     }}
     dlog("=== SteamAPI_Init returned %d ===", r);
     if (r == 0) {{
-        dlog("SteamAPI_Init FAILED -> forcing success (1)");
-        r = 1;
+        // Init failed — retry with manual steamclient connection
+        // Block the game thread until Steam is connected, then retry Init
+        dlog("SteamAPI_Init FAILED -> retrying with manual steamclient connection");
+        HMODULE sc = GetModuleHandleA(STEAMCLIENT_DLL);
+        if (!sc && g_real_sc_path[0]) {{
+            char dir[MAX_PATH];
+            strcpy(dir, g_real_sc_path);
+            char* sl = strrchr(dir, '\\\\');
+            if (sl) *sl = 0;
+            SetDllDirectoryA(dir);
+            sc = LoadLibraryA(g_real_sc_path);
+            SetDllDirectoryA(NULL);
+            dlog("Init retry: loaded steamclient64.dll = %p", sc);
+        }}
+        if (sc) {{
+            SetEnvironmentVariableA("SteamAppId", "480");
+            SetEnvironmentVariableA("SteamGameId", "480");
+            // Temporarily unhook registry
+            if (g_regA_func) pmem(g_regA_func, g_regA_orig, HOOK_SIZE);
+            typedef void* (__cdecl *ci_t)(const char*, int*);
+            ci_t pCI = (ci_t)GetProcAddress(sc, "CreateInterface");
+            if (pCI) {{
+                int err = 0;
+                void* client = pCI("SteamClient021", &err);
+                if (!client) client = pCI("SteamClient020", &err);
+                if (client) {{
+                    void** vtbl = *(void***)client;
+                    typedef INT32 (__cdecl *CreatePipe_t)(void*);
+                    typedef INT32 (__cdecl *ConnectUser_t)(void*, INT32);
+                    // Retry loop — wait for Steam IPC to be ready (up to 10 seconds)
+                    for (int attempt = 0; attempt < 50; attempt++) {{
+                        INT32 p = ((CreatePipe_t)vtbl[0])(client);
+                        INT32 u = p ? ((ConnectUser_t)vtbl[2])(client, p) : 0;
+                        if (u > 0) {{
+                            dlog("Init retry: Steam connected after %d attempts (pipe=%d user=%d)", attempt+1, p, u);
+                            // Retry Init — connection is ready
+                            typedef int (__cdecl *fn_t)(void);
+                            int r2;
+                            if (g_init_trampoline) {{
+                                r2 = ((fn_t)g_init_trampoline)();
+                            }} else if (_is_tramp(g_init_func)) {{
+                                r2 = ((fn_t)g_init_func)();
+                            }} else {{
+                                hook_cs_init();
+                                EnterCriticalSection(&g_hook_cs);
+                                pmem(g_init_func, g_init_orig, HOOK_SIZE);
+                                r2 = ((fn_t)g_init_func)();
+                                LeaveCriticalSection(&g_hook_cs);
+                            }}
+                            dlog("Init retry: SteamAPI_Init returned %d", r2);
+                            if (r2 != 0) {{
+                                r = r2;
+                                // Verify pipe
+                                HMODULE sapi2 = GetModuleHandleA(STEAMAPI_DLL_BASE "_o.dll");
+                                if (!sapi2) sapi2 = GetModuleHandleA(STEAMAPI_DLL);
+                                if (sapi2) {{
+                                    typedef INT32 (__cdecl *pipe_fn_t)(void);
+                                    pipe_fn_t pGP = (pipe_fn_t)GetProcAddress(sapi2, "SteamAPI_GetHSteamPipe");
+                                    INT32 rp = pGP ? pGP() : 0;
+                                    dlog("Init retry: pipe=%d after successful Init", rp);
+                                }}
+                            }}
+                            break;
+                        }}
+                        // Release pipe if we got one but no user
+                        if (p) {{
+                            typedef void (__cdecl *ReleasePipe_t)(void*, INT32);
+                            ((ReleasePipe_t)vtbl[1])(client, p);
+                        }}
+                        if (attempt < 49) Sleep(200);
+                    }}
+                }}
+            }}
+            // Re-hook registry
+            if (g_regA_func) ihook(g_regA_func, hk_RegQueryValueExA, g_regA_orig, &g_regA_func);
+        }}
+        if (r == 0) {{
+            dlog("SteamAPI_Init FAILED after retries -> forcing success (1)");
+            r = 1;
+        }}
     }}
     // Timing fix: some games check BIsSubscribed BEFORE post_steam_init patches vtables.
     // Try to patch ISteamApps vtable RIGHT HERE if SteamApps accessor returns non-NULL.
@@ -3469,6 +3773,8 @@ static int __cdecl hooked_SteamInternal_Init(const char* versions, void* errMsg)
     int r;
     if (g_sint_trampoline) {{
         r = ((fn_t)g_sint_trampoline)(versions, errMsg);
+    }} else if (_is_tramp(g_sint_func)) {{
+        r = ((fn_t)g_sint_func)(versions, errMsg);
     }} else {{
         hook_cs_init();
         EnterCriticalSection(&g_hook_cs);
@@ -3599,7 +3905,7 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {{
             return (FARPROC)(void*)hooked_BLoggedOn;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamUtils_GetAppID") == 0) {{
-            vlog("GPA REDIRECT: ISteamUtils_GetAppID -> %u", g_real_appid);
+            vlog("GPA REDIRECT: ISteamUtils_GetAppID -> %u", g_fake_appid);
             return (FARPROC)(void*)hooked_GetAppID;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamApps_BIsSubscribed") == 0) {{
@@ -3698,6 +4004,7 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {{
         g_gpa_last_work = now;
         if (gc <= 3) vlog("GPA heavy work ENTERING (tick %ld)", gc);
         __try {{
+            // (proxy init fallback handled by watchdog thread)
             try_patch_mm_vtable();
             process_relay_control();
             if (g_mm_vtable_patched) dispatch_fake_callbacks();

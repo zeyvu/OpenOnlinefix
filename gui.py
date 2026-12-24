@@ -33,10 +33,10 @@ APPID_CACHE = {
     "moonsweepers": (5335510, "hook", "Unity IL2CPP, NEEDS LEGACY BUILD — new build incompatible"),
     "how to fish": (4001890, "hook", "Unity Mono, Steamstub DRM, relay confirmed"),
     "stardew valley": (413150, "proxy", ".NET 6, MP confirmed 2 players"),
-    "teardown": (1167630, "proxy", "Custom engine, lobby works"),
+    "teardown": (1167630, "proxy", "Custom engine, exits before Init in hook mode — needs proxy"),
     "terraria": (105600, "proxy", ".NET/Mono x86, BROKEN — no winmm import, proxy breaks window"),
     "raft": (648800, "hook", "Unity Mono, network issues (PlayFab)"),
-    "valheim": (892970, "hook", "Unity Mono, lobby works"),
+    "valheim": (892970, "proxy", "Unity Mono, exits before Init in hook mode — needs proxy"),
     "bread & fred": (1607680, "hook", "Unity x86, EOS proxy, lobby works"),
     "bread and fred": (1607680, "hook", "Unity x86, EOS proxy, lobby works"),
     "factorio": (427520, "hook", "Custom engine, network issues (ticket verification)"),
@@ -45,15 +45,15 @@ APPID_CACHE = {
     "hearts of iron iv": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
     "hearts of iron 4": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
     "hoi4": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
-    "project zomboid": (108600, "proxy", "Java game, lobby works"),
+    "project zomboid": (108600, "proxy", "Java game, needs proxy mode — hook mode crashes JRE"),
     "lethal company": (1966720, "hook", "Unity Mono x64, MP confirmed 2 players"),
     "r.e.p.o": (3241660, "hook", "Unity Mono x64, Photon PUN, lobby works"),
     "r.e.p.o.": (3241660, "hook", "Unity Mono x64, Photon PUN, lobby works"),
     "repo": (3241660, "hook", "Unity Mono x64, Photon PUN, lobby works"),
     "rv there yet": (3949040, "hook", "UE5 x64, EOS+Steam crossplay, lobby works"),
     "ravenswatch": (2071280, "hook", "Custom engine x64, runs but MP navigation unclear"),
-    "gamble with your friends": (3892270, "hook", "MP confirmed 2 players"),
-    "necesse": (1169040, "hook", "Java, MP confirmed 2 players"),
+    "gamble with your friends": (2793440, "hook", "MP confirmed 2 players"),
+    "necesse": (1169040, "proxy", "Java (steamworks4j), no native steam_api — needs proxy DLL"),
     "content warning": (2881650, "hook", "Unity, Photon networking"),
     "phasmophobia": (739630, "hook", "Unity IL2CPP x64, Photon+Vivox, Goldberg auto-detected, 6 callback hooks, game runs (Unity Cloud auth blocks online)"),
     "peak": (0, "hook", "Xbox GDK (not Steam), incompatible"),
@@ -96,7 +96,7 @@ APPID_CACHE = {
     "stickfight": (674940, "hook", "Unity, Landfall, lobby works"),
     "meccha chameleon": (4704690, "hook", "hide-and-seek body painting game"),
     "mecha chameleon": (4704690, "hook", "hide-and-seek body painting game"),
-    "cuphead": (268910, "hook", "Custom engine, lobby works"),
+    "cuphead": (268910, "proxy", "Unity, older steam_api (690 exports) — needs proxy mode"),
     "moving out 2": (1641700, "hook", "Unity, BROKEN: exits after 20s"),
     "movingout2": (1641700, "hook", "Unity, BROKEN: exits after 20s"),
 }
@@ -237,13 +237,17 @@ def find_steamapi_dll(game_dir, arch):
     if direct.exists():
         return direct
 
-    # Unity: *_Data/Plugins/x86_64/ (or x86/)
+    # Unity: *_Data/Plugins/x86_64/ (or x86/) — newer Unity
+    # Also *_Data/Plugins/ directly — older Unity games
     plugin_subdir = "x86_64" if arch == "x64" else "x86"
     for d in gd.iterdir():
         if d.is_dir() and d.name.endswith("_Data"):
             unity_path = d / "Plugins" / plugin_subdir / steamapi
             if unity_path.exists():
                 return unity_path
+            unity_flat = d / "Plugins" / steamapi
+            if unity_flat.exists():
+                return unity_flat
 
     # UE4: Engine/Binaries/ThirdParty/Steamworks/*/Win64/
     for root, dirs, files in os.walk(str(gd)):
@@ -324,6 +328,57 @@ def detect_il2cpp(game_dir):
             if (d / "il2cpp_data").exists():
                 return True
     return False
+
+
+def detect_java_game(game_dir):
+    """Check if game is Java-based (uses steamworks4j or has .jar files with JRE)."""
+    gd = Path(game_dir)
+    has_jre = any((gd / d).is_dir() for d in ("jre", "jre64", "jre32", "runtime", "java"))
+    if has_jre:
+        for jar in gd.glob("*.jar"):
+            return True
+    for root, dirs, files in os.walk(str(gd)):
+        for f in files:
+            if "steamworks4j" in f.lower():
+                return True
+        if os.path.relpath(root, str(gd)).count(os.sep) > 2:
+            break
+    return False
+
+
+def detect_ue4_shipping_dir(game_dir):
+    """Find UE4/UE5 shipping EXE subdirectory (e.g., FSD/Binaries/Win64/).
+    Returns (shipping_exe_path, shipping_dir) or (None, None)."""
+    gd = Path(game_dir)
+    for sub in gd.iterdir():
+        if not sub.is_dir() or sub.name.startswith("."):
+            continue
+        for arch_dir in ("Win64", "Win32"):
+            bin_dir = sub / "Binaries" / arch_dir
+            if bin_dir.is_dir():
+                for exe in bin_dir.glob("*-Shipping.exe"):
+                    if exe.stat().st_size > 500000:
+                        return exe, bin_dir
+    return None, None
+
+
+def detect_old_steamapi(steamapi_path):
+    """Check if steam_api DLL is an older version (< 250KB, < 750 exports).
+    Older versions may not work well with hook mode.
+    Also checks the _o.dll backup in case our proxy is already deployed."""
+    if not steamapi_path:
+        return False
+    p = Path(steamapi_path)
+    # Check _o.dll backup first (original before proxy deploy)
+    backup = p.with_name(p.stem + "_o" + p.suffix)
+    check = backup if backup.exists() else p
+    if not check.exists():
+        return False
+    try:
+        size = check.stat().st_size
+        return size < 250 * 1024
+    except Exception:
+        return False
 
 
 def detect_injection_method(exe_path, game_dir):
@@ -447,6 +502,9 @@ def detect_injection_method(exe_path, game_dir):
 
     is_goldberg, goldberg_exports = detect_goldberg(steamapi_path)
     is_il2cpp = detect_il2cpp(game_dir)
+    is_java = detect_java_game(game_dir)
+    is_old_steamapi = detect_old_steamapi(steamapi_path)
+    ue4_shipping_exe, ue4_shipping_dir = detect_ue4_shipping_dir(game_dir)
 
     result = {
         "arch": arch,
@@ -467,6 +525,10 @@ def detect_injection_method(exe_path, game_dir):
         "is_il2cpp": is_il2cpp,
         "is_goldberg": is_goldberg,
         "goldberg_exports": goldberg_exports,
+        "is_java": is_java,
+        "is_old_steamapi": is_old_steamapi,
+        "ue4_shipping_exe": str(ue4_shipping_exe) if ue4_shipping_exe else None,
+        "ue4_shipping_dir": str(ue4_shipping_dir) if ue4_shipping_dir else None,
         "needs_delay_appid": needs_delay_appid,
         "has_eos": has_eos,
         "eos_sdk_path": eos_sdk_path,
@@ -495,11 +557,27 @@ def detect_injection_method(exe_path, game_dir):
         (Path(game_dir) / f"{steamapi_base}{s}").exists() for s in original_suffixes
     )
 
-    if is_dotnet and not is_selfcontained_dotnet:
+    # Java games using steamworks4j: no native steam_api DLL to hook — need proxy
+    if is_java and not steamapi_path:
+        result["method"] = "proxy"
+        result["proxy_dll"] = "winmm"
+        result["method_desc"] = f"Steam API Proxy (Java/steamworks4j)"
+        result["reason"] = "Java game (steamworks4j) — no native steam_api to hook, deploy proxy DLL"
+    elif is_java:
+        result["method"] = "proxy"
+        result["proxy_dll"] = "winmm"
+        result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
+        result["reason"] = "Java game — proxy mode safer than hook mode for JRE"
+    elif is_dotnet and not is_selfcontained_dotnet:
         result["method"] = "proxy"
         result["proxy_dll"] = "winmm"
         result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
         result["reason"] = f".NET game (mscoree.dll) — proxy mode required"
+    elif is_old_steamapi and steamapi_path:
+        result["method"] = "proxy"
+        result["proxy_dll"] = "winmm"
+        result["method_desc"] = f"Steam API Proxy ({steamapi_dll})"
+        result["reason"] = f"Older steam_api (<250KB) — proxy mode safer for legacy API versions"
     elif has_steam and result["has_steamstub"]:
         result["method"] = "hook"
         result["proxy_dll"] = "winmm"
@@ -1016,6 +1094,18 @@ class PatchBuilderApp:
         if info.get("has_eos"):
             self.log(f"  EOS SDK: DETECTED ({Path(info['eos_sdk_path']).name})\n", "warn")
             self.log(f"    EOS proxy will be auto-deployed (DeviceId auth bypass)\n", "info")
+        if info.get("is_java"):
+            self.log(f"  Java game: DETECTED (steamworks4j/JRE)\n", "warn")
+            if not info.get("steamapi_exists"):
+                self.log(f"    No native steam_api DLL — proxy DLL will be deployed\n", "info")
+            else:
+                self.log(f"    Proxy mode recommended (hook mode may crash JRE)\n", "info")
+        if info.get("is_old_steamapi"):
+            sa_size = Path(info['steamapi_path']).stat().st_size // 1024 if info.get('steamapi_path') else 0
+            self.log(f"  Old steam_api: {sa_size}KB (< 250KB) — proxy mode recommended\n", "warn")
+        if info.get("ue4_shipping_dir"):
+            self.log(f"  UE4/UE5: Shipping EXE at {info['ue4_shipping_dir']}\n", "info")
+            self.log(f"    Patch files will be deployed THERE, not root\n", "info")
         if info.get("is_il2cpp"):
             self.log(f"  IL2CPP: YES (GameAssembly.dll — native compiled, no managed DLLs)\n", "warn")
         if info.get("is_goldberg"):
@@ -2124,6 +2214,14 @@ class PatchBuilderApp:
         build_suffix = "_x64" if arch == "x64" else "_x86"
         proxy_built = BUILD_DIR / f"steamapi_proxy{build_suffix}.dll"
 
+        # UE4/UE5: deploy to shipping EXE directory
+        detection = getattr(self, '_detection_result', None)
+        deploy_dir = game_dir
+        if detection and detection.get("ue4_shipping_dir"):
+            deploy_dir = Path(detection["ue4_shipping_dir"])
+            self.root.after(0, lambda d=str(deploy_dir): self.log(
+                f"  UE4/UE5: deploying to {d}\n", "info"))
+
         try:
             if not proxy_built.exists():
                 self.root.after(0, lambda: (
@@ -2134,8 +2232,12 @@ class PatchBuilderApp:
                 self.building = False
                 return
 
-            original = game_dir / original_name
-            main_dll = game_dir / steamapi
+            # Find actual steam_api DLL location (may be in Unity subdirectory)
+            steamapi_actual_dir = deploy_dir
+            if detection and detection.get("steamapi_path"):
+                steamapi_actual_dir = Path(detection["steamapi_path"]).parent
+            original = steamapi_actual_dir / original_name
+            main_dll = steamapi_actual_dir / steamapi
 
             # Auto-cleanup: kill game + remove old patch files
             import time, os
@@ -2146,88 +2248,95 @@ class PatchBuilderApp:
             suffix = "64" if arch == "x64" else ""
             exe_swapped = False
 
-            # Check if _o.dll is actually the original (not our proxy)
-            proxy_size = proxy_built.stat().st_size
-            need_backup = True
-            if original.exists():
-                orig_size = original.stat().st_size
-                if orig_size == proxy_size:
-                    # _o.dll is our proxy, not the original — delete it
-                    self.root.after(0, lambda n=original_name: self.log(
-                        f"  WARNING: {n} is our proxy (same size), removing corrupt backup\n", "warn"))
-                    try:
-                        original.unlink()
-                    except OSError:
-                        pass
-                else:
-                    need_backup = False
-                    self.root.after(0, lambda n=original_name, s=orig_size: self.log(
-                        f"  Backup {n} exists ({s:,} bytes)\n", "ok"))
-
-            if need_backup:
-                if main_dll.exists():
-                    main_size = main_dll.stat().st_size
-                    if main_size == proxy_size:
-                        # main dll is already our proxy and no valid backup exists
-                        self.root.after(0, lambda sa=steamapi: self.log(
-                            f"  ERROR: {sa} is already our proxy and original backup is lost!\n"
-                            f"  Use Steam 'Verify integrity of game files' to restore, then redeploy.\n", "err"))
-                        self.root.after(0, lambda: self.set_status("Deploy failed — original DLL lost", "#f38ba8"))
-                        self.root.after(0, lambda: self.set_buttons(True))
-                        self.building = False
-                        return
-                    for attempt in range(4):
+            # Java game with no steam_api DLL: just deploy our proxy as the DLL
+            is_java_no_steamapi = (detection and detection.get("is_java") and
+                                   not detection.get("steamapi_exists"))
+            if is_java_no_steamapi:
+                shutil.copy2(proxy_built, deploy_dir / steamapi)
+                sz = proxy_built.stat().st_size
+                self.root.after(0, lambda sa=steamapi, s=sz: self.log(
+                    f"  Deployed {sa} proxy ({s:,} bytes) — Java game, no original to backup\n", "ok"))
+            else:
+                # Check if _o.dll is actually the original (not our proxy)
+                proxy_size = proxy_built.stat().st_size
+                need_backup = True
+                if original.exists():
+                    orig_size = original.stat().st_size
+                    if orig_size == proxy_size:
+                        self.root.after(0, lambda n=original_name: self.log(
+                            f"  WARNING: {n} is our proxy (same size), removing corrupt backup\n", "warn"))
                         try:
-                            os.rename(str(main_dll), str(original))
-                            break
-                        except (PermissionError, OSError):
-                            if attempt < 3:
-                                self.root.after(0, lambda sa=steamapi, a=attempt: self.log(
-                                    f"  {sa} is locked, retrying in 2s... ({a+1}/4)\n", "warn"))
-                                time.sleep(2)
-                            else:
-                                self.root.after(0, lambda sa=steamapi: self.log(
-                                    f"  ERROR: Cannot move {sa} — close the game and Steam first.\n", "err"))
-                                raise
-                    sz = original.stat().st_size
-                    self.root.after(0, lambda n=original_name, s=sz: self.log(f"  Backed up {n} ({s:,} bytes)\n", "ok"))
-                else:
-                    self.root.after(0, lambda sa=steamapi: self.log(f"  WARNING: {sa} not found in game dir\n", "warn"))
-
-            # Deploy proxy as main steam_api DLL (retry if locked)
-            for attempt in range(4):
-                try:
-                    shutil.copy2(proxy_built, main_dll)
-                    break
-                except (PermissionError, OSError):
-                    if attempt < 3:
-                        self.root.after(0, lambda sa=steamapi, a=attempt: self.log(
-                            f"  {sa} is locked, retrying in 2s... ({a+1}/4)\n", "warn"))
-                        time.sleep(2)
+                            original.unlink()
+                        except OSError:
+                            pass
                     else:
-                        self.root.after(0, lambda sa=steamapi: self.log(
-                            f"  ERROR: {sa} is locked — close the game and Steam first.\n", "err"))
-                        raise
-            sz = proxy_built.stat().st_size
-            self.root.after(0, lambda sa=steamapi, s=sz: self.log(f"  Deployed {sa} proxy ({s:,} bytes)\n", "ok"))
+                        need_backup = False
+                        self.root.after(0, lambda n=original_name, s=orig_size: self.log(
+                            f"  Backup {n} exists ({s:,} bytes)\n", "ok"))
 
-            # Write steam_appid.txt
-            fake_id = self.fake_appid.get()
-            (game_dir / "steam_appid.txt").write_text(fake_id, encoding="ascii")
-            self.root.after(0, lambda fid=fake_id: self.log(f"  steam_appid.txt = {fid}\n", "ok"))
+                if need_backup:
+                    if main_dll.exists():
+                        main_size = main_dll.stat().st_size
+                        if main_size == proxy_size:
+                            self.root.after(0, lambda sa=steamapi: self.log(
+                                f"  ERROR: {sa} is already our proxy and original backup is lost!\n"
+                                f"  Use Steam 'Verify integrity of game files' to restore, then redeploy.\n", "err"))
+                            self.root.after(0, lambda: self.set_status("Deploy failed — original DLL lost", "#f38ba8"))
+                            self.root.after(0, lambda: self.set_buttons(True))
+                            self.building = False
+                            return
+                        for attempt in range(4):
+                            try:
+                                os.rename(str(main_dll), str(original))
+                                break
+                            except (PermissionError, OSError):
+                                if attempt < 3:
+                                    self.root.after(0, lambda sa=steamapi, a=attempt: self.log(
+                                        f"  {sa} is locked, retrying in 2s... ({a+1}/4)\n", "warn"))
+                                    time.sleep(2)
+                                else:
+                                    self.root.after(0, lambda sa=steamapi: self.log(
+                                        f"  ERROR: Cannot move {sa} — close the game and Steam first.\n", "err"))
+                                    raise
+                        sz = original.stat().st_size
+                        self.root.after(0, lambda n=original_name, s=sz: self.log(f"  Backed up {n} ({s:,} bytes)\n", "ok"))
+                    else:
+                        self.root.after(0, lambda sa=steamapi: self.log(f"  WARNING: {sa} not found in game dir\n", "warn"))
+
+                # Deploy proxy as main steam_api DLL (retry if locked)
+                for attempt in range(4):
+                    try:
+                        shutil.copy2(proxy_built, main_dll)
+                        break
+                    except (PermissionError, OSError):
+                        if attempt < 3:
+                            self.root.after(0, lambda sa=steamapi, a=attempt: self.log(
+                                f"  {sa} is locked, retrying in 2s... ({a+1}/4)\n", "warn"))
+                            time.sleep(2)
+                        else:
+                            self.root.after(0, lambda sa=steamapi: self.log(
+                                f"  ERROR: {sa} is locked — close the game and Steam first.\n", "err"))
+                            raise
+                sz = proxy_built.stat().st_size
+                self.root.after(0, lambda sa=steamapi, s=sz: self.log(f"  Deployed {sa} proxy ({s:,} bytes)\n", "ok"))
+
+            # Write steam_appid.txt with REAL AppID (OnlineFix overrides to FakeAppId=480 at runtime)
+            real_id_for_file = self.real_appid.get() or self.fake_appid.get()
+            (deploy_dir / "steam_appid.txt").write_text(real_id_for_file, encoding="ascii")
+            self.root.after(0, lambda fid=real_id_for_file: self.log(f"  steam_appid.txt = {fid}\n", "ok"))
 
             # Deploy StubDRM + OnlineFix (loaded via PE imports in the proxy DLL)
             if self.needs_stubdrm.get() and not exe_swapped:
                 stubdrm_name = f"StubDRM{suffix}.dll"
                 stubdrm_src = BUILD_DIR / stubdrm_name
                 if stubdrm_src.exists():
-                    shutil.copy2(stubdrm_src, game_dir / stubdrm_name)
+                    shutil.copy2(stubdrm_src, deploy_dir / stubdrm_name)
                     self.root.after(0, lambda n=stubdrm_name: self.log(f"  Deployed {n} (loaded via proxy import)\n", "ok"))
 
                 # text_section.bin
                 tb = BUILD_DIR / "text_section.bin"
                 if tb.exists():
-                    shutil.copy2(tb, game_dir / "text_section.bin")
+                    shutil.copy2(tb, deploy_dir / "text_section.bin")
             elif exe_swapped:
                 self.root.after(0, lambda: self.log(f"  Skipping StubDRM (EXE already DRM-free)\n", "dim"))
 
@@ -2235,28 +2344,41 @@ class PatchBuilderApp:
             onlinefix_name = f"OnlineFix{suffix}.dll"
             onlinefix_src = BUILD_DIR / onlinefix_name
             if onlinefix_src.exists():
-                shutil.copy2(onlinefix_src, game_dir / onlinefix_name)
+                shutil.copy2(onlinefix_src, deploy_dir / onlinefix_name)
                 self.root.after(0, lambda n=onlinefix_name: self.log(f"  Deployed {n} (loaded via proxy import)\n", "ok"))
 
             # Deploy SteamOverlay DLL
             overlay_name = f"SteamOverlay{suffix}.dll"
             overlay_src = BUILD_DIR / overlay_name
             if overlay_src.exists():
-                shutil.copy2(overlay_src, game_dir / overlay_name)
+                shutil.copy2(overlay_src, deploy_dir / overlay_name)
                 self.root.after(0, lambda n=overlay_name: self.log(f"  Deployed {n}\n", "ok"))
 
             # Deploy RelayClient DLL
             relay_name = f"RelayClient{suffix}.dll"
             relay_src = BUILD_DIR / relay_name
             if relay_src.exists():
-                shutil.copy2(relay_src, game_dir / relay_name)
+                shutil.copy2(relay_src, deploy_dir / relay_name)
                 self.root.after(0, lambda n=relay_name: self.log(f"  Deployed {n}\n", "ok"))
 
+            # Deploy winmm.dll proxy loader (needed for DLL injection even in proxy mode)
+            winmm_src = BUILD_DIR / f"winmm{build_suffix}.dll"
+            if winmm_src.exists():
+                shutil.copy2(winmm_src, deploy_dir / "winmm.dll")
+                self.root.after(0, lambda: self.log(f"  winmm.dll (DLL loader)\n", "ok"))
+
             # dlllist.txt — list all DLLs for the loader
-            dll_list = [overlay_name, onlinefix_name]
+            # StubDRM must be FIRST so it handles DRM before other DLLs run
+            dll_list = []
+            if self.needs_stubdrm.get():
+                stubdrm_name = f"StubDRM{suffix}.dll"
+                stubdrm_src = BUILD_DIR / stubdrm_name
+                if stubdrm_src.exists() and (deploy_dir / stubdrm_name).exists():
+                    dll_list.append(stubdrm_name)
+            dll_list.extend([overlay_name, onlinefix_name])
             if relay_src.exists():
                 dll_list.append(relay_name)
-            (game_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
+            (deploy_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
 
             # Write OnlineFix.ini
             real_id = self.real_appid.get()
@@ -2267,14 +2389,21 @@ class PatchBuilderApp:
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
             detection = getattr(self, '_detection_result', None)
             is_dotnet = detection.get("is_dotnet", False) if detection else False
-            disable_gpa = "1" if is_dotnet else "0"
-            disable_ll = "1" if is_dotnet else "0"
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
-            (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
+            is_java = detection.get("is_java", False) if detection else False
+            disable_gpa = "1" if (is_dotnet or is_java) else "0"
+            disable_ll = "1" if (is_dotnet or is_java) else "0"
+            force_proxy = "1"  # Always ForceProxy=1 in proxy mode — OnlineFix must not hook our proxy DLL
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\nForceProxy={force_proxy}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
+            (deploy_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
+            extra_notes = []
             if is_dotnet:
-                self.root.after(0, lambda: self.log(f"  OnlineFix.ini written (DisableGPAHook=1 for .NET)\n", "ok"))
-            else:
-                self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
+                extra_notes.append("DisableGPAHook=1 for .NET")
+            if is_java:
+                extra_notes.append("ForceProxy=1 for Java")
+            if detection and detection.get("is_old_steamapi"):
+                extra_notes.append("ForceProxy=1 for old steam_api")
+            note = f" ({', '.join(extra_notes)})" if extra_notes else ""
+            self.root.after(0, lambda n=note: self.log(f"  OnlineFix.ini written{n}\n", "ok"))
 
             # Auto-deploy System.Native.dll stub (proxy mode too)
             detection = getattr(self, '_detection_result', None)
@@ -2336,7 +2465,7 @@ class PatchBuilderApp:
                 for item in ref_dir.iterdir():
                     if item.name.lower() in our_files:
                         continue
-                    dst = game_dir / item.name
+                    dst = deploy_dir / item.name
                     if item.is_file():
                         if not dst.exists():
                             shutil.copy2(item, dst)
@@ -2379,6 +2508,14 @@ class PatchBuilderApp:
             import time
             time.sleep(0.5)
 
+            # UE4/UE5: deploy to shipping EXE directory, not root
+            detection = getattr(self, '_detection_result', None)
+            deploy_dir = game_dir
+            if detection and detection.get("ue4_shipping_dir"):
+                deploy_dir = Path(detection["ue4_shipping_dir"])
+                self.root.after(0, lambda d=str(deploy_dir): self.log(
+                    f"  UE4/UE5: deploying to {d}\n", "info"))
+
             # StubDRM handles Steamstub DRM at runtime — no EXE swap needed
             # (matches reference OnlineFix method: keep original EXE, deploy StubDRM64.dll)
             exe_swapped = False
@@ -2386,7 +2523,7 @@ class PatchBuilderApp:
             has_stubdrm = stubdrm_name in self.dll_vars and self.dll_vars[stubdrm_name][0].get()
 
             # Remove leftover winmm_o.dll from old approach (new winmm loads from System32 directly)
-            old_winmm_o = game_dir / "winmm_o.dll"
+            old_winmm_o = deploy_dir / "winmm_o.dll"
             if old_winmm_o.exists():
                 try:
                     old_winmm_o.unlink()
@@ -2409,7 +2546,7 @@ class PatchBuilderApp:
                 if not src.exists():
                     self.root.after(0, lambda n=name: self.log(f"  WARNING: {n} not in build/\n", "warn"))
                     continue
-                shutil.copy2(src, game_dir / name)
+                shutil.copy2(src, deploy_dir / name)
                 sz = src.stat().st_size
                 deployed += 1
                 self.root.after(0, lambda n=name, s=sz: self.log(f"  {n} ({s:,} bytes)\n", "ok"))
@@ -2418,17 +2555,19 @@ class PatchBuilderApp:
             if has_stubdrm and not exe_swapped:
                 tb = BUILD_DIR / "text_section.bin"
                 if tb.exists():
-                    shutil.copy2(tb, game_dir / "text_section.bin")
+                    shutil.copy2(tb, deploy_dir / "text_section.bin")
 
-            dll_list = [f"SteamOverlay{suffix}.dll", f"OnlineFix{suffix}.dll"]
+            # StubDRM must be FIRST so it handles DRM before other DLLs run
+            dll_list = []
             if has_stubdrm and not exe_swapped:
                 dll_list.append(stubdrm_name)
+            dll_list.extend([f"SteamOverlay{suffix}.dll", f"OnlineFix{suffix}.dll"])
 
             # Deploy RelayClient DLL and add to dlllist.txt (matches reference OnlineFix method)
             relay_name = f"RelayClient{suffix}.dll"
             relay_src = BUILD_DIR / relay_name
             if relay_src.exists():
-                shutil.copy2(relay_src, game_dir / relay_name)
+                shutil.copy2(relay_src, deploy_dir / relay_name)
                 dll_list.append(relay_name)
                 self.root.after(0, lambda n=relay_name: self.log(f"  {n}\n", "ok"))
 
@@ -2452,7 +2591,7 @@ class PatchBuilderApp:
                 for item in ref_dir.iterdir():
                     if item.name.lower() in our_files:
                         continue
-                    dst = game_dir / item.name
+                    dst = deploy_dir / item.name
                     if item.is_file():
                         if not dst.exists():
                             shutil.copy2(item, dst)
@@ -2476,7 +2615,7 @@ class PatchBuilderApp:
                     self.root.after(0, lambda c=extra_count: self.log(
                         f"  Deployed {c} extra files from reference patch\n", "info"))
 
-            (game_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
+            (deploy_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
 
             real_id = self.real_appid.get()
             fake_id = self.fake_appid.get()
@@ -2487,9 +2626,11 @@ class PatchBuilderApp:
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
             detection = getattr(self, '_detection_result', None)
             is_dotnet = detection.get("is_dotnet", False) if detection else False
-            disable_gpa = "1" if is_dotnet else "0"
-            disable_ll = "1" if is_dotnet else "0"
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
+            is_java = detection.get("is_java", False) if detection else False
+            disable_gpa = "1" if (is_dotnet or is_java) else "0"
+            disable_ll = "1" if (is_dotnet or is_java) else "0"
+            force_proxy = "0"  # Hook mode: OnlineFix hooks the real steam_api DLL
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\nForceProxy={force_proxy}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             # Deploy EOS proxy if game uses Epic Online Services
             eos_deployed = False
             has_eos = detection.get("has_eos", False) if detection else False
@@ -2617,7 +2758,8 @@ class PatchBuilderApp:
                 ue4_ini = ue4_path / "OnlineFix.ini"
                 if not ue4_ini.exists():
                     (ue4_path / "OnlineFix.ini").write_text(ini, encoding="ascii")
-                    (ue4_path / "steam_appid.txt").write_text(fake_id, encoding="ascii")
+                    real_id_for_file = real_id or fake_id
+                    (ue4_path / "steam_appid.txt").write_text(real_id_for_file, encoding="ascii")
                     self.root.after(0, lambda p=str(ue4_path): self.log(
                         f"  UE4 Engine path: deployed config to {Path(p).name}/\n", "ok"))
                 # Deploy OnlineFix DLL to UE4 path too if not there
@@ -2630,7 +2772,7 @@ class PatchBuilderApp:
 
             # Create steam_settings folder for Goldberg if not present
             if detection and detection.get("is_goldberg"):
-                steam_settings = game_dir / "steam_settings"
+                steam_settings = deploy_dir / "steam_settings"
                 if not steam_settings.exists():
                     steam_settings.mkdir(exist_ok=True)
                     (steam_settings / "steam_appid.txt").write_text(
@@ -2638,10 +2780,11 @@ class PatchBuilderApp:
                     self.root.after(0, lambda: self.log(
                         f"  Created steam_settings/ for Goldberg\n", "ok"))
 
-            (game_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
-            (game_dir / "steam_appid.txt").write_text(fake_id, encoding="ascii")
+            (deploy_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
+            real_id_for_file = real_id or fake_id
+            (deploy_dir / "steam_appid.txt").write_text(real_id_for_file, encoding="ascii")
 
-            mismatches = validate_deployed_dlls(game_dir, arch)
+            mismatches = validate_deployed_dlls(deploy_dir, arch)
             if mismatches:
                 mm_text = ", ".join(f"{n}={a}" for n, a in mismatches)
                 self.root.after(0, lambda d=deployed, mm=mm_text: (
