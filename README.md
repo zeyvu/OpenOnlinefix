@@ -121,7 +121,7 @@ Enabled=1
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Game Status (15 verified working)
+## Game Status (16 verified working)
 
 ### ✅ MP confirmed (2 players tested) — 4 games
 
@@ -132,7 +132,7 @@ Enabled=1
 | 3 | Gamble With Friends | Hook | x64 |
 | 4 | Necesse | Hook | x64 |
 
-### 🟢 Lobby works (host + Shift+Tab verified) — 11 games
+### 🟢 Lobby works (host + Shift+Tab verified) — 12 games
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
@@ -147,13 +147,14 @@ Enabled=1
 | 13 | Moon Sweepers | Hook | x64 | |
 | 14 | Core Keeper | Hook | x64 | Unity Mono, uses family-share license |
 | 15 | Dome Keeper | Hook | x64 | Godot, DelayFakeAppId=1 |
+| 16 | PlateUp | Hook | x64 | Unity Mono, DelayFakeAppId=1 |
 
 ### 🔧 Needs investigation — 2 games
 
 | # | Game | Mode | Arch | Issue |
 |---|------|------|------|-------|
-| 16 | Deep Rock Galactic | Hook | x64 | Patch loads fine but game black screens |
-| 17 | Terraria | Proxy | x86 | .NET game, patch loads but game uses real Steam license |
+| 17 | Deep Rock Galactic | Hook | x64 | Patch loads fine but game black screens |
+| 18 | Terraria | Proxy | x86 | .NET game, patch loads but game uses real Steam license |
 
 ## Third-Party Backend Support
 

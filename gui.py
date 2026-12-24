@@ -87,9 +87,9 @@ APPID_CACHE = {
     "humanfallflat": (477160, "hook", "Unity x86, BROKEN: blank screen"),
     "golf with your friends": (431240, "hook", "Unity IL2CPP x64, network issues"),
     "golfwithyourfriends": (431240, "hook", "Unity IL2CPP x64, network issues"),
-    "plateup": (1599600, "hook", "Unity, BROKEN: crashed on screen"),
-    "plateup!": (1599600, "hook", "Unity, BROKEN: crashed on screen"),
-    "plate up": (1599600, "hook", "Unity, BROKEN: crashed on screen"),
+    "plateup": (1599600, "hook", "Unity Mono, lobby works, DelayFakeAppId=1"),
+    "plateup!": (1599600, "hook", "Unity Mono, lobby works, DelayFakeAppId=1"),
+    "plate up": (1599600, "hook", "Unity Mono, lobby works, DelayFakeAppId=1"),
     "stick fight": (674940, "hook", "Unity, Landfall, lobby works"),
     "stick fight the game": (674940, "hook", "Unity, Landfall, lobby works"),
     "stick fight: the game": (674940, "hook", "Unity, Landfall, lobby works"),
@@ -412,6 +412,7 @@ def detect_injection_method(exe_path, game_dir):
 
     # Delay fake AppID: use real AppID during early startup, switch to 480 when steamclient loads
     # Only for Godot games — crashed Stick Fight (Unity Mono) with corrupted vtable pointer
+    # PlateUp also needs it but is handled via DELAY_APPID_APPIDS override in GUI
     needs_delay_appid = is_godot
 
     # Detect EOS (Epic Online Services) SDK
@@ -1078,6 +1079,13 @@ class PatchBuilderApp:
         self._detection_result = info
         self._steamapi_path = info.get("steamapi_path")
         self._needs_delay_appid = info.get("needs_delay_appid", False)
+        # Some non-Godot games also need DelayFakeAppId (PlateUp). Override by AppID.
+        DELAY_APPID_APPIDS = {1637320, 1599600}  # Dome Keeper, PlateUp
+        try:
+            if int(self.real_appid.get()) in DELAY_APPID_APPIDS:
+                self._needs_delay_appid = True
+        except (ValueError, AttributeError):
+            pass
 
         # Show detected third-party SDKs
         third_party = info.get("third_party", [])
