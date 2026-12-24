@@ -121,7 +121,7 @@ Enabled=1
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Game Status (19 verified working)
+## Game Status (21 verified working)
 
 ### ✅ MP confirmed (2 players tested) — 4 games
 
@@ -132,7 +132,7 @@ Enabled=1
 | 3 | Gamble With Friends | Hook | x64 |
 | 4 | Necesse | Hook | x64 |
 
-### 🟢 Lobby works (host + Shift+Tab verified) — 15 games
+### 🟢 Lobby works (host + Shift+Tab verified) — 17 games
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
@@ -151,34 +151,36 @@ Enabled=1
 | 17 | Ravenswatch | Hook | x64 | Custom engine, StubDRM + EOS |
 | 18 | Risk of Rain 2 | Hook | x64 | Unity Mono, DelayFakeAppId=1, no Shift+Tab |
 | 19 | RV There Yet | Hook | x64 | UE5, RedpointEOS, DelayFakeAppId=1 |
+| 20 | Satisfactory | Hook (version.dll) | x64 | UE5, EOS proxy, DelayFakeAppId=1, MP confirmed |
+| 21 | Defilade | Hook | x64 | Godot 4.7, DelayFakeAppId=1, can join servers |
 
-### 🔴 Not working — tested and failed
+### 🔴 Blocked — server-side auth or anti-cheat
 
-| # | Game | Arch | Issue |
-|---|------|------|-------|
-| — | Deep Rock Galactic | x64 | Black screen after patch loads |
-| — | Terraria | x86 | .NET, uses real Steam license |
-| — | Phasmophobia | x64 | Unity Cloud auth rejects Spacewar token server-side |
-| — | PEAK | x64 | Photon + EOS auth both reject Spacewar token |
-| — | Overcooked | x86 | Old CSteamworks, SteamAPI_Init never called |
-| — | Bodycam | x64 | UE5 + EAC anti-cheat blocks injection |
-| — | Castle Crashers | x86 | No winmm import, proxy mode steam_api_o.dll not found |
-| — | Hearts of Iron IV | x64 | Paradox launcher crash |
-| — | Satisfactory | x64 | Uses legit Steam license |
-| — | Human Fall Flat | x86 | Blank screen |
-| — | Moving Out 2 | x64 | Exits after 20s |
-| — | Defilade | x64 | Uses Steam library license |
+| Game | Arch | Issue |
+|------|------|-------|
+| Deep Rock Galactic | x64 | Hooks work but UE4 online subsystem rejects Spacewar session |
+| Phasmophobia | x64 | Unity Cloud auth rejects Spacewar token server-side |
+| PEAK | x64 | Photon + EOS auth both reject Spacewar token |
+| Raft | x64 | PlayFab server-side auth rejects Spacewar tickets |
+| Bodycam | x64 | EasyAntiCheat blocks all DLL injection |
+| Payday 2 | x64 | Diesel engine integrity check crashes on any steam_api inline hook |
 
-### 🟡 Partial / untested
+### 🔴 Not working — client-side issues
 
-| # | Game | Arch | Issue |
-|---|------|------|-------|
-| — | Raft | x64 | Steam hooks work, needs multiplayer test (PlayFab auth) |
-| — | MECCHA CHAMELEON | x64 | EOS DeviceId creation fails, OnlineFix never loaded |
-| — | Palworld | x64 | UE5 + SteamStub + EOS, untested |
-| — | Payday 2 | x64 | Diesel engine + EOS, untested |
-| — | Overcooked 2 | x86 | Pure Steam + Goldberg, untested |
-| — | Noita | x86 | DisableGPAHook=1 needed, tested OK but no MP verification |
+| Game | Arch | Issue |
+|------|------|-------|
+| Castle Crashers | x86 | SteamStub DRM exits before SteamAPI_Init is reached |
+| Overcooked | x86 | Old CSteamworks P/Invoke path, hooks never trigger |
+| Human Fall Flat | x86 | Crashes during ISteamMatchmaking vtable patching |
+| Moving Out 2 | x64 | Game exits without ever calling SteamAPI_Init |
+| Noita | x86 | Doesn't open with patch applied |
+
+### 🟡 Untested
+
+| Game | Arch | Issue |
+|------|------|-------|
+| Palworld | x64 | UE5 + SteamStub + EOS, untested |
+| Hearts of Iron IV | x64 | Not installed (empty directory) |
 
 ## Third-Party Backend Support
 

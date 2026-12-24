@@ -4315,16 +4315,22 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
             }}
         }}
 
+        int skip_steam_hooks = GetPrivateProfileIntA("Misc", "SkipSteamAPIHooks", 0, ini_path);
+        if (skip_steam_hooks) dlog("SkipSteamAPIHooks=1: skipping ALL steam_api/steamclient hooks");
+
         // Try multiple ways to find steam_api DLL
         // Hook steamclient if already loaded (e.g. by SteamOverlay64.dll)
+        if (!skip_steam_hooks) {{
         HMODULE sc = GetModuleHandleA(STEAMCLIENT_DLL);
         if (sc) {{
             dlog("%s already loaded at %p", STEAMCLIENT_DLL, sc);
             g_real_sc = sc;
             hook_steamclient_ci(sc);
         }}
+        }}
 
         // Try multiple ways to find steam_api DLL
+        if (!skip_steam_hooks) {{
         HMODULE steam_api = GetModuleHandleA(STEAMAPI_DLL);
         if (!steam_api) {{
             dlog("GetModuleHandle: %s not found, trying direct load from Plugins...", STEAMAPI_DLL);
@@ -4349,6 +4355,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
             dlog("Starting watcher thread for %s", STEAMAPI_DLL);
             CreateThread(NULL, 0, steam_api_watcher_thread, NULL, 0, NULL);
         }}
+        }} // end skip_steam_hooks check
 
         // Load RelayClient DLL if present (separate relay networking)
         {{

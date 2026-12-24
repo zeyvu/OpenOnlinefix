@@ -1,102 +1,106 @@
-# Worker Task R34 — Fix Stick Fight crash on fresh install (hook mode trampoline bugs)
+# WORKER TASK: Fix Terraria + Factorio Multiplayer
 
-## DO NOT MODIFY: gui.py
-## CRITICAL RULE: DO NOT RE-PATCH WORKING GAMES
-Only work on Stick Fight at `C:\Games\stickfight\`.
+## Context
+Project: `D:\ooo\decompiled\python_reconstruction`
+GitHub: https://github.com/zeyvu/OpenOnlinefix
 
-## Problem
-New OnlineFix64.dll build crashes Stick Fight on fresh Steam install. The legacy build (250,368B) WORKS. Three related bugs in `install_short_hook` trampoline system.
+Steam multiplayer patch system. Hooks Steam API vtables, spoofs AppID to Spacewar (480) for multiplayer. 21 games already working.
 
-## Test Game
-- **Path**: `C:\Games\stickfight\steamapps\common\Stick_Fight_The_Game\`
-- **EXE**: `StickFight.exe` (Unity 5.6.7f1, x64)
-- **INI**: `OnlineFix.ini` — RealAppId=674940, FakeAppId=480, ForceProxy=0 (DO NOT add BOM)
-- **Working legacy**: `D:\ooo\decompiled\python_reconstruction\build\OnlineFix64_legacy_hookmode.dll` (250,368B) — DO NOT overwrite
-- **Build script**: `D:\ooo\decompiled\python_reconstruction\build_onlinefix.py`
+**DO NOT TOUCH THE 21 WORKING GAMES OR THEIR FILES.**
 
-## How to test
+Build DLLs: `D:\ooo\decompiled\python_reconstruction\build\`
+Key DLLs: `OnlineFix64.dll` / `OnlineFix.dll` (x86), `winmm_x64.dll` / `winmm_x86.dll`, `StubDRM64.dll`, `EOSSDK-Win64-Shipping.dll` (EOS proxy), `steamapi_proxy_x64.dll` / `steamapi_proxy_x86.dll`
+
+## General rules
+- OnlineFix.ini must be **ASCII (no UTF-8 BOM!)** — `[System.IO.File]::WriteAllText($path, $content, [System.Text.Encoding]::ASCII)`
+- `steam_appid.txt` = **REAL AppID** (not 480)
+- Hook mode: `ForceProxy=0` / Proxy mode: `ForceProxy=1`
+- INI sections: `[Main]` for RealAppId/FakeAppId, `[Misc]` for ForceProxy/DelayFakeAppId
+- Always check `onlinefix.log` after launch
+- If the game doesn't open or crashes, check the game's own crash log too
+
+## GAME 1: Terraria (PRIORITY — x86 game)
+
+**Location:** `C:\Games\terraria\steamapps\common\Terraria`
+**AppID:** 105600
+**Architecture:** x86 (.NET/XNA game)
+**Steam API:** `steam_api.dll` (265,064 bytes original, backed up as `steam_api_o.dll`)
+**Current state:** Worker previously deployed hook+proxy combo (winmm.dll + steam_api proxy + ForceProxy=1 + DisableGPAHook=1 + DisableLLHooks=1). Claims it works but NOT VERIFIED by user.
+
+**What you need to do:**
+1. The game already has patch files deployed. Launch it and see if it actually opens and runs.
+2. Check if it shows as Spacewar in Steam (this is what we need for MP).
+3. If it crashes, read `onlinefix.log` and the game's crash log.
+4. If the current approach doesn't work, try different configs:
+   - Try hook-only mode (remove steam_api proxy, ForceProxy=0)
+   - Try proxy-only mode (remove winmm.dll, ForceProxy=1)
+   - Try with DisableGPAHook=0 and DisableLLHooks=0
+5. IMPORTANT: Terraria uses `steamnetworkingsockets.dll` for networking — make sure our hooks don't break that.
+6. Terraria is x86 (.NET), so use x86 DLLs: `winmm_x86.dll`, `OnlineFix.dll` (not OnlineFix64.dll)
+
+**Key files to check:**
+- `steam_api.dll` — currently our proxy (284,160 bytes)
+- `steam_api_o.dll` — original backup (265,064 bytes)
+- `winmm.dll` — our hook loader (154,624 bytes)
+- `OnlineFix.dll` — x86 hooks (190,976 bytes)
+- `OnlineFix.ini` — config (ForceProxy=1, DisableGPAHook=1, DisableLLHooks=1)
+- `dlllist.txt` — SteamOverlay.dll, OnlineFix.dll, RelayClient.dll
+
+**To rebuild x86 DLLs:**
 ```powershell
 cd D:\ooo\decompiled\python_reconstruction
-python build_onlinefix.py
-Copy-Item build\OnlineFix64.dll "C:\Games\stickfight\steamapps\common\Stick_Fight_The_Game\OnlineFix64.dll" -Force
-Start-Process "C:\Games\stickfight\steamapps\common\Stick_Fight_The_Game\StickFight.exe" -WorkingDirectory "C:\Games\stickfight\steamapps\common\Stick_Fight_The_Game"
-```
-Wait 60+ seconds. Check `onlinefix.log` and any `2026-*\error.log` crash reports in the game folder.
-
-## User cannot send images — read crash logs yourself
-The user cannot send screenshots. You must autonomously:
-1. Build, deploy, launch
-2. Wait 60 seconds
-3. Check if process is still running: `Get-Process StickFight -ErrorAction SilentlyContinue`
-4. Read `onlinefix.log` for hook info
-5. Read any new `error.log` crash reports
-6. Fix and repeat
-
-## THREE BUGS (all in `build_onlinefix.py`)
-
-### Bug 1: Unhook-call-rehook zeroes trampolines — PARTIALLY FIXED
-When `try_hook_any` falls back to `install_short_hook`, `g_runcb_func` = trampoline (VirtualAlloc'd), NOT the original steam_api target. But hooked functions do:
-```c
-pmem(g_runcb_func, g_runcb_orig, HOOK_SIZE);  // g_runcb_orig is ALL ZEROS (never set for short_hook)
-((fn_t)g_runcb_func)();                        // calling zeroed trampoline → CRASH
-ihook(g_runcb_func, hooked_RunCallbacks, ...); // re-hooks the trampoline (wrong!)
+python -I build_winmm_proxy.py --x86
+python -I build_onlinefix.py --x86
+python -I build_steamapi_proxy.py --source "C:\Games\terraria\steamapps\common\Terraria\steam_api_o.dll" --x86
 ```
 
-**Already applied**: `_is_tramp()` helper checks if func is outside steam_api range → skips unhook/rehook for trampolines. Applied to 6 hooked_* functions + reapply_hook_if_removed.
+---
 
-### Bug 2: `fn_size_ok` wrongly rejects 32-byte functions — PARTIALLY FIXED
-RunCallbacks is 32 bytes (CC at byte 32) but `fn_size_ok` found a 0xC3 byte inside a CMP instruction displacement, thinking it was a function boundary at byte ~10. Result: 10 < 14 → "too small" → forces install_short_hook.
+## GAME 2: Factorio
 
-**Already applied**: Simplified fn_size_ok to `fn_actual_size(fn, 128) >= need`. BUT RunCallbacks STILL shows "short-jmp trampoline" in logs! Investigate why. The key diagnostic:
+**Location:** `C:\Games\factorio\steamapps\common\Factorio`
+**AppID:** 427520
+**Architecture:** x64 (custom engine)
+**Current state:** Worker deployed hook mode (winmm.dll + OnlineFix64.dll). Claims it works but NOT VERIFIED by user. ForceProxy=0, Relay disabled.
 
+**What you need to do:**
+1. The game already has patch files deployed. Launch it and see if it opens.
+2. Check if it shows as Spacewar in Steam.
+3. The EXE is likely in `bin/x64/factorio.exe` (Factorio uses a subfolder structure). Make sure our winmm.dll is next to the actual EXE, not in root.
+4. If it crashes, read `onlinefix.log`.
+5. Factorio has its own multiplayer system (direct IP connect + Steam matchmaking). Test if the game's multiplayer menu works.
+6. Previous session said "network issues (ticket verification)" — the game may validate Steam auth tickets server-side. If the lobby/join fails, check if it's client-side or server-side auth rejection.
+
+**Key files:**
+- `winmm.dll` — our hook loader (in root, may need to be next to exe)
+- `OnlineFix64.dll` — hooks
+- `OnlineFix.ini` — config (ForceProxy=0, all hooks enabled)
+- `dlllist.txt` — DLL load list
+
+**To rebuild x64 DLLs:**
+```powershell
+cd D:\ooo\decompiled\python_reconstruction
+python -I build_winmm_proxy.py
+python -I build_onlinefix.py
 ```
-# MUST see this after fix:
-Hooked RunCallbacks              ← NO "(short-jmp trampoline)" suffix
-Hook mode: N hooked (1 via short-jmp)  ← ONLY RegisterCallResult (E9 thunk) should be short-jmp
 
-# BAD — means fn_size_ok still broken:
-Hooked RunCallbacks (short-jmp trampoline)
-```
+---
 
-### Bug 3: install_short_hook doesn't respect instruction boundaries — NOT FIXED
-`install_short_hook` copies exactly 14 bytes to the trampoline without checking if byte 14 is an instruction boundary. If it splits a multi-byte instruction, the CPU decodes mangled bytes → runs into zeroed memory.
+## SUCCESS CRITERIA
 
-Also doesn't fix up RIP-relative instructions other than E9/FF25. Instructions like `CMP [RIP+disp32]` become wrong when moved to trampoline at a different address.
+For each game, report:
+1. **Does it launch?** (yes/no, with error if no)
+2. **Does it show as Spacewar in Steam?** (check Steam friend list / overlay)
+3. **Can you reach multiplayer menu?** (host/join)
+4. **What config worked?** (exact OnlineFix.ini content)
+5. **What was the issue if it failed?** (client crash, server auth rejection, hook failure, etc.)
 
-## ROOT CAUSE
-The legacy build works because its `fn_size_ok` correctly allows ihook (14-byte inline) for RunCallbacks and similar functions. ihook writes directly at the target — no trampoline, no instruction boundary issue, unhook-call-rehook works correctly.
+**If a game doesn't work:** Clean up all patch files so it goes back to its original state. Report what you tried and why it failed.
 
-## FIX STRATEGY
+**If a game works:** Leave the patch files in place and report the exact configuration.
 
-**Primary goal**: Make ALL normal functions (non-thunks, >= 14 bytes before first CC) use ihook. Only E9/FF25/EB JMP thunks should use install_short_hook.
-
-Steps:
-1. Verify `fn_size_ok` returns 1 for RunCallbacks (target bytes: `48 83 EC 28 32 C9 83...`, CC at byte 32)
-2. If fn_actual_size doesn't work (CC byte inside instruction before byte 14), add better logic
-3. Build and check log — RunCallbacks MUST show without "(short-jmp trampoline)"
-4. Test game runs 60+ seconds without crash
-5. Verify shift+tab overlay works
-
-**If fn_size_ok fix alone doesn't work** (some function still needs install_short_hook and crashes):
-- Add an x86-64 instruction length decoder to install_short_hook
-- Or: for the specific case where copy=14 splits an instruction, round UP to the next instruction boundary
-- Minimum: scan copied bytes for common RIP-relative patterns (mod=00, rm=101 in ModR/M byte → RIP-relative) and reject/fixup
-
-## What's already in the code (DO NOT REVERT)
-1. `_is_tramp()` helper + range checks in hooked_* functions and reapply_hook_if_removed
-2. `g_steam_api_base` / `g_steam_api_size` globals set in hook_steam_api
-3. `volatile int` instead of `__declspec(thread)` in LoadLibrary hooks (TLS crash fix)
-4. All flat API inline hooks REMOVED (ICF fix) — vtable patching handles everything
-5. Simplified `fn_size_ok` using fn_actual_size
-
-## IMPORTANT
-- Write INI files WITHOUT BOM: `[System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))`
-- Never overwrite `OnlineFix64_legacy_hookmode.dll`
-- If totally stuck, compare the generated `build\onlinefix64.c` with the legacy build to find what changed in fn_size_ok / try_hook_any
-- Test ONLY on `C:\Games\stickfight\` — do not touch other games
-
-## Done When
-- Stick Fight launches and runs 60+ seconds without crash
-- `onlinefix.log` shows RunCallbacks using 14-byte inline (not short-jmp)
-- Shift+Tab Steam overlay works
-- Game menus are navigable
+## DO NOT
+- Touch any of the 21 working game directories
+- Modify build_onlinefix.py, build_winmm_proxy.py, gui.py, or any build scripts
+- Push to GitHub
+- Install new games

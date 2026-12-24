@@ -34,17 +34,17 @@ APPID_CACHE = {
     "how to fish": (4001890, "hook", "Unity Mono, Steamstub DRM, relay confirmed"),
     "stardew valley": (413150, "hook", ".NET 6, MP confirmed 2 players"),
     "teardown": (1167630, "hook", "Custom engine, StubDRM, lobby works"),
-    "terraria": (105600, "proxy", ".NET/Mono x86, BROKEN: uses real Steam license"),
+    "terraria": (105600, "proxy", ".NET/Mono x86, proxy with steam_api_o.dll, needs verification"),
     "valheim": (892970, "hook", "Unity Mono x64, lobby works"),
     "bread & fred": (1607680, "hook", "Unity x64, EOS proxy needed, lobby works"),
     "bread and fred": (1607680, "hook", "Unity x64, EOS proxy needed, lobby works"),
     "factorio": (427520, "hook", "Custom engine, network issues (ticket verification)"),
-    "defilade": (5246700, "hook", "Godot 4.7, BROKEN: uses Steam library license"),
+    "defilade": (5246700, "hook", "Godot 4.7, DelayFakeAppId=1, can join servers"),
     "bodycam": (2406770, "hook", "UE5, BLOCKED: EOS + EAC anti-cheat"),
-    "raft": (648800, "hook", "Unity Mono, SteamStub+PlayFab, PARTIAL: needs MP test"),
+    "raft": (648800, "hook", "Unity Mono, BLOCKED: PlayFab server-side auth rejects Spacewar tickets"),
     "palworld": (1623730, "hook", "UE5, SteamStub+EOS, untested"),
-    "payday 2": (149550, "hook", "Diesel engine, EOS, untested"),
-    "payday2": (149550, "hook", "Diesel engine, EOS, untested"),
+    "payday 2": (218620, "hook", "Diesel engine, BROKEN: inline hooks crash Wwise audio, needs custom approach"),
+    "payday2": (218620, "hook", "Diesel engine, BROKEN: inline hooks crash Wwise audio, needs custom approach"),
     "hearts of iron iv": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
     "hearts of iron 4": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
     "hoi4": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
@@ -67,9 +67,9 @@ APPID_CACHE = {
     "overcooked 1": (448510, "hook", "Unity x86, BLOCKED: old CSteamworks, SteamAPI_Init never called"),
     "core keeper": (1621690, "hook", "Unity Mono x64, works (family-share license)"),
     "corekeeper": (1621690, "hook", "Unity Mono x64, works (family-share license)"),
-    "deep rock galactic": (548430, "hook", "UE4, BROKEN: black screen after patch"),
-    "deeprockgalactic": (548430, "hook", "UE4, BROKEN: black screen after patch"),
-    "drg": (548430, "hook", "UE4, BROKEN: black screen after patch"),
+    "deep rock galactic": (548430, "hook", "UE4, BLOCKED: hooks work but UE4 online subsystem rejects Spacewar session"),
+    "deeprockgalactic": (548430, "hook", "UE4, BLOCKED: hooks work but UE4 online subsystem rejects Spacewar session"),
+    "drg": (548430, "hook", "UE4, BLOCKED: hooks work but UE4 online subsystem rejects Spacewar session"),
     "risk of rain 2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
     "riskofrain2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
     "ror2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
@@ -80,13 +80,13 @@ APPID_CACHE = {
     "crawl": (293780, "hook", "Custom engine, pure Steam"),
     "sm64 coop dx": (0, "hook", "Custom engine, direct connect"),
     "sm64coopdx": (0, "hook", "Custom engine, direct connect"),
-    "castle crashers": (204360, "hook", "Custom engine x86, BROKEN: exits after init"),
-    "castlecrashers": (204360, "hook", "Custom engine x86, BROKEN: exits after init"),
-    "noita": (881100, "hook", "Custom engine x86, DisableGPAHook=1 needed, tested OK"),
-    "satisfactory": (526870, "hook", "UE5 x64, BROKEN: uses legit Steam license"),
-    "human fall flat": (477160, "hook", "Unity, BROKEN: blank screen"),
-    "human: fall flat": (477160, "hook", "Unity, BROKEN: blank screen"),
-    "humanfallflat": (477160, "hook", "Unity x86, BROKEN: blank screen"),
+    "castle crashers": (204360, "hook", "Custom engine x86, BLOCKED: SteamStub exits before SteamAPI_Init"),
+    "castlecrashers": (204360, "hook", "Custom engine x86, BLOCKED: SteamStub exits before SteamAPI_Init"),
+    "noita": (881100, "hook", "Custom engine x86, BROKEN: doesn't open with patch"),
+    "satisfactory": (526870, "hook", "UE5 x64, version.dll proxy, EOS proxy, DelayFakeAppId=1, MP confirmed"),
+    "human fall flat": (477160, "hook", "Unity, BLOCKED: crashes during ISteamMatchmaking vtable patching"),
+    "human: fall flat": (477160, "hook", "Unity, BLOCKED: crashes during ISteamMatchmaking vtable patching"),
+    "humanfallflat": (477160, "hook", "Unity x86, BLOCKED: crashes during ISteamMatchmaking vtable patching"),
     "golf with your friends": (431240, "hook", "Unity IL2CPP x64, network issues"),
     "golfwithyourfriends": (431240, "hook", "Unity IL2CPP x64, network issues"),
     "plateup": (1599600, "hook", "Unity Mono, lobby works, DelayFakeAppId=1"),
@@ -649,6 +649,7 @@ def validate_deployed_dlls(game_dir, expected_arch):
     Returns list of (filename, actual_arch) mismatches."""
     patch_dlls = [
         "winmm.dll", "winmm_o.dll",
+        "version.dll", "version_o.dll", "dinput8.dll", "dinput8_o.dll",
         "OnlineFix64.dll", "OnlineFix.dll",
         "StubDRM64.dll", "StubDRM.dll",
         "SteamOverlay64.dll", "SteamOverlay.dll",
@@ -1084,7 +1085,7 @@ class PatchBuilderApp:
         self._steamapi_path = info.get("steamapi_path")
         self._needs_delay_appid = info.get("needs_delay_appid", False)
         # Some non-Godot games also need DelayFakeAppId (PlateUp). Override by AppID.
-        DELAY_APPID_APPIDS = {1637320, 1599600, 632360, 3949040}  # Dome Keeper, PlateUp, Risk of Rain 2, RV There Yet
+        DELAY_APPID_APPIDS = {1637320, 1599600, 632360, 3949040, 526870, 5246700}  # Dome Keeper, PlateUp, Risk of Rain 2, RV There Yet, Satisfactory, Defilade
         try:
             if int(self.real_appid.get()) in DELAY_APPID_APPIDS:
                 self._needs_delay_appid = True
@@ -1400,11 +1401,19 @@ class PatchBuilderApp:
         suffix = "64" if arch == "x64" else ""
         steamapi = f"steam_api{suffix}.dll"
 
+        # Determine which proxy DLL to use for hook mode
+        detection = getattr(self, '_detection_result', None)
+        proxy_dll_name = "winmm"
+        if detection:
+            proxy_dll_name = detection.get("proxy_dll", "winmm")
+        proxy_dll_file = f"{proxy_dll_name}.dll"
+        proxy_script = f"build_{proxy_dll_name}_proxy.py"
+
         # All DLLs always shown, with mode tag and auto-check based on detection
         # (name, script, description, mode_tag, checked)
         items = [
             # Hook mode DLLs
-            ("winmm.dll", "build_winmm_proxy.py",
+            (proxy_dll_file, proxy_script,
              "DLL Injector — loads other DLLs via dlllist.txt",
              "HOOK", method == "hook"),
             # Proxy mode DLL
@@ -1617,10 +1626,11 @@ class PatchBuilderApp:
         self.log(f"  AppID: {self.real_appid.get()} -> {self.fake_appid.get()}\n", "dim")
 
         # Select all required DLLs based on detected method
+        proxy_scripts = ("build_winmm_proxy.py", "build_version_proxy.py", "build_dinput8_proxy.py")
         for name, (var, script) in self.dll_vars.items():
             if method == "hook" and script == "build_steamapi_proxy.py":
                 var.set(False)
-            elif method == "proxy" and script == "build_winmm_proxy.py":
+            elif method == "proxy" and script in proxy_scripts:
                 var.set(False)
             elif "StubDRM" in name:
                 var.set(self.needs_stubdrm.get())
@@ -2164,6 +2174,7 @@ class PatchBuilderApp:
         suffix = "64" if arch == "x64" else ""
         old_files = [
             "winmm.dll", "winmm_o.dll", "winmm_proxy.log",
+            "version.dll", "version_o.dll", "dinput8.dll", "dinput8_o.dll",
             f"SteamOverlay{suffix}.dll", f"OnlineFix{suffix}.dll", f"StubDRM{suffix}.dll",
             f"RelayClient{suffix}.dll",
             "OnlineFix.ini", "dlllist.txt", "steam_appid.txt", "text_section.bin",
@@ -2555,8 +2566,9 @@ class PatchBuilderApp:
                 if name == stubdrm_name and exe_swapped:
                     self.root.after(0, lambda n=name: self.log(f"  Skipping {n} (EXE already DRM-free)\n", "dim"))
                     continue
-                if name == "winmm.dll":
-                    src = BUILD_DIR / f"winmm{build_suffix}.dll"
+                if name in ("winmm.dll", "version.dll", "dinput8.dll"):
+                    base = name.replace(".dll", "")
+                    src = BUILD_DIR / f"{base}{build_suffix}.dll"
                 else:
                     src = BUILD_DIR / name
                 if not src.exists():
@@ -2917,6 +2929,7 @@ class PatchBuilderApp:
         patch_files = [
             "OnlineFix.ini", "dlllist.txt", "steam_appid.txt", "text_section.bin",
             "winmm.dll", "winmm_o.dll",
+            "version.dll", "version_o.dll", "dinput8.dll", "dinput8_o.dll",
             "OnlineFix64.dll", "OnlineFix.dll",
             "RelayClient64.dll", "RelayClient.dll",
             "StubDRM64.dll", "StubDRM.dll",
@@ -2940,6 +2953,7 @@ class PatchBuilderApp:
         removed = 0
         patch_files = [
             "winmm.dll", "winmm_o.dll",
+            "version.dll", "version_o.dll", "dinput8.dll", "dinput8_o.dll",
             "OnlineFix64.dll", "OnlineFix.dll",
             "RelayClient64.dll", "RelayClient.dll",
             "StubDRM64.dll", "StubDRM.dll",

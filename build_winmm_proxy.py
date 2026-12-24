@@ -25,8 +25,8 @@ def get_winmm_exports(arch="x64"):
 def generate_c_source(arch="x64"):
     exports = get_winmm_exports(arch)
 
-    # Generate function pointer declarations
-    fp_decls = "\n".join(f"static FARPROC p_{name} = NULL;" for name in exports)
+    # Generate function pointer declarations (non-static so asm stubs can reference them)
+    fp_decls = "\n".join(f"FARPROC p_{name} = NULL;" for name in exports)
 
     # Generate resolver lines
     resolve_lines = "\n".join(
@@ -34,15 +34,26 @@ def generate_c_source(arch="x64"):
         for name in exports
     )
 
-    # Generate naked forwarder stubs (just jump to the real function)
-    stubs = []
-    for name in exports:
-        stubs.append(f"""__declspec(dllexport) void __stdcall proxy_{name}(void) {{
-    if (p_{name}) ((void(*)(void))p_{name})();
-}}""")
-
     # Generate .def file content for proper export names
     def_exports = "\n".join(f"    {name}=proxy_{name}" for name in exports)
+
+    # Generate assembly stubs that do a proper jmp (preserves all args + return values)
+    asm_stubs = []
+    for name in exports:
+        asm_stubs.append(f"EXTERN p_{name}:QWORD" if arch == "x64" else f"EXTERN _p_{name}:DWORD")
+    asm_stubs.append("")
+    asm_stubs.append(".code")
+    for name in exports:
+        if arch == "x64":
+            asm_stubs.append(f"proxy_{name} PROC")
+            asm_stubs.append(f"    jmp QWORD PTR [p_{name}]")
+            asm_stubs.append(f"proxy_{name} ENDP")
+        else:
+            asm_stubs.append(f"_proxy_{name}@0 PROC")
+            asm_stubs.append(f"    jmp DWORD PTR [_p_{name}]")
+            asm_stubs.append(f"_proxy_{name}@0 ENDP")
+    asm_stubs.append("END")
+    asm_content = "\n".join(asm_stubs)
 
     return textwrap.dedent(f"""\
 // winmm.dll proxy - loads real winmm from System32, DLL loader from dlllist.txt
@@ -217,8 +228,6 @@ static void load_real_winmm(void) {{
 {resolve_lines}
 }}
 
-{chr(10).join(stubs)}
-
 static void load_dll_list(const char* dir) {{
     char path[MAX_PATH];
     snprintf(path, MAX_PATH, "%s\\\\dlllist.txt", dir);
@@ -349,14 +358,19 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
     }}
     return TRUE;
 }}
-"""), def_exports
+"""), def_exports, asm_content
 
 def build(arch="x64"):
-    src, def_exports = generate_c_source(arch)
+    src, def_exports, asm_content = generate_c_source(arch)
     suffix = "_x86" if arch == "x86" else "_x64"
     src_path = BUILD_DIR / f"winmm_proxy{suffix}.c"
     src_path.write_text(src, encoding='utf-8')
     print(f"[+] Generated {src_path} ({len(src)} bytes)")
+
+    # Write .asm file with proper jmp stubs
+    asm_path = BUILD_DIR / f"winmm_stubs{suffix}.asm"
+    asm_path.write_text(asm_content, encoding='utf-8')
+    print(f"[+] Generated {asm_path}")
 
     # Write .def file for proper export names
     def_path = BUILD_DIR / f"winmm_proxy{suffix}.def"
@@ -367,10 +381,13 @@ def build(arch="x64"):
     vcvars_name = "vcvars64.bat" if arch == "x64" else "vcvars32.bat"
     vcvars = rf"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\{vcvars_name}"
     obj_path = BUILD_DIR / f"winmm_proxy{suffix}.obj"
+    asm_obj_path = BUILD_DIR / f"winmm_stubs{suffix}.obj"
     dll_name = f"winmm{suffix}.dll"
     dll_path = BUILD_DIR / dll_name
 
-    cmd = f'"{vcvars}" >nul 2>&1 && cl /nologo /O2 /LD /GS- /Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib'
+    # Assemble the .asm stubs then compile and link together
+    ml_name = "ml64" if arch == "x64" else "ml"
+    cmd = f'"{vcvars}" >nul 2>&1 && {ml_name} /nologo /c /Fo"{asm_obj_path}" "{asm_path}" && cl /nologo /O2 /LD /GS- /Fe:"{dll_path}" /Fo:"{obj_path}" "{src_path}" "{asm_obj_path}" /link /DLL /DEF:"{def_path}" /NODEFAULTLIB:MSVCRT kernel32.lib user32.lib'
     print(f"[*] Compiling {dll_name} ({arch})...")
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True, cwd=str(BUILD_DIR))
     if r.returncode != 0:
