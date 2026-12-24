@@ -76,6 +76,11 @@ APPID_CACHE = {
     "cuphead": 268910,
     "moving out 2": 1641700, "movingout2": 1641700,
     "rust": 252490,
+    "portal 2": 620, "portal2": 620,
+    "rivals of aether": 383980, "rivals of aether 1": 383980,
+    "gang beasts": 467930, "gangbeasts": 467930,
+    "killing floor 2": 232090, "killingfloor2": 232090, "kf2": 232090,
+    "ultimate chicken horse": 386940,
 }
 
 

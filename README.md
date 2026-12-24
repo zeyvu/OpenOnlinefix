@@ -193,6 +193,11 @@ All patching decisions are **fully scan-based** — the tool detects injection m
 
 | Game | Arch | Notes |
 |------|------|-------|
+| Portal 2 | x64 | Source engine, online co-op |
+| Rivals of Aether | x64 | GameMaker, online versus |
+| Gang Beasts | x64 | Unity, online brawler |
+| Killing Floor 2 | x64 | UE3, online co-op |
+| Ultimate Chicken Horse | x64 | Unity, online party |
 | Hearts of Iron IV | x64 | Paradox Clausewitz engine |
 
 ## Third-Party Backend Support
