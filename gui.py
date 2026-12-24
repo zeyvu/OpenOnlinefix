@@ -72,8 +72,8 @@ APPID_CACHE = {
     "riskofrain2": (632360, "hook", "Unity Mono, Facepunch+EOS+PlayFab, heavy third-party"),
     "ror2": (632360, "hook", "Unity Mono, Facepunch+EOS+PlayFab, heavy third-party"),
     "barotrauma": (602960, "hook", "Custom engine, network issues (Steam init error)"),
-    "dome keeper": (1637320, "hook", "Godot, BROKEN: ConnectToGlobalUser failed"),
-    "domekeeper": (1637320, "hook", "Godot, BROKEN: ConnectToGlobalUser failed"),
+    "dome keeper": (1637320, "hook", "Godot x64, DelayFakeAppId=1, lobby works"),
+    "domekeeper": (1637320, "hook", "Godot x64, DelayFakeAppId=1, lobby works"),
     "grounded": (962130, "hook", "UE4, Xbox GDK+PlayFab"),
     "crawl": (293780, "hook", "Custom engine, pure Steam"),
     "sm64 coop dx": (0, "hook", "Custom engine, direct connect"),
@@ -407,8 +407,9 @@ def detect_injection_method(exe_path, game_dir):
                     is_unity_mono = True
                     break
 
-    # Unity Mono games validate AppID before SteamAPI_Init — need delayed fake AppID
-    needs_delay_appid = is_unity_mono
+    # Delay fake AppID: use real AppID during early startup, switch to 480 when steamclient loads
+    # Safe for all games and fixes DRM/ownership checks that fail with early AppID=480
+    needs_delay_appid = True
 
     # Detect EOS (Epic Online Services) SDK
     has_eos = False
@@ -1114,7 +1115,7 @@ class PatchBuilderApp:
             steamapi_size = Path(info['steamapi_path']).stat().st_size // 1024 if info.get('steamapi_path') else 0
             self.log(f"  Steam API: Real Valve ({steamapi_size}KB, {info['goldberg_exports']} exports) — full hook mode\n", "ok")
         if self._needs_delay_appid:
-            self.log(f"  Unity Mono: DelayFakeAppId will be enabled\n", "info")
+            self.log(f"  DelayFakeAppId: real AppID during init, switch to 480 on steamclient load\n", "info")
         if info.get("has_csteamworks"):
             self.log(f"  CSteamworks: DETECTED — OnlineFix hooks CSteamworks.dll exports too\n", "info")
         if info.get("has_facepunch"):
@@ -1191,7 +1192,7 @@ class PatchBuilderApp:
             plan_items.append(f"  Goldberg detected: callback hooks only (skip flat API)")
             plan_items.append(f"  steam_settings/ folder for Goldberg config")
         if info.get("needs_delay_appid"):
-            plan_items.append(f"  DelayFakeAppId=1 (Unity Mono pre-init fix)")
+            plan_items.append(f"  DelayFakeAppId=1 (safe init timing)")
         # Warnings
         if info.get("has_playfab"):
             plan_items.append(f"  WARNING: PlayFab auth — MP may need bypass")
