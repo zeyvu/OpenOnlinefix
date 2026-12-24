@@ -224,6 +224,8 @@ static DWORD WINAPI bypass_thread(LPVOID param) {
 
     (void)param;
     dlog("PlayFab auth bypass thread started");
+    Sleep(5000);
+    dlog("Initial 5s delay done, starting Mono detection");
 
     if (!load_mono()) {
         dlog("Failed to load Mono API");
@@ -231,7 +233,7 @@ static DWORD WINAPI bypass_thread(LPVOID param) {
     }
 
     waited = 0;
-    while (waited < 60) {
+    while (waited < 90) {
         domain = (MonoDomain*)mono_get_root_domain();
         if (domain) break;
         Sleep(1000);
@@ -363,11 +365,20 @@ static DWORD WINAPI bypass_thread(LPVOID param) {
 
 __declspec(dllexport) int PlayFabBypass_GetVersion(void) { return 2; }
 
+static HANDLE g_bypass_mutex = NULL;
+
 BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
     (void)hInst; (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         DWORD old;
         DisableThreadLibraryCalls(hInst);
+        g_bypass_mutex = CreateMutexA(NULL, FALSE, "Local\\PlayFabBypassGuard");
+        if (GetLastError() == ERROR_ALREADY_EXISTS) {
+            dlog("PlayFab Bypass DLL loaded (duplicate, skipping)");
+            if (g_bypass_mutex) CloseHandle(g_bypass_mutex);
+            g_bypass_mutex = NULL;
+            return TRUE;
+        }
         dlog("PlayFab Bypass DLL loaded");
         CreateThread(NULL, 0, bypass_thread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
@@ -377,6 +388,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
             memcpy(g_login_jit_addr, g_login_orig, 14);
             VirtualProtect(g_login_jit_addr, 14, old, &old);
         }
+        if (g_bypass_mutex) CloseHandle(g_bypass_mutex);
         if (g_log) fclose(g_log);
     }
     return TRUE;

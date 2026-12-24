@@ -40,11 +40,11 @@ APPID_CACHE = {
     "bread and fred": (1607680, "hook", "Unity x64, EOS proxy needed, lobby works"),
     "factorio": (427520, "hook", "Custom engine, network issues (ticket verification)"),
     "defilade": (5246700, "hook", "Godot 4.7, DelayFakeAppId=1, can join servers"),
-    "bodycam": (2406770, "hook", "UE5, BLOCKED: EOS + EAC anti-cheat"),
-    "raft": (648800, "hook", "Unity Mono, BLOCKED: PlayFab server-side auth rejects Spacewar tickets"),
+    "bodycam": (2406770, "hook", "UE5, EOS proxy needed, EAC bypass via shipping exe, lobby works"),
+    "raft": (648800, "emulator", "Unity Mono, PlayFab auth, GBE emulator mode"),
     "palworld": (1623730, "hook", "UE5, SteamStub+EOS, untested"),
-    "payday 2": (218620, "hook", "Diesel engine, BROKEN: inline hooks crash Wwise audio, needs custom approach"),
-    "payday2": (218620, "hook", "Diesel engine, BROKEN: inline hooks crash Wwise audio, needs custom approach"),
+    "payday 2": (218620, "emulator", "Diesel engine, server-side auth, GBE emulator mode"),
+    "payday2": (218620, "emulator", "Diesel engine, server-side auth, GBE emulator mode"),
     "hearts of iron iv": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
     "hearts of iron 4": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
     "hoi4": (394360, "proxy", "BROKEN: Paradox launcher crash (null exit)"),
@@ -57,8 +57,8 @@ APPID_CACHE = {
     "gamble with your friends": (2793440, "hook", "MP confirmed 2 players"),
     "necesse": (1169040, "hook", "Java (steamworks4j), MP confirmed 2 players"),
     "content warning": (2881650, "hook", "Unity, Photon networking"),
-    "phasmophobia": (739630, "hook", "Unity IL2CPP x64, BLOCKED: Unity Cloud auth rejects Spacewar token"),
-    "peak": (2707030, "hook", "Unity Mono, BLOCKED: Photon+EOS auth reject Spacewar token"),
+    "phasmophobia": (739630, "emulator", "Unity Auth server-side ticket validation, GBE emulator mode"),
+    "peak": (2707030, "emulator", "Photon server-side ticket validation, GBE emulator mode"),
     "the forest": (242760, "proxy", "Unity Mono x64, old steam_api, lobby works"),
     "theforest": (242760, "proxy", "Unity Mono x64, old steam_api, lobby works"),
     "overcooked 2": (728880, "hook", "Unity x86, pure Steam, Goldberg"),
@@ -67,9 +67,9 @@ APPID_CACHE = {
     "overcooked 1": (448510, "hook", "Unity x86, BLOCKED: old CSteamworks, SteamAPI_Init never called"),
     "core keeper": (1621690, "hook", "Unity Mono x64, works (family-share license)"),
     "corekeeper": (1621690, "hook", "Unity Mono x64, works (family-share license)"),
-    "deep rock galactic": (548430, "hook", "UE4, BLOCKED: hooks work but UE4 online subsystem rejects Spacewar session"),
-    "deeprockgalactic": (548430, "hook", "UE4, BLOCKED: hooks work but UE4 online subsystem rejects Spacewar session"),
-    "drg": (548430, "hook", "UE4, BLOCKED: hooks work but UE4 online subsystem rejects Spacewar session"),
+    "deep rock galactic": (548430, "hook", "UE4, DisableLLHooks=1, SpoofGetAppID=0, launch shipping exe directly"),
+    "deeprockgalactic": (548430, "hook", "UE4, DisableLLHooks=1, SpoofGetAppID=0, launch shipping exe directly"),
+    "drg": (548430, "hook", "UE4, DisableLLHooks=1, SpoofGetAppID=0, launch shipping exe directly"),
     "risk of rain 2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
     "riskofrain2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
     "ror2": (632360, "hook", "Unity Mono, DelayFakeAppId=1, lobby works (no Shift+Tab)"),
@@ -1085,12 +1085,15 @@ class PatchBuilderApp:
         self._steamapi_path = info.get("steamapi_path")
         self._needs_delay_appid = info.get("needs_delay_appid", False)
         # Some non-Godot games also need DelayFakeAppId (PlateUp). Override by AppID.
-        DELAY_APPID_APPIDS = {1637320, 1599600, 632360, 3949040, 526870, 5246700}  # Dome Keeper, PlateUp, Risk of Rain 2, RV There Yet, Satisfactory, Defilade
+        DELAY_APPID_APPIDS = {1637320, 1599600, 632360, 3949040, 526870, 5246700, 648800}  # Dome Keeper, PlateUp, Risk of Rain 2, RV There Yet, Satisfactory, Defilade, Raft
+        SPOOF_GETAPPID_OFF = {548430, 2406770, 739630, 218620, 2707030}  # DRG, Bodycam, Phasmophobia, Payday 2, PEAK
         try:
-            if int(self.real_appid.get()) in DELAY_APPID_APPIDS:
+            appid_int = int(self.real_appid.get())
+            if appid_int in DELAY_APPID_APPIDS:
                 self._needs_delay_appid = True
+            self._spoof_getappid = 0 if appid_int in SPOOF_GETAPPID_OFF else 1
         except (ValueError, AttributeError):
-            pass
+            self._spoof_getappid = 1
 
         # Show detected third-party SDKs
         third_party = info.get("third_party", [])
@@ -1227,8 +1230,11 @@ class PatchBuilderApp:
         if game_name:
             db_entry = APPID_CACHE.get(game_name.lower())
             if db_entry:
+                db_mode = db_entry[1] if len(db_entry) > 1 else "hook"
                 notes = db_entry[2] if len(db_entry) > 2 else ""
-                if "tested OK" in notes or "confirmed" in notes:
+                if db_mode == "emulator":
+                    self.log(f"  Status: NEEDS GBE EMULATOR ({notes})\n", "warn")
+                elif "tested OK" in notes or "confirmed" in notes:
                     self.log(f"  Status: CONFIRMED WORKING\n", "ok")
                 elif "incompatible" in notes:
                     self.log(f"  Status: KNOWN ISSUES ({notes})\n", "warn")
@@ -1246,10 +1252,16 @@ class PatchBuilderApp:
         if db_entry and db_entry[0] > 0:
             appid, mode, notes = db_entry
             if gen == self._detect_gen:
-                self.root.after(0, lambda a=appid, n=notes: (
-                    self.real_appid.set(str(a)),
-                    self.log(f"  AppID: {a} (from database: {n})\n", "ok"),
-                ))
+                def _apply_db(a=appid, m=mode, n=notes):
+                    self.real_appid.set(str(a))
+                    self.log(f"  AppID: {a} (from database: {n})\n", "ok")
+                    if m == "emulator" and self.mode_var.get() != "emulator":
+                        self.mode_var.set("emulator")
+                        self._on_mode_change()
+                        self.log(f"  AUTO-SWITCHED to Emulator Mode (server-side auth)\n", "warn")
+                        self.log(f"  This game validates Steam tickets server-side.\n", "warn")
+                        self.log(f"  GBE emulator generates fake tickets to bypass this.\n", "info")
+                self.root.after(0, _apply_db)
             return
 
         results = search_steam_appid(game_name)
@@ -1619,11 +1631,18 @@ class PatchBuilderApp:
         self.log("AUTO PATCH\n", "info")
         self.log("=" * 60 + "\n", "dim")
 
+        mode = self.mode_var.get()
         arch = self.arch_var.get()
         method = self.injection_var.get()
         self.log(f"  Game: {self.game_name.get()}\n", "ok")
-        self.log(f"  Arch: {arch}  |  Method: {method}\n", "ok")
+        self.log(f"  Mode: {mode}  |  Arch: {arch}  |  Method: {method}\n", "ok")
         self.log(f"  AppID: {self.real_appid.get()} -> {self.fake_appid.get()}\n", "dim")
+
+        if mode == "emulator":
+            self.log(f"  GBE Emulator mode — no hook DLLs needed\n", "info")
+            self.log("=" * 60 + "\n", "dim")
+            threading.Thread(target=self._auto_patch_emu_thread, daemon=True).start()
+            return
 
         # Select all required DLLs based on detected method
         proxy_scripts = ("build_winmm_proxy.py", "build_version_proxy.py", "build_dinput8_proxy.py")
@@ -1781,6 +1800,74 @@ class PatchBuilderApp:
                 self.log(f"\n{'=' * 60}\n", "dim"),
                 self.log("Auto Patch complete! Launch the game.\n", "ok"),
             ))
+        except Exception as e:
+            self.root.after(0, lambda e=e: (
+                self.log(f"\nAuto Patch error: {e}\n", "err"),
+                self.set_status("Auto Patch failed", "#f38ba8"),
+            ))
+        self.root.after(0, lambda: self.set_buttons(True))
+        self.building = False
+
+    def _auto_patch_emu_thread(self):
+        """Background: deploy GBE emulator mode (Auto Patch for emulator)."""
+        try:
+            import time
+            game_dir = self.game_dir.get().strip()
+
+            self.root.after(0, lambda: (
+                self.progress.configure(maximum=3, value=0),
+                self.log(f"\n[1/3] Saving config...\n", "info"),
+            ))
+
+            temp_ini = BUILD_DIR / "emu_temp.ini"
+            BUILD_DIR.mkdir(exist_ok=True)
+            self._save_config_to_file_safe(temp_ini)
+
+            self.root.after(0, lambda: (
+                self.progress.configure(value=1),
+                self.log(f"[2/3] Deploying GBE Steam Emulator...\n", "info"),
+                self.set_status("Deploying GBE...", "#89b4fa"),
+            ))
+
+            r = subprocess.run(
+                [sys.executable, str(SCRIPT_DIR / "build_emu_mode.py"),
+                 "--config", str(temp_ini), "--deploy"],
+                capture_output=True, text=True, timeout=120)
+            self._log_output(r)
+
+            self.root.after(0, lambda: self.progress.configure(value=2))
+
+            # Deploy EOS proxy if game has EOS SDK
+            detection = getattr(self, '_detection_result', None)
+            if detection and detection.get("has_eos"):
+                self.root.after(0, lambda: self.log(f"\n[3/3] Deploying EOS proxy...\n", "info"))
+                eos_script = SCRIPT_DIR / "build_eos_proxy.py"
+                if eos_script.exists():
+                    try:
+                        r2 = subprocess.run(
+                            [sys.executable, "-I", str(eos_script), "--game-dir", game_dir],
+                            capture_output=True, text=True, timeout=60,
+                            cwd=str(SCRIPT_DIR))
+                        self._log_output(r2)
+                    except Exception as e:
+                        self.root.after(0, lambda e=e: self.log(f"  EOS proxy error: {e}\n", "warn"))
+
+            self.root.after(0, lambda: self.progress.configure(value=3))
+
+            if r.returncode == 0:
+                self.root.after(0, lambda: (
+                    self.set_status("GBE Auto Patch complete!", "#a6e3a1"),
+                    self.log(f"\n{'=' * 60}\n", "dim"),
+                    self.log("GBE Emulator deployed! No Steam needed.\n", "ok"),
+                    self.log(f"Persona: {self.persona_name.get()}\n", "dim"),
+                    self.log(f"AppID: {self.real_appid.get()}\n", "dim"),
+                ))
+            else:
+                self.root.after(0, lambda: (
+                    self.set_status("GBE Deploy FAILED", "#f38ba8"),
+                    self.log(f"\n{'=' * 60}\n", "dim"),
+                    self.log("GBE deploy failed! Check log above.\n", "err"),
+                ))
         except Exception as e:
             self.root.after(0, lambda e=e: (
                 self.log(f"\nAuto Patch error: {e}\n", "err"),
@@ -2414,13 +2501,14 @@ class PatchBuilderApp:
             relay_port = self.relay_port.get() if hasattr(self, 'relay_port') else "1337"
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
+            spoof_getappid = str(getattr(self, '_spoof_getappid', 1))
             detection = getattr(self, '_detection_result', None)
             is_dotnet = detection.get("is_dotnet", False) if detection else False
             is_java = detection.get("is_java", False) if detection else False
             disable_gpa = "1" if (is_dotnet or is_java) else "0"
             disable_ll = "1" if (is_dotnet or is_java) else "0"
             force_proxy = "1"  # Always ForceProxy=1 in proxy mode — OnlineFix must not hook our proxy DLL
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\nForceProxy={force_proxy}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nSpoofGetAppID={spoof_getappid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\nForceProxy={force_proxy}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             (deploy_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
             extra_notes = []
             if is_dotnet:
@@ -2652,13 +2740,15 @@ class PatchBuilderApp:
             relay_port = self.relay_port.get() if hasattr(self, 'relay_port') else "1337"
             relay_enabled = "1" if (hasattr(self, 'relay_enabled') and self.relay_enabled.get()) else "1"
             delay_appid = "1" if getattr(self, '_needs_delay_appid', False) else "0"
+            spoof_getappid = str(getattr(self, '_spoof_getappid', 1))
             detection = getattr(self, '_detection_result', None)
             is_dotnet = detection.get("is_dotnet", False) if detection else False
             is_java = detection.get("is_java", False) if detection else False
+            is_ue4 = bool(detection.get("ue4_shipping_exe")) if detection else False
             disable_gpa = "1" if (is_dotnet or is_java) else "0"
-            disable_ll = "1" if (is_dotnet or is_java) else "0"
+            disable_ll = "1" if (is_dotnet or is_java or is_ue4) else "0"
             force_proxy = "0"  # Hook mode: OnlineFix hooks the real steam_api DLL
-            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\nForceProxy={force_proxy}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
+            ini = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n#Language=english\nBuildId=0\nInstallDir=\nUnlockAllDLC={unlock}\n\n[Misc]\nExtraProtection=false\nPhotonIntegration=false\nEmulateTicket=false\nDelayFakeAppId={delay_appid}\nSpoofGetAppID={spoof_getappid}\nDisableGPAHook={disable_gpa}\nDisableLLHooks={disable_ll}\nForceProxy={force_proxy}\n\n[Interfaces]\nApps=true\nUser=true\nUtils=true\nStorage=true\nUserStats=true\nFriends=true\nUGC=true\nInventory=true\nAppTicket=true\n\n[Relay]\nServer={relay_server}\nPort={relay_port}\nEnabled={relay_enabled}\n"
             # Deploy EOS proxy if game uses Epic Online Services
             eos_deployed = False
             has_eos = detection.get("has_eos", False) if detection else False

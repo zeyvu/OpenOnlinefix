@@ -112,7 +112,9 @@ static DWORD g_real_appid = 4001890;
 static DWORD g_fake_appid = 480;
 static BOOL g_delay_fake_appid = FALSE;
 static BOOL g_force_proxy = FALSE;
+static BOOL g_skip_steam_hooks = FALSE;
 static BOOL g_force_hook = FALSE;
+static BOOL g_spoof_getappid = TRUE;
 static BOOL g_fake_appid_applied = FALSE;
 static HMODULE g_real_sc = NULL;
 static char g_our_path[MAX_PATH] = {{0}};
@@ -1007,8 +1009,9 @@ static int wrapped_UserHasLicenseForApp(void* self, UINT64 steamID, unsigned int
     return 0;
 }}
 static unsigned int wrapped_Utils_GetAppID(void* self) {{
-    dlog("ISteamUtils::GetAppID() -> %u (vtable)", g_fake_appid);
-    return g_fake_appid;
+    DWORD id = g_spoof_getappid ? g_fake_appid : g_real_appid;
+    dlog("ISteamUtils::GetAppID() -> %u (vtable)", id);
+    return id;
 }}
 static void* wrapped_GetISteamApps(void* self, int hUser, int hPipe, const char* ver) {{
     typedef void* (*fn_t)(void*, int, int, const char*);
@@ -1044,8 +1047,9 @@ static int __fastcall wrapped_UserHasLicenseForApp(void* self, void* edx_unused,
 }}
 static unsigned int __fastcall wrapped_Utils_GetAppID(void* self, void* edx_unused) {{
     (void)edx_unused;
-    dlog("ISteamUtils::GetAppID() -> %u (vtable)", g_fake_appid);
-    return g_fake_appid;
+    DWORD id = g_spoof_getappid ? g_fake_appid : g_real_appid;
+    dlog("ISteamUtils::GetAppID() -> %u (vtable)", id);
+    return id;
 }}
 static void* __fastcall wrapped_GetISteamApps(void* self, void* edx_unused, int hUser, int hPipe, const char* ver) {{
     (void)edx_unused;
@@ -2028,8 +2032,9 @@ static char g_persona_name[256] = "Player";
 static volatile LONG g_persona_fetched = 0;
 
 static unsigned int hooked_GetAppID(void* iface) {{
-    dlog("GetAppID() -> %u", g_fake_appid);
-    return g_fake_appid;
+    DWORD id = g_spoof_getappid ? g_fake_appid : g_real_appid;
+    dlog("GetAppID() -> %u", id);
+    return id;
 }}
 
 static int hooked_BLoggedOn(void* iface) {{ return 1; }}
@@ -2546,11 +2551,9 @@ static DWORD WINAPI proxy_init_watchdog(LPVOID param) {{
                             if (!imm) imm = ((GetIface4_t)vtbl[10])(client, user, p, "SteamMatchMaking008");
                             dlog("Watchdog: ISteamUser=%p ISteamFriends=%p ISteamUtils=%p ISteamMatchmaking=%p",
                                  iuser, ifriends, iutils, imm);
-                            // Init retry created new interfaces — must re-patch vtables
-                            g_steam_inited = 0;
-                            g_mm_vtable_patched = 0;
-                            dlog("Watchdog: re-patching vtables for new interfaces after Init retry");
-                            post_steam_init();
+                            // Init retry created new interfaces — but do NOT re-patch vtables
+                            // Re-patching conflicts with GameOverlayRenderer64 hooks (UE4 crash)
+                            dlog("Watchdog: Init retry got new interfaces (skipping re-patch to avoid overlay conflict)");
                         }}
                     }}
                 }}
@@ -3411,6 +3414,7 @@ static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
         r = try_load_steam_api_fallback();
     }}
     if (g_loadA_func) ihook(g_loadA_func, hk_LoadLibraryA, g_loadA_orig, &g_loadA_func);
+    if (!g_skip_steam_hooks) {{
     if (r && is_steam_api(lpFileName)) hook_steam_api(r);
     // Check if steam_api loaded as an import dependency of whatever we just loaded
     if (r && !g_steam_api_hooked) {{
@@ -3422,13 +3426,14 @@ static HMODULE WINAPI hk_LoadLibraryA(LPCSTR lpFileName) {{
         g_real_sc = r;
         hook_steamclient_ci(r);
     }}
+    }}
     // Fallback: check if steamclient appeared (might be loaded by another thread)
     if (g_delay_fake_appid && !g_fake_appid_applied) {{
         HMODULE sc = GetModuleHandleA(STEAMCLIENT_DLL);
         if (sc && !g_real_sc) {{
             dlog("steamclient64.dll detected at %p (missed load)", sc);
             g_real_sc = sc;
-            hook_steamclient_ci(sc);
+            if (!g_skip_steam_hooks) hook_steamclient_ci(sc);
         }}
     }}
     g_lla_depth--;
@@ -3462,10 +3467,12 @@ static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
         r = try_load_steam_api_fallback();
     }}
     if (g_loadW_func) ihook(g_loadW_func, hk_LoadLibraryW, g_loadW_orig, &g_loadW_func);
+    if (!g_skip_steam_hooks) {{
     if (r && is_steam_api_w(lpFileName)) hook_steam_api(r);
     if (r && !g_steam_api_hooked) {{
         HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
         if (sa) {{ dlog("LoadLibraryW: dep-check found %s!", STEAMAPI_DLL); hook_steam_api(sa); }}
+    }}
     }}
     if (!r && lpFileName) {{
         char narrow[512];
@@ -3473,7 +3480,7 @@ static HMODULE WINAPI hk_LoadLibraryW(LPCWSTR lpFileName) {{
         if ((strstr(narrow, "steam") || strstr(narrow, "Steam") || strstr(narrow, "godot")) && !strstr(narrow, ".dll.dll"))
             dlog("LoadLibraryW FAILED: '%s' err=%lu", narrow, GetLastError());
     }}
-    if (r && is_steamclient_w(lpFileName)) {{
+    if (!g_skip_steam_hooks && r && is_steamclient_w(lpFileName)) {{
         dlog("steamclient64.dll loaded at %p (passthrough W)", r);
         g_real_sc = r;
         hook_steamclient_ci(r);
@@ -3512,6 +3519,7 @@ static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD 
     }}
     if (g_loadExW_func) ihook(g_loadExW_func, hk_LoadLibraryExW, g_loadExW_orig, &g_loadExW_func);
     if (r && !(dwFlags & (LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE))) {{
+        if (!g_skip_steam_hooks) {{
         if (is_steam_api_w(lpFileName)) hook_steam_api(r);
         if (!g_steam_api_hooked) {{
             HMODULE sa = GetModuleHandleA(STEAMAPI_DLL);
@@ -3521,6 +3529,7 @@ static HMODULE WINAPI hk_LoadLibraryExW(LPCWSTR lpFileName, HANDLE hFile, DWORD 
             dlog("steamclient64.dll loaded at %p (passthrough ExW)", r);
             g_real_sc = r;
             hook_steamclient_ci(r);
+        }}
         }}
     }}
     g_llexw_depth--;
@@ -3601,7 +3610,7 @@ static void post_steam_init(void) {{
                         if (VirtualProtect(vtable, 64 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
                             vtable[9] = (void*)wrapped_Utils_GetAppID;
                             VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
-                            dlog("ISteamUtils vtable patched directly: GetAppID -> %u", g_fake_appid);
+                            dlog("ISteamUtils vtable patched directly: GetAppID -> %u", g_spoof_getappid ? g_fake_appid : g_real_appid);
                         }}
                         break;
                     }}
@@ -3905,7 +3914,7 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {{
             return (FARPROC)(void*)hooked_BLoggedOn;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamUtils_GetAppID") == 0) {{
-            vlog("GPA REDIRECT: ISteamUtils_GetAppID -> %u", g_fake_appid);
+            vlog("GPA REDIRECT: ISteamUtils_GetAppID -> %u", g_spoof_getappid ? g_fake_appid : g_real_appid);
             return (FARPROC)(void*)hooked_GetAppID;
         }}
         if (strcmp(lpProcName, "SteamAPI_ISteamApps_BIsSubscribed") == 0) {{
@@ -4232,7 +4241,8 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         int disable_ll_hooks = GetPrivateProfileIntA("Misc", "DisableLLHooks", 0, ini_path);
         g_force_proxy = GetPrivateProfileIntA("Misc", "ForceProxy", 0, ini_path);
         g_force_hook = GetPrivateProfileIntA("Misc", "ForceHookMode", 0, ini_path);
-        dlog("Config: RealAppId=%u, FakeAppId=%u, DelayFakeAppId=%d, ForceProxy=%d", g_real_appid, g_fake_appid, g_delay_fake_appid, (int)g_force_proxy);
+        g_spoof_getappid = GetPrivateProfileIntA("Misc", "SpoofGetAppID", 1, ini_path);
+        dlog("Config: RealAppId=%u, FakeAppId=%u, DelayFakeAppId=%d, ForceProxy=%d, SpoofGetAppID=%d", g_real_appid, g_fake_appid, g_delay_fake_appid, (int)g_force_proxy, (int)g_spoof_getappid);
         if (disable_gpa_hook) dlog("DisableGPAHook=1: skipping GetProcAddress hook");
         if (disable_ll_hooks) dlog("DisableLLHooks=1: skipping LoadLibrary hooks");
 
@@ -4315,12 +4325,12 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
             }}
         }}
 
-        int skip_steam_hooks = GetPrivateProfileIntA("Misc", "SkipSteamAPIHooks", 0, ini_path);
-        if (skip_steam_hooks) dlog("SkipSteamAPIHooks=1: skipping ALL steam_api/steamclient hooks");
+        g_skip_steam_hooks = GetPrivateProfileIntA("Misc", "SkipSteamAPIHooks", 0, ini_path);
+        if (g_skip_steam_hooks) dlog("SkipSteamAPIHooks=1: skipping ALL steam_api/steamclient hooks");
 
         // Try multiple ways to find steam_api DLL
         // Hook steamclient if already loaded (e.g. by SteamOverlay64.dll)
-        if (!skip_steam_hooks) {{
+        if (!g_skip_steam_hooks) {{
         HMODULE sc = GetModuleHandleA(STEAMCLIENT_DLL);
         if (sc) {{
             dlog("%s already loaded at %p", STEAMCLIENT_DLL, sc);
@@ -4330,7 +4340,7 @@ BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {{
         }}
 
         // Try multiple ways to find steam_api DLL
-        if (!skip_steam_hooks) {{
+        if (!g_skip_steam_hooks) {{
         HMODULE steam_api = GetModuleHandleA(STEAMAPI_DLL);
         if (!steam_api) {{
             dlog("GetModuleHandle: %s not found, trying direct load from Plugins...", STEAMAPI_DLL);

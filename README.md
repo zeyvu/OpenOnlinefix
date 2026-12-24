@@ -121,7 +121,7 @@ Enabled=1
 └── build/                    # Compiled DLLs (gitignored)
 ```
 
-## Game Status (21 verified working)
+## Game Status (23 verified working)
 
 ### ✅ MP confirmed (2 players tested) — 4 games
 
@@ -132,7 +132,7 @@ Enabled=1
 | 3 | Gamble With Friends | Hook | x64 |
 | 4 | Necesse | Hook | x64 |
 
-### 🟢 Lobby works (host + Shift+Tab verified) — 17 games
+### 🟢 Lobby works (host + Shift+Tab verified) — 19 games
 
 | # | Game | Mode | Arch | Notes |
 |---|------|------|------|-------|
@@ -153,17 +153,17 @@ Enabled=1
 | 19 | RV There Yet | Hook | x64 | UE5, RedpointEOS, DelayFakeAppId=1 |
 | 20 | Satisfactory | Hook (version.dll) | x64 | UE5, EOS proxy, DelayFakeAppId=1, MP confirmed |
 | 21 | Defilade | Hook | x64 | Godot 4.7, DelayFakeAppId=1, can join servers |
+| 22 | Deep Rock Galactic | Hook | x64 | UE4, DisableLLHooks=1, SpoofGetAppID=0 |
+| 23 | Bodycam | Hook | x64 | UE5, EOS proxy, EAC bypass via shipping exe |
 
-### 🔴 Blocked — server-side auth or anti-cheat
+### 🔴 Blocked — server-side auth validates Steam tickets
 
 | Game | Arch | Issue |
 |------|------|-------|
-| Deep Rock Galactic | x64 | Hooks work but UE4 online subsystem rejects Spacewar session |
 | Phasmophobia | x64 | Unity Cloud auth rejects Spacewar token server-side |
-| PEAK | x64 | Photon + EOS auth both reject Spacewar token |
-| Raft | x64 | PlayFab server-side auth rejects Spacewar tickets |
-| Bodycam | x64 | EasyAntiCheat blocks all DLL injection |
-| Payday 2 | x64 | Diesel engine integrity check crashes on any steam_api inline hook |
+| PEAK | x64 | Photon server-side auth — original OnlineFix is for MS Store version, not Steam |
+| Raft | x64 | PlayFab server-side auth rejects Spacewar tickets (partially working, timing issue) |
+| Payday 2 | x64 | version.dll proxy loads, needs further testing |
 
 ### 🔴 Not working — client-side issues
 
