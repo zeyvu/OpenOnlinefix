@@ -1,4 +1,7 @@
 build/
+output/
+build_peak/
+Mods/
 __pycache__/
 *.pyc
 *.obj
@@ -6,6 +9,7 @@ __pycache__/
 *.lib
 *.pdb
 *.ilk
+*.dll
 *.exe.unpacked.exe
 *.drm_backup
 *.log

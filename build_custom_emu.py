@@ -64,18 +64,537 @@ def generate_emu_c(arch="x64", debug=False):
 #include <string.h>
 #include <time.h>
 #include <stdint.h>
+#include <psapi.h>
+#include <tlhelp32.h>
+#pragma comment(lib, "psapi.lib")
 
 #pragma warning(disable: 4100 4152 4055 4054 4047 4024 4113)
 
+// Forward declarations
+static void emu_log(const char* fmt, ...);
+
+// ==================== Real Valve DLL Proxy (for Steam Overlay) ====================
+static HMODULE g_valve_dll = NULL;
+typedef int (__cdecl *pfn_valve_init_t)(void);
+typedef void (__cdecl *pfn_valve_shutdown_t)(void);
+typedef void (__cdecl *pfn_valve_runcb_t)(void);
+static pfn_valve_init_t g_valve_init = NULL;
+static pfn_valve_shutdown_t g_valve_shutdown = NULL;
+static pfn_valve_runcb_t g_valve_runcb = NULL;
+
+// Valve DLL overlay/invite forwarding
+typedef void* (__cdecl *pfn_steam_friends_t)(void);
+typedef void (__cdecl *pfn_overlay_t)(void*, const char*);
+typedef void (__cdecl *pfn_overlay_user_t)(void*, const char*, uint64_t);
+typedef void (__cdecl *pfn_overlay_web_t)(void*, const char*, int);
+typedef void (__cdecl *pfn_overlay_store_t)(void*, UINT32, int);
+typedef void (__cdecl *pfn_overlay_invite_t)(void*, uint64_t);
+typedef void (__cdecl *pfn_overlay_invite_str_t)(void*, const char*);
+typedef int (__cdecl *pfn_invite_user_game_t)(void*, uint64_t, const char*);
+static pfn_steam_friends_t g_valve_SteamFriends = NULL;
+static pfn_overlay_t g_valve_ActivateGameOverlay = NULL;
+static pfn_overlay_user_t g_valve_ActivateGameOverlayToUser = NULL;
+static pfn_overlay_web_t g_valve_ActivateGameOverlayToWebPage = NULL;
+static pfn_overlay_store_t g_valve_ActivateGameOverlayToStore = NULL;
+static pfn_overlay_invite_t g_valve_ActivateGameOverlayInviteDialog = NULL;
+static pfn_overlay_invite_str_t g_valve_ActivateGameOverlayInviteDialogConnectString = NULL;
+static pfn_invite_user_game_t g_valve_InviteUserToGame = NULL;
+static pfn_overlay_invite_t g_valve_ActivateGameOverlayRemotePlayTogetherInviteDialog = NULL;
+
+// Valve DLL friends list forwarding
+typedef int (__cdecl *pfn_get_friend_count_t)(void*, int);
+typedef uint64_t (__cdecl *pfn_get_friend_by_index_t)(void*, int, int);
+typedef const char* (__cdecl *pfn_get_friend_persona_name_t)(void*, uint64_t);
+typedef int (__cdecl *pfn_get_friend_persona_state_t)(void*, uint64_t);
+typedef const char* (__cdecl *pfn_get_persona_name_t)(void*);
+static pfn_get_friend_count_t g_valve_GetFriendCount = NULL;
+static pfn_get_friend_by_index_t g_valve_GetFriendByIndex = NULL;
+static pfn_get_friend_persona_name_t g_valve_GetFriendPersonaName = NULL;
+static pfn_get_friend_persona_state_t g_valve_GetFriendPersonaState = NULL;
+static pfn_get_persona_name_t g_valve_GetPersonaName = NULL;
+
+// Valve DLL SteamID forwarding — get real logged-in user's SteamID
+typedef void* (__cdecl *pfn_steam_user_t)(void);
+typedef uint64_t (__cdecl *pfn_get_steam_id_t)(void*);
+static pfn_steam_user_t g_valve_SteamUser = NULL;
+static pfn_get_steam_id_t g_valve_GetSteamID_flat = NULL;
+
+// Valve DLL ISteamMatchmaking forwarding — real lobby system
+typedef void* (__cdecl *pfn_steam_matchmaking_t)(void);
+typedef uint64_t (__cdecl *pfn_mm_create_lobby_t)(void*, int, int);
+typedef uint64_t (__cdecl *pfn_mm_join_lobby_t)(void*, uint64_t);
+typedef void (__cdecl *pfn_mm_leave_lobby_t)(void*, uint64_t);
+typedef uint64_t (__cdecl *pfn_mm_request_lobby_list_t)(void*);
+typedef int (__cdecl *pfn_mm_set_lobby_data_t)(void*, uint64_t, const char*, const char*);
+typedef const char* (__cdecl *pfn_mm_get_lobby_data_t)(void*, uint64_t, const char*);
+typedef int (__cdecl *pfn_mm_get_num_lobby_members_t)(void*, uint64_t);
+typedef uint64_t (__cdecl *pfn_mm_get_lobby_member_by_index_t)(void*, uint64_t, int);
+typedef uint64_t (__cdecl *pfn_mm_get_lobby_owner_t)(void*, uint64_t);
+typedef int (__cdecl *pfn_mm_invite_user_to_lobby_t)(void*, uint64_t, uint64_t);
+typedef int (__cdecl *pfn_mm_set_lobby_type_t)(void*, uint64_t, int);
+typedef int (__cdecl *pfn_mm_set_lobby_joinable_t)(void*, uint64_t, int);
+typedef int (__cdecl *pfn_mm_set_lobby_owner_t)(void*, uint64_t, uint64_t);
+typedef int (__cdecl *pfn_mm_set_lobby_member_limit_t)(void*, uint64_t, int);
+static pfn_steam_matchmaking_t g_valve_SteamMatchmaking = NULL;
+static pfn_mm_create_lobby_t g_valve_MM_CreateLobby = NULL;
+static pfn_mm_join_lobby_t g_valve_MM_JoinLobby = NULL;
+static pfn_mm_leave_lobby_t g_valve_MM_LeaveLobby = NULL;
+static pfn_mm_request_lobby_list_t g_valve_MM_RequestLobbyList = NULL;
+static pfn_mm_set_lobby_data_t g_valve_MM_SetLobbyData = NULL;
+static pfn_mm_get_lobby_data_t g_valve_MM_GetLobbyData = NULL;
+static pfn_mm_get_num_lobby_members_t g_valve_MM_GetNumLobbyMembers = NULL;
+static pfn_mm_get_lobby_member_by_index_t g_valve_MM_GetLobbyMemberByIndex = NULL;
+static pfn_mm_get_lobby_owner_t g_valve_MM_GetLobbyOwner = NULL;
+static pfn_mm_invite_user_to_lobby_t g_valve_MM_InviteUserToLobby = NULL;
+static pfn_mm_set_lobby_type_t g_valve_MM_SetLobbyType = NULL;
+static pfn_mm_set_lobby_joinable_t g_valve_MM_SetLobbyJoinable = NULL;
+static pfn_mm_set_lobby_owner_t g_valve_MM_SetLobbyOwner = NULL;
+static pfn_mm_set_lobby_member_limit_t g_valve_MM_SetLobbyMemberLimit = NULL;
+
+// Valve DLL ISteamUserStats forwarding — real stats/achievements
+typedef void* (__cdecl *pfn_steam_user_stats_t)(void);
+typedef int (__cdecl *pfn_us_request_current_stats_t)(void*);
+typedef int (__cdecl *pfn_us_get_stat_int_t)(void*, const char*, int*);
+typedef int (__cdecl *pfn_us_get_stat_float_t)(void*, const char*, float*);
+typedef int (__cdecl *pfn_us_set_stat_int_t)(void*, const char*, int);
+typedef int (__cdecl *pfn_us_set_stat_float_t)(void*, const char*, float);
+typedef int (__cdecl *pfn_us_get_achievement_t)(void*, const char*, int*);
+typedef int (__cdecl *pfn_us_set_achievement_t)(void*, const char*);
+typedef int (__cdecl *pfn_us_clear_achievement_t)(void*, const char*);
+typedef int (__cdecl *pfn_us_store_stats_t)(void*);
+static pfn_steam_user_stats_t g_valve_SteamUserStats = NULL;
+static pfn_us_request_current_stats_t g_valve_US_RequestCurrentStats = NULL;
+static pfn_us_get_stat_int_t g_valve_US_GetStatInt = NULL;
+static pfn_us_get_stat_float_t g_valve_US_GetStatFloat = NULL;
+static pfn_us_set_stat_int_t g_valve_US_SetStatInt = NULL;
+static pfn_us_set_stat_float_t g_valve_US_SetStatFloat = NULL;
+static pfn_us_get_achievement_t g_valve_US_GetAchievement = NULL;
+static pfn_us_set_achievement_t g_valve_US_SetAchievement = NULL;
+static pfn_us_clear_achievement_t g_valve_US_ClearAchievement = NULL;
+static pfn_us_store_stats_t g_valve_US_StoreStats = NULL;
+
+// Valve DLL ISteamNetworkingSockets forwarding — real P2P networking
+typedef void* (__cdecl *pfn_steam_networking_sockets_t)(void);
+typedef void* (__cdecl *pfn_steam_networking_utils_t)(void);
+static pfn_steam_networking_sockets_t g_valve_SteamNetworkingSockets = NULL;
+static pfn_steam_networking_utils_t g_valve_SteamNetworkingUtils = NULL;
+static void* g_valve_ns_iface = NULL;
+static void* g_valve_nu_iface = NULL;
+
+// Valve DLL ISteamHTTP forwarding
+typedef void* (__cdecl *pfn_steam_http_t)(void);
+static pfn_steam_http_t g_valve_SteamHTTP = NULL;
+static void* g_valve_http_iface = NULL;
+
+// Valve DLL ISteamInput forwarding
+typedef void* (__cdecl *pfn_steam_input_t)(void);
+static pfn_steam_input_t g_valve_SteamInput = NULL;
+static void* g_valve_input_iface = NULL;
+
+// Valve DLL ISteamUGC forwarding
+typedef void* (__cdecl *pfn_steam_ugc_t)(void);
+static pfn_steam_ugc_t g_valve_SteamUGC = NULL;
+static void* g_valve_ugc_iface = NULL;
+// Forward declarations for UGC vtable patching (defined later in ISteamUGC section)
+static UINT32 {CC} UGC_GetNumSubscribedItems({SELF});
+static UINT32 {CC} UGC_GetSubscribedItems({SELF}, uint64_t* pvecPublishedFileID, UINT32 cMaxEntries);
+static UINT32 {CC} UGC_GetItemState({SELF}, uint64_t nPublishedFileID);
+static int {CC} UGC_GetItemInstallInfo({SELF}, uint64_t nPublishedFileID, uint64_t* punSizeOnDisk, char* pchFolder, UINT32 cchFolderSize, UINT32* punTimeStamp);
+static int {CC} UGC_GetItemDownloadInfo({SELF}, uint64_t nPublishedFileID, uint64_t* punBytesDownloaded, uint64_t* punBytesTotal);
+static int {CC} UGC_DownloadItem({SELF}, uint64_t nPublishedFileID, int bHighPriority);
+
+// Valve DLL Rich Presence forwarding
+typedef int (__cdecl *pfn_friends_set_rich_presence_t)(void*, const char*, const char*);
+typedef void (__cdecl *pfn_friends_clear_rich_presence_t)(void*);
+static pfn_friends_set_rich_presence_t g_valve_SetRichPresence = NULL;
+static pfn_friends_clear_rich_presence_t g_valve_ClearRichPresence = NULL;
+
+// Valve DLL ISteamNetworking (old P2P) forwarding
+typedef void* (__cdecl *pfn_steam_networking_t)(void);
+static pfn_steam_networking_t g_valve_SteamNetworking = NULL;
+static void* g_valve_networking_iface = NULL;
+
+// Valve DLL ISteamRemotePlay forwarding
+typedef void* (__cdecl *pfn_steam_remote_play_t)(void);
+static pfn_steam_remote_play_t g_valve_SteamRemotePlay = NULL;
+static void* g_valve_remote_play_iface = NULL;
+
+// Valve DLL ISteamNetworkingMessages forwarding
+static void* g_valve_nm_iface = NULL;
+
+// Valve DLL ISteamScreenshots forwarding
+typedef void* (__cdecl *pfn_steam_screenshots_t)(void);
+static pfn_steam_screenshots_t g_valve_SteamScreenshots = NULL;
+static void* g_valve_screenshots_iface = NULL;
+
+// Valve DLL ISteamUtils forwarding — for polling forwarded API call results
+typedef void* (__cdecl *pfn_steam_utils_t)(void);
+typedef int (__cdecl *pfn_utils_is_api_call_completed_t)(void*, uint64_t, int*);
+typedef int (__cdecl *pfn_utils_get_api_call_result_t)(void*, uint64_t, void*, int, int, int*);
+static pfn_steam_utils_t g_valve_SteamUtils = NULL;
+static void* g_valve_utils_iface = NULL;
+static pfn_utils_is_api_call_completed_t g_valve_IsAPICallCompleted = NULL;
+static pfn_utils_get_api_call_result_t g_valve_GetAPICallResult = NULL;
+
+// Forward declaration
+static uint64_t next_api_call(void);
+
+// Forwarded API call tracking — maps valve handles to our handles + callback IDs
+#define MAX_FORWARDED_CALLS 64
+typedef struct {{
+    int active;
+    uint64_t valve_handle;   // handle from valve DLL
+    uint64_t our_handle;     // handle we returned to the game
+    int callback_id;         // expected callback type (e.g. 510=LobbyMatchList, 513=LobbyCreated, 504=LobbyEnter)
+    int cb_size;             // expected callback struct size
+}} ForwardedCall;
+static ForwardedCall g_forwarded_calls[MAX_FORWARDED_CALLS];
+static CRITICAL_SECTION g_fwd_cs;
+static int g_fwd_cs_init = 0;
+
+static void fwd_init(void) {{
+    if (!g_fwd_cs_init) {{
+        InitializeCriticalSection(&g_fwd_cs);
+        memset(g_forwarded_calls, 0, sizeof(g_forwarded_calls));
+        g_fwd_cs_init = 1;
+    }}
+}}
+
+static uint64_t forward_valve_call(uint64_t valve_handle, int callback_id, int cb_size) {{
+    fwd_init();
+    uint64_t our = next_api_call();
+    EnterCriticalSection(&g_fwd_cs);
+    for (int i = 0; i < MAX_FORWARDED_CALLS; i++) {{
+        if (!g_forwarded_calls[i].active) {{
+            g_forwarded_calls[i].active = 1;
+            g_forwarded_calls[i].valve_handle = valve_handle;
+            g_forwarded_calls[i].our_handle = our;
+            g_forwarded_calls[i].callback_id = callback_id;
+            g_forwarded_calls[i].cb_size = cb_size;
+            break;
+        }}
+    }}
+    LeaveCriticalSection(&g_fwd_cs);
+    emu_log("forward_valve_call: valve=%llu -> our=%llu cb_id=%d", valve_handle, our, callback_id);
+    return our;
+}}
+
+// Leaderboard storage
+typedef struct {{ uint64_t handle; char name[128]; int sort; int display; }} LeaderboardEntry;
+#define MAX_LEADERBOARDS 64
+static LeaderboardEntry g_leaderboards[MAX_LEADERBOARDS];
+static int g_leaderboard_count = 0;
+static uint64_t g_next_leaderboard = 1000;
+
+// Valve DLL leaderboard forwarding
+typedef uint64_t (__cdecl *pfn_us_find_leaderboard_t)(void*, const char*);
+typedef uint64_t (__cdecl *pfn_us_find_or_create_leaderboard_t)(void*, const char*, int, int);
+typedef uint64_t (__cdecl *pfn_us_upload_score_t)(void*, uint64_t, int, int, const int*, int);
+typedef uint64_t (__cdecl *pfn_us_download_entries_t)(void*, uint64_t, int, int, int);
+static pfn_us_find_leaderboard_t g_valve_US_FindLeaderboard = NULL;
+static pfn_us_find_or_create_leaderboard_t g_valve_US_FindOrCreateLeaderboard = NULL;
+static pfn_us_upload_score_t g_valve_US_UploadScore = NULL;
+static pfn_us_download_entries_t g_valve_US_DownloadEntries = NULL;
+
+static char g_persona_name[128] = "Player";
+static UINT64 g_steam_id = 0;
+static UINT32 g_real_app_id = 480;
+static int g_emulate_ticket = 0;  // OnlineFix EmulateTicket config flag
+static int g_extra_protection = 0;  // OnlineFix ExtraProtection flag
+
+static void valve_dll_init(void) {{
+    // Load the real Valve steam_api64.dll (renamed backup)
+    // This triggers Steam's process registration and overlay activation
+    char try_path[MAX_PATH];
+    const char* names[] = {{
+        "steam_api64_valve.dll",
+        "steam_api64_real.dll",
+        "steam_api64_o.dll",
+        "steam_api64_orig.dll",
+        NULL
+    }};
+
+    // First try next to our DLL module (most reliable)
+    char dll_dir[MAX_PATH];
+    HMODULE hSelf = NULL;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        (LPCSTR)&valve_dll_init, &hSelf);
+    if (hSelf) {{
+        GetModuleFileNameA(hSelf, dll_dir, MAX_PATH);
+        char* ds = strrchr(dll_dir, '\\\\');
+        if (ds) *ds = 0;
+        emu_log("Valve DLL search dir: %s", dll_dir);
+        for (int i = 0; names[i]; i++) {{
+            snprintf(try_path, MAX_PATH, "%s\\\\%s", dll_dir, names[i]);
+            g_valve_dll = LoadLibraryA(try_path);
+            if (g_valve_dll) {{
+                emu_log("Valve DLL found: %s", try_path);
+                break;
+            }} else {{
+                DWORD err = GetLastError();
+                emu_log("Valve DLL try failed: %s (err=%lu)", names[i], err);
+            }}
+        }}
+    }}
+
+    // Then try game EXE directory
+    if (!g_valve_dll) {{
+        char exe_dir[MAX_PATH];
+        GetModuleFileNameA(GetModuleHandleA(NULL), exe_dir, MAX_PATH);
+        char* last_slash = strrchr(exe_dir, '\\\\');
+        if (last_slash) *last_slash = 0;
+        for (int i = 0; names[i]; i++) {{
+            snprintf(try_path, MAX_PATH, "%s\\\\%s", exe_dir, names[i]);
+            g_valve_dll = LoadLibraryA(try_path);
+            if (g_valve_dll) break;
+        }}
+    }}
+
+    if (g_valve_dll) {{
+        g_valve_init = (pfn_valve_init_t)GetProcAddress(g_valve_dll, "SteamAPI_InitSafe");
+        if (!g_valve_init)
+            g_valve_init = (pfn_valve_init_t)GetProcAddress(g_valve_dll, "SteamAPI_Init");
+        g_valve_shutdown = (pfn_valve_shutdown_t)GetProcAddress(g_valve_dll, "SteamAPI_Shutdown");
+        g_valve_runcb = (pfn_valve_runcb_t)GetProcAddress(g_valve_dll, "SteamAPI_RunCallbacks");
+
+        // Load overlay/invite forwarding functions
+        g_valve_SteamFriends = (pfn_steam_friends_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamFriends_v017");
+        if (!g_valve_SteamFriends)
+            g_valve_SteamFriends = (pfn_steam_friends_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamFriends");
+        if (!g_valve_SteamFriends)
+            g_valve_SteamFriends = (pfn_steam_friends_t)GetProcAddress(g_valve_dll, "SteamFriends");
+        g_valve_ActivateGameOverlay = (pfn_overlay_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_ActivateGameOverlay");
+        g_valve_ActivateGameOverlayToUser = (pfn_overlay_user_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_ActivateGameOverlayToUser");
+        g_valve_ActivateGameOverlayToWebPage = (pfn_overlay_web_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage");
+        g_valve_ActivateGameOverlayToStore = (pfn_overlay_store_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_ActivateGameOverlayToStore");
+        g_valve_ActivateGameOverlayInviteDialog = (pfn_overlay_invite_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog");
+        g_valve_ActivateGameOverlayInviteDialogConnectString = (pfn_overlay_invite_str_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialogConnectString");
+        g_valve_InviteUserToGame = (pfn_invite_user_game_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_InviteUserToGame");
+        g_valve_ActivateGameOverlayRemotePlayTogetherInviteDialog = (pfn_overlay_invite_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_ActivateGameOverlayRemotePlayTogetherInviteDialog");
+        // Load friends list forwarding
+        g_valve_GetFriendCount = (pfn_get_friend_count_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_GetFriendCount");
+        g_valve_GetFriendByIndex = (pfn_get_friend_by_index_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_GetFriendByIndex");
+        g_valve_GetFriendPersonaName = (pfn_get_friend_persona_name_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_GetFriendPersonaName");
+        g_valve_GetFriendPersonaState = (pfn_get_friend_persona_state_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_GetFriendPersonaState");
+        g_valve_GetPersonaName = (pfn_get_persona_name_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_GetPersonaName");
+        // SteamUser/SteamID forwarding — get real Steam account ID
+        g_valve_SteamUser = (pfn_steam_user_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamUser_v023");
+        if (!g_valve_SteamUser) g_valve_SteamUser = (pfn_steam_user_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamUser_v021");
+        if (!g_valve_SteamUser) g_valve_SteamUser = (pfn_steam_user_t)GetProcAddress(g_valve_dll, "SteamUser");
+        g_valve_GetSteamID_flat = (pfn_get_steam_id_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUser_GetSteamID");
+        emu_log("Valve overlay fwd: Overlay=%p InviteDlg=%p InviteGame=%p SteamFriends=%p FriendCount=%p PersonaName=%p SteamUser=%p GetSteamID=%p",
+            g_valve_ActivateGameOverlay, g_valve_ActivateGameOverlayInviteDialog,
+            g_valve_InviteUserToGame, g_valve_SteamFriends, g_valve_GetFriendCount, g_valve_GetPersonaName,
+            g_valve_SteamUser, g_valve_GetSteamID_flat);
+
+        emu_log("Valve DLL loaded: %s", try_path);
+        emu_log("  Init=%p Shutdown=%p RunCallbacks=%p",
+            g_valve_init, g_valve_shutdown, g_valve_runcb);
+
+        // Call the real Init - this registers our process with Steam
+        if (g_valve_init) {{
+            int ret = g_valve_init();
+            emu_log("Valve SteamAPI_Init returned %d", ret);
+            if (ret && g_valve_runcb) {{
+                g_valve_runcb();
+            }}
+            // Continue even if Valve init fails (ret=0) — our emulator handles everything
+            // Overlay may still work through OnlineFix64.dll hooks
+
+            // Fetch real persona name from valve DLL
+            if (ret && g_valve_GetPersonaName && g_valve_SteamFriends) {{
+                for (int pn_try = 0; pn_try < 3; pn_try++) {{
+                    if (g_valve_runcb) g_valve_runcb();
+                    void* vf = g_valve_SteamFriends();
+                    if (vf) {{
+                        const char* rn = g_valve_GetPersonaName(vf);
+                        if (rn && rn[0] && strcmp(rn, "") != 0 && strcmp(rn, "[unknown]") != 0) {{
+                            strncpy(g_persona_name, rn, sizeof(g_persona_name) - 1);
+                            emu_log("Persona name from valve: %s", g_persona_name);
+                            break;
+                        }}
+                    }}
+                    if (pn_try < 2) Sleep(200);
+                }}
+            }}
+
+            // Fetch real SteamID from valve DLL — use the REAL logged-in user's ID
+            if (ret && g_valve_GetSteamID_flat && g_valve_SteamUser) {{
+                void* vu = g_valve_SteamUser();
+                if (vu) {{
+                    uint64_t real_id = g_valve_GetSteamID_flat(vu);
+                    if (real_id > 76561197960265728ULL) {{
+                        g_steam_id = real_id;
+                        emu_log("Real SteamID from valve: %llu", g_steam_id);
+                    }} else {{
+                        emu_log("Valve SteamID returned invalid: %llu (keeping generated)", real_id);
+                    }}
+                }}
+            }}
+
+            // Load ISteamMatchmaking forwarding from valve DLL
+            g_valve_SteamMatchmaking = (pfn_steam_matchmaking_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamMatchmaking_v009");
+            if (!g_valve_SteamMatchmaking) g_valve_SteamMatchmaking = (pfn_steam_matchmaking_t)GetProcAddress(g_valve_dll, "SteamMatchmaking");
+            g_valve_MM_CreateLobby = (pfn_mm_create_lobby_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_CreateLobby");
+            g_valve_MM_JoinLobby = (pfn_mm_join_lobby_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_JoinLobby");
+            g_valve_MM_LeaveLobby = (pfn_mm_leave_lobby_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_LeaveLobby");
+            g_valve_MM_RequestLobbyList = (pfn_mm_request_lobby_list_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_RequestLobbyList");
+            g_valve_MM_SetLobbyData = (pfn_mm_set_lobby_data_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_SetLobbyData");
+            g_valve_MM_GetLobbyData = (pfn_mm_get_lobby_data_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_GetLobbyData");
+            g_valve_MM_GetNumLobbyMembers = (pfn_mm_get_num_lobby_members_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_GetNumLobbyMembers");
+            g_valve_MM_GetLobbyMemberByIndex = (pfn_mm_get_lobby_member_by_index_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex");
+            g_valve_MM_GetLobbyOwner = (pfn_mm_get_lobby_owner_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_GetLobbyOwner");
+            g_valve_MM_InviteUserToLobby = (pfn_mm_invite_user_to_lobby_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_InviteUserToLobby");
+            g_valve_MM_SetLobbyType = (pfn_mm_set_lobby_type_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_SetLobbyType");
+            g_valve_MM_SetLobbyJoinable = (pfn_mm_set_lobby_joinable_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_SetLobbyJoinable");
+            g_valve_MM_SetLobbyOwner = (pfn_mm_set_lobby_owner_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_SetLobbyOwner");
+            g_valve_MM_SetLobbyMemberLimit = (pfn_mm_set_lobby_member_limit_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamMatchmaking_SetLobbyMemberLimit");
+            emu_log("Valve MM fwd: Matchmaking=%p CreateLobby=%p JoinLobby=%p LeaveLobby=%p InviteToLobby=%p",
+                g_valve_SteamMatchmaking, g_valve_MM_CreateLobby, g_valve_MM_JoinLobby, g_valve_MM_LeaveLobby, g_valve_MM_InviteUserToLobby);
+
+            // Load ISteamUserStats forwarding from valve DLL
+            g_valve_SteamUserStats = (pfn_steam_user_stats_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamUserStats_v012");
+            if (!g_valve_SteamUserStats) g_valve_SteamUserStats = (pfn_steam_user_stats_t)GetProcAddress(g_valve_dll, "SteamUserStats");
+            g_valve_US_RequestCurrentStats = (pfn_us_request_current_stats_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_RequestCurrentStats");
+            g_valve_US_GetStatInt = (pfn_us_get_stat_int_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_GetStat");
+            g_valve_US_GetStatFloat = (pfn_us_get_stat_float_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_GetStat0");
+            g_valve_US_SetStatInt = (pfn_us_set_stat_int_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_SetStat");
+            g_valve_US_SetStatFloat = (pfn_us_set_stat_float_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_SetStat0");
+            g_valve_US_GetAchievement = (pfn_us_get_achievement_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_GetAchievement");
+            g_valve_US_SetAchievement = (pfn_us_set_achievement_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_SetAchievement");
+            g_valve_US_ClearAchievement = (pfn_us_clear_achievement_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_ClearAchievement");
+            g_valve_US_StoreStats = (pfn_us_store_stats_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_StoreStats");
+            emu_log("Valve UserStats fwd: UserStats=%p RequestStats=%p GetStat=%p SetStat=%p Achievement=%p StoreStats=%p",
+                g_valve_SteamUserStats, g_valve_US_RequestCurrentStats, g_valve_US_GetStatInt, g_valve_US_SetStatInt, g_valve_US_GetAchievement, g_valve_US_StoreStats);
+
+            // Load ISteamUtils from valve DLL — needed to poll forwarded API call results
+            g_valve_SteamUtils = (pfn_steam_utils_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamUtils_v010");
+            if (!g_valve_SteamUtils) g_valve_SteamUtils = (pfn_steam_utils_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamUtils_v009");
+            if (!g_valve_SteamUtils) g_valve_SteamUtils = (pfn_steam_utils_t)GetProcAddress(g_valve_dll, "SteamUtils");
+            if (g_valve_SteamUtils) {{
+                g_valve_utils_iface = g_valve_SteamUtils();
+                g_valve_IsAPICallCompleted = (pfn_utils_is_api_call_completed_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUtils_IsAPICallCompleted");
+                g_valve_GetAPICallResult = (pfn_utils_get_api_call_result_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUtils_GetAPICallResult");
+                emu_log("Valve Utils fwd: Utils=%p IsComplete=%p GetResult=%p", g_valve_utils_iface, g_valve_IsAPICallCompleted, g_valve_GetAPICallResult);
+            }}
+
+            // Load ISteamNetworkingSockets forwarding from valve DLL
+            g_valve_SteamNetworkingSockets = (pfn_steam_networking_sockets_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamNetworkingSockets_SteamAPI_v012");
+            if (!g_valve_SteamNetworkingSockets) g_valve_SteamNetworkingSockets = (pfn_steam_networking_sockets_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamNetworkingSockets_v009");
+            if (!g_valve_SteamNetworkingSockets) g_valve_SteamNetworkingSockets = (pfn_steam_networking_sockets_t)GetProcAddress(g_valve_dll, "SteamNetworkingSockets");
+            g_valve_SteamNetworkingUtils = (pfn_steam_networking_utils_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamNetworkingUtils_SteamAPI_v004");
+            if (!g_valve_SteamNetworkingUtils) g_valve_SteamNetworkingUtils = (pfn_steam_networking_utils_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamNetworkingUtils_v003");
+            if (!g_valve_SteamNetworkingUtils) g_valve_SteamNetworkingUtils = (pfn_steam_networking_utils_t)GetProcAddress(g_valve_dll, "SteamNetworkingUtils");
+            if (g_valve_SteamNetworkingSockets) {{
+                g_valve_ns_iface = g_valve_SteamNetworkingSockets();
+                emu_log("Valve NetworkingSockets interface: %p", g_valve_ns_iface);
+            }}
+            if (g_valve_SteamNetworkingUtils) {{
+                g_valve_nu_iface = g_valve_SteamNetworkingUtils();
+                emu_log("Valve NetworkingUtils interface: %p", g_valve_nu_iface);
+            }}
+
+            // Load ISteamHTTP from valve DLL
+            g_valve_SteamHTTP = (pfn_steam_http_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamHTTP_v003");
+            if (!g_valve_SteamHTTP) g_valve_SteamHTTP = (pfn_steam_http_t)GetProcAddress(g_valve_dll, "SteamHTTP");
+            if (g_valve_SteamHTTP) {{
+                g_valve_http_iface = g_valve_SteamHTTP();
+                emu_log("Valve HTTP interface: %p", g_valve_http_iface);
+            }}
+
+            // Load ISteamInput from valve DLL
+            g_valve_SteamInput = (pfn_steam_input_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamInput_v006");
+            if (!g_valve_SteamInput) g_valve_SteamInput = (pfn_steam_input_t)GetProcAddress(g_valve_dll, "SteamInput");
+            if (g_valve_SteamInput) {{
+                g_valve_input_iface = g_valve_SteamInput();
+                emu_log("Valve Input interface: %p", g_valve_input_iface);
+            }}
+
+            // Load ISteamUGC from valve DLL
+            // Try to get valve UGC interface — prefer using SteamInternal_CreateInterface for version matching
+            typedef void* (__cdecl *pfn_create_iface_t)(const char*);
+            pfn_create_iface_t valve_create = (pfn_create_iface_t)GetProcAddress(g_valve_dll, "SteamInternal_CreateInterface");
+            if (valve_create) {{
+                g_valve_ugc_iface = valve_create("STEAMUGC_INTERFACE_VERSION016");
+                emu_log("Valve UGC via CreateInterface(v016): %p", g_valve_ugc_iface);
+                if (!g_valve_ugc_iface) {{
+                    g_valve_ugc_iface = valve_create("STEAMUGC_INTERFACE_VERSION018");
+                    emu_log("Valve UGC via CreateInterface(v018): %p", g_valve_ugc_iface);
+                }}
+            }}
+            if (!g_valve_ugc_iface) {{
+                g_valve_SteamUGC = (pfn_steam_ugc_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamUGC_v016");
+                if (!g_valve_SteamUGC) g_valve_SteamUGC = (pfn_steam_ugc_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamUGC_v018");
+                if (!g_valve_SteamUGC) g_valve_SteamUGC = (pfn_steam_ugc_t)GetProcAddress(g_valve_dll, "SteamUGC");
+                if (g_valve_SteamUGC) {{
+                    g_valve_ugc_iface = g_valve_SteamUGC();
+                    emu_log("Valve UGC via export: %p", g_valve_ugc_iface);
+                }}
+            }}
+            // Load Rich Presence forwarding from valve Friends interface
+            g_valve_SetRichPresence = (pfn_friends_set_rich_presence_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_SetRichPresence");
+            g_valve_ClearRichPresence = (pfn_friends_clear_rich_presence_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamFriends_ClearRichPresence");
+            emu_log("Valve RichPresence fwd: Set=%p Clear=%p", g_valve_SetRichPresence, g_valve_ClearRichPresence);
+
+            // Load ISteamNetworking (old P2P) from valve DLL
+            g_valve_SteamNetworking = (pfn_steam_networking_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamNetworking_v006");
+            if (!g_valve_SteamNetworking) g_valve_SteamNetworking = (pfn_steam_networking_t)GetProcAddress(g_valve_dll, "SteamNetworking");
+            if (g_valve_SteamNetworking) {{
+                g_valve_networking_iface = g_valve_SteamNetworking();
+                emu_log("Valve Networking (old P2P) interface: %p", g_valve_networking_iface);
+            }}
+
+            // Load ISteamRemotePlay
+            g_valve_SteamRemotePlay = (pfn_steam_remote_play_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamRemotePlay_v002");
+            if (!g_valve_SteamRemotePlay) g_valve_SteamRemotePlay = (pfn_steam_remote_play_t)GetProcAddress(g_valve_dll, "SteamRemotePlay");
+            if (g_valve_SteamRemotePlay) {{
+                g_valve_remote_play_iface = g_valve_SteamRemotePlay();
+                emu_log("Valve RemotePlay interface: %p", g_valve_remote_play_iface);
+            }}
+
+            // Load ISteamScreenshots
+            g_valve_SteamScreenshots = (pfn_steam_screenshots_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamScreenshots_v003");
+            if (!g_valve_SteamScreenshots) g_valve_SteamScreenshots = (pfn_steam_screenshots_t)GetProcAddress(g_valve_dll, "SteamScreenshots");
+            if (g_valve_SteamScreenshots) {{
+                g_valve_screenshots_iface = g_valve_SteamScreenshots();
+                emu_log("Valve Screenshots interface: %p", g_valve_screenshots_iface);
+            }}
+
+            // Load leaderboard functions from valve UserStats
+            g_valve_US_FindLeaderboard = (pfn_us_find_leaderboard_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_FindLeaderboard");
+            g_valve_US_FindOrCreateLeaderboard = (pfn_us_find_or_create_leaderboard_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_FindOrCreateLeaderboard");
+            g_valve_US_UploadScore = (pfn_us_upload_score_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_UploadLeaderboardScore");
+            g_valve_US_DownloadEntries = (pfn_us_download_entries_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_DownloadLeaderboardEntries");
+            emu_log("Valve Leaderboard fwd: Find=%p Create=%p Upload=%p Download=%p",
+                g_valve_US_FindLeaderboard, g_valve_US_FindOrCreateLeaderboard,
+                g_valve_US_UploadScore, g_valve_US_DownloadEntries);
+
+            // Load ISteamNetworkingMessages
+            typedef void* (__cdecl *pfn_nm_t)(void);
+            pfn_nm_t valve_NM = (pfn_nm_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamNetworkingMessages_SteamAPI_v002");
+            if (!valve_NM) valve_NM = (pfn_nm_t)GetProcAddress(g_valve_dll, "SteamNetworkingMessages");
+            if (valve_NM) {{
+                g_valve_nm_iface = valve_NM();
+                emu_log("Valve NetworkingMessages interface: %p", g_valve_nm_iface);
+            }}
+        }}
+    }} else {{
+        emu_log("No Valve backup DLL found — running in standalone emulator mode (overlay disabled)");
+    }}
+}}
+
 // ==================== Configuration ====================
 static UINT32 g_app_id = 480;        // Public AppID (Spacewar for MP)
-static UINT32 g_real_app_id = 480;   // Real AppID (for auth tickets only)
-static UINT64 g_steam_id = 0;
-static char g_persona_name[128] = "Player";
+// g_real_app_id, g_steam_id, g_persona_name declared earlier (before valve_dll_init)
 static char g_language[64] = "english";
 static int g_debug = {log_level};
 static int g_initialized = 0;
 static char g_our_path[MAX_PATH] = {{0}};
+
+// ==================== DLC List (read from OnlineFix.ini [DLC]) ====================
+#define MAX_DLC 128
+static struct {{ UINT32 appid; char name[128]; }} g_dlc_list[MAX_DLC];
+static int g_dlc_count = 0;
 
 // ==================== Logging ====================
 static FILE* g_logfile = NULL;
@@ -98,14 +617,72 @@ static void emu_log(const char* fmt, ...) {{
 
 #define dlog(...) emu_log(__VA_ARGS__)
 #define vlog(...) do {{ if (g_debug) emu_log(__VA_ARGS__); }} while(0)
+#define TRACE(name) g_last_call = name
 
 // ==================== Relay DLL loading ====================
 typedef void (*pfn_void)(void);
 typedef void (*pfn_relay_pump_t)(void);
-typedef void (*pfn_relay_recv_t)(void*, int, void*, int*);
-typedef int  (*pfn_relay_connected_t)(void);
+typedef int  (*pfn_relay_send_p2p_t)(uint64_t steamIDRemote, const void* data, int len, int channel);
+typedef int  (*pfn_relay_recv_p2p_t)(uint64_t* pSteamIDRemote, void* data, int maxLen, int* pLen, int channel);
+typedef int  (*pfn_relay_send_control_t)(const void* data, int len);
+typedef int  (*pfn_relay_recv_control_t)(void* data, int maxLen, int* pLen);
+typedef int  (*pfn_relay_is_connected_t)(void);
+typedef int  (*pfn_relay_p2p_available_t)(int channel);
+typedef uint64_t (*pfn_relay_get_steam_id_t)(void);
+typedef void (*pfn_relay_dummy_t)(void);
+
 static pfn_relay_pump_t pfn_relay_pump = NULL;
+static pfn_relay_send_p2p_t pfn_relay_send_p2p = NULL;
+static pfn_relay_recv_p2p_t pfn_relay_recv_p2p = NULL;
+static pfn_relay_send_control_t pfn_relay_send_control = NULL;
+static pfn_relay_recv_control_t pfn_relay_recv_control = NULL;
+static pfn_relay_is_connected_t pfn_relay_is_connected = NULL;
+static pfn_relay_p2p_available_t pfn_relay_p2p_available = NULL;
+static pfn_relay_get_steam_id_t pfn_relay_get_steam_id = NULL;
 static HMODULE g_relay_dll = NULL;
+
+// ==================== Mono Patching (PlayFab/Photon bypass) ====================
+typedef void* MonoDomain_t;
+typedef void* MonoAssembly_t;
+typedef void* MonoImage_t;
+typedef void* MonoClass_t;
+typedef void* MonoMethod_t;
+typedef void* MonoObject_t;
+typedef void* MonoString_t;
+
+typedef MonoDomain_t  (*fn_mono_get_root_domain)(void);
+typedef void          (*fn_mono_thread_attach)(MonoDomain_t);
+typedef MonoAssembly_t* (*fn_mono_domain_assembly_open)(MonoDomain_t, const char*);
+typedef MonoImage_t*  (*fn_mono_assembly_get_image)(MonoAssembly_t);
+typedef MonoClass_t*  (*fn_mono_class_from_name)(MonoImage_t, const char*, const char*);
+typedef MonoMethod_t* (*fn_mono_class_get_method_from_name)(MonoClass_t, const char*, int);
+typedef void*         (*fn_mono_compile_method)(MonoMethod_t);
+typedef MonoString_t* (*fn_mono_string_new)(MonoDomain_t, const char*);
+typedef MonoObject_t* (*fn_mono_runtime_invoke)(MonoMethod_t, void*, void**, MonoObject_t**);
+typedef void*         (*fn_mono_domain_get)(void);
+typedef void          (*fn_mono_assembly_foreach)(void (*func)(MonoAssembly_t, void*), void*);
+typedef const char*   (*fn_mono_image_get_name)(MonoImage_t);
+
+static fn_mono_get_root_domain p_mono_get_root_domain = NULL;
+static fn_mono_thread_attach p_mono_thread_attach = NULL;
+static fn_mono_domain_assembly_open p_mono_domain_assembly_open = NULL;
+static fn_mono_assembly_get_image p_mono_assembly_get_image = NULL;
+static fn_mono_class_from_name p_mono_class_from_name = NULL;
+static fn_mono_class_get_method_from_name p_mono_class_get_method_from_name = NULL;
+static fn_mono_compile_method p_mono_compile_method = NULL;
+static fn_mono_string_new p_mono_string_new = NULL;
+static fn_mono_runtime_invoke p_mono_runtime_invoke = NULL;
+static fn_mono_domain_get p_mono_domain_get = NULL;
+static fn_mono_assembly_foreach p_mono_assembly_foreach = NULL;
+static fn_mono_image_get_name p_mono_image_get_name = NULL;
+
+static HMODULE g_mono_dll = NULL;
+static volatile int g_mono_playfab_hooked = 0;
+static volatile int g_mono_photon_hooked = 0;
+static BYTE g_login_orig_bytes[14];
+static void* g_login_jit_addr = NULL;
+static MonoMethod_t g_loginCustom_method = NULL;
+static MonoDomain_t g_mono_domain = NULL;
 
 // ==================== Overlay DLL ====================
 static HMODULE g_overlay_dll = NULL;
@@ -198,6 +775,20 @@ static void queue_call_result(uint64_t api_call, int callback_id, const void* da
             memcpy(g_pending_crs[i].data, data, data_size);
             g_pending_crs[i].data_size = data_size;
             g_pending_crs[i].pending = 1;
+            // Also queue SteamAPICallCompleted_t (703) so ManualDispatch can find it
+            for (int j = 0; j < MAX_PENDING_CBS; j++) {{
+                if (!g_pending_cbs[j].pending) {{
+                    struct {{ uint64_t m_hAsyncCall; int m_iCallback; uint32_t m_cubParam; }} completed;
+                    completed.m_hAsyncCall = api_call;
+                    completed.m_iCallback = callback_id;
+                    completed.m_cubParam = (uint32_t)data_size;
+                    g_pending_cbs[j].callback_id = 703;
+                    memcpy(g_pending_cbs[j].data, &completed, sizeof(completed));
+                    g_pending_cbs[j].data_size = sizeof(completed);
+                    g_pending_cbs[j].pending = 1;
+                    break;
+                }}
+            }}
             LeaveCriticalSection(&g_cb_cs);
             return;
         }}
@@ -215,48 +806,108 @@ typedef void (*CCallback_Run2)(void* self, void* pvParam, int bIOFailure, uint64
 // ==================== Auth Ticket ====================
 static UINT32 g_next_auth_ticket = 100;
 
-// Generate a fake auth ticket with our SteamID and AppID
+// Generate a realistic auth ticket matching Valve's format
+// Real tickets are ~224+ bytes with GC token, session, ownership, and signature sections
 static int generate_auth_ticket(void* pTicket, int cbMaxTicket, UINT32* pcbTicket) {{
-    if (cbMaxTicket < 52) return 0;
+    int ticket_sz = 224;  // Realistic size matching Valve tickets
+    if (cbMaxTicket < ticket_sz) ticket_sz = cbMaxTicket;
+    if (ticket_sz < 52) return 0;
+
     BYTE* t = (BYTE*)pTicket;
-    memset(t, 0, 52);
-    // Mini ticket format:
-    // [0-3]   GC token length
-    // [4-7]   Protocol version (1)
-    // [8-15]  SteamID
-    // [16-19] AppID
-    // [20-23] IP (0)
-    // [24-27] Timestamp
-    // [28-31] Session token
-    // [32-35] Ownership section length (16)
-    // [36-43] SteamID (owner)
-    // [44-47] AppID
-    // [48-51] Flags
-    UINT32 gc_len = 32;
-    memcpy(t, &gc_len, 4);
-    UINT32 version = 1;
-    memcpy(t + 4, &version, 4);
-    memcpy(t + 8, &g_steam_id, 8);
-    memcpy(t + 16, &g_real_app_id, 4);  // Auth tickets use REAL AppID
+    memset(t, 0, ticket_sz);
+
     UINT32 ts = (UINT32)time(NULL);
-    memcpy(t + 24, &ts, 4);
-    UINT32 session = g_next_auth_ticket;
-    memcpy(t + 28, &session, 4);
-    UINT32 own_len = 16;
-    memcpy(t + 32, &own_len, 4);
-    memcpy(t + 36, &g_steam_id, 8);
-    memcpy(t + 44, &g_real_app_id, 4);  // Auth tickets use REAL AppID
-    UINT32 flags = 0;
-    memcpy(t + 48, &flags, 4);
-    *pcbTicket = 52;
-    dlog("Generated auth ticket: steamID=%llu realAppID=%u (public=%u) size=52", g_steam_id, g_real_app_id, g_app_id);
+    UINT32 session_token = g_next_auth_ticket * 0x12345678 + ts;
+
+    // Section 1: GC Token (AuthTicket data the GC validates)
+    // [0-3]   GC token length
+    // [4-7]   Token type/protocol version
+    // [8-15]  SteamID
+    // [16-19] AppID (real)
+    // [20-23] External IP (0.0.0.0)
+    // [24-27] Internal IP (127.0.0.1)
+    // [28-31] Flags (ownership verified)
+    // [32-35] Timestamp (issued)
+    // [36-39] Session token (connection handle)
+    UINT32 gc_token_len = 36;
+    memcpy(t + 0, &gc_token_len, 4);
+    UINT32 token_type = 0x14;  // Auth ticket protocol version
+    memcpy(t + 4, &token_type, 4);
+    memcpy(t + 8, &g_steam_id, 8);
+    memcpy(t + 16, &g_real_app_id, 4);
+    UINT32 ext_ip = 0;
+    memcpy(t + 20, &ext_ip, 4);
+    UINT32 int_ip = 0x0100007F;  // 127.0.0.1 LE
+    memcpy(t + 24, &int_ip, 4);
+    UINT32 own_flags = 0x01;  // ownership verified
+    memcpy(t + 28, &own_flags, 4);
+    memcpy(t + 32, &ts, 4);
+    memcpy(t + 36, &session_token, 4);
+
+    // Section 2: Session ticket (binds to Steam connection)
+    // [40-43]  Session section length
+    // [44-47]  Unknown (1)
+    // [48-55]  SteamID (again)
+    // [56-59]  AppID (real)
+    // [60-63]  Timestamp (session start)
+    // [64-67]  Session token (matches above)
+    // [68-71]  Connection count
+    // [72-75]  HMAC/CRC32-ish validation
+    int off = 40;
+    UINT32 sess_len = 36;
+    memcpy(t + off, &sess_len, 4); off += 4;
+    UINT32 sess_unk = 1;
+    memcpy(t + off, &sess_unk, 4); off += 4;
+    memcpy(t + off, &g_steam_id, 8); off += 8;
+    memcpy(t + off, &g_real_app_id, 4); off += 4;
+    memcpy(t + off, &ts, 4); off += 4;
+    memcpy(t + off, &session_token, 4); off += 4;
+    UINT32 conn_count = 1;
+    memcpy(t + off, &conn_count, 4); off += 4;
+    // CRC32-ish hash of the ticket data so far
+    UINT32 crc = 0xDEADBEEF;
+    for (int i = 0; i < off; i++) crc = (crc >> 1) ^ (0xEDB88320 * (crc & 1)) ^ t[i];
+    memcpy(t + off, &crc, 4); off += 4;
+
+    // Section 3: Ownership ticket (proves game ownership)
+    // [80+]   Ownership section length
+    // [84+]   SteamID (owner)
+    // [92+]   AppID
+    // [96+]   External IP
+    // [100+]  Internal IP
+    // [104+]  Flags
+    // [108+]  Timestamp (purchase)
+    UINT32 own_sec_len = 28;
+    memcpy(t + off, &own_sec_len, 4); off += 4;
+    memcpy(t + off, &g_steam_id, 8); off += 8;
+    memcpy(t + off, &g_real_app_id, 4); off += 4;
+    memcpy(t + off, &ext_ip, 4); off += 4;
+    memcpy(t + off, &int_ip, 4); off += 4;
+    UINT32 purchase_flags = 0x01;
+    memcpy(t + off, &purchase_flags, 4); off += 4;
+    UINT32 purchase_ts = ts - 86400 * 365;  // "purchased" 1 year ago
+    memcpy(t + off, &purchase_ts, 4); off += 4;
+
+    // Section 4: Pseudo-signature (games check for non-zero trailing data)
+    // Fill remaining bytes with deterministic pseudo-random based on SteamID + timestamp
+    UINT32 rng = (UINT32)(g_steam_id ^ ts);
+    while (off < ticket_sz) {{
+        rng = rng * 1103515245 + 12345;
+        t[off++] = (BYTE)(rng >> 16);
+    }}
+
+    *pcbTicket = ticket_sz;
+    dlog("Generated auth ticket: steamID=%llu realAppID=%u size=%d", g_steam_id, g_real_app_id, ticket_sz);
     return 1;
 }}
 
 // ==================== Interface Singletons ====================
 // Each interface is a struct whose first member is a pointer to its vtable
 
-typedef struct {{ void** vtable; }} IFace;
+typedef struct {{ void** vtable; char _pad[248]; }} IFace;  // 256 bytes to prevent out-of-bounds reads
+
+static HINSTANCE g_hinstDLL = NULL;
+static volatile const char* g_last_call = "none";
 
 static IFace g_user;
 static IFace g_friends;
@@ -282,8 +933,41 @@ static IFace g_game_server;
 static IFace g_game_server_stats;
 static IFace g_app_ticket;
 static IFace g_client;
+static IFace g_game_search;
+static IFace g_parties;
+static IFace g_remote_play;
+static IFace g_html_surface;
+static IFace g_app_list;
+static IFace g_timeline;
+
+// Safe string for logging — returns "null" for NULL, "(bad_ptr)" for likely-corrupt pointers
+static const char* safe_str(const char* s) {{
+    if (!s) return "null";
+    __try {{ volatile char c = s[0]; (void)c; c = s[1]; (void)c; }} __except(EXCEPTION_EXECUTE_HANDLER) {{ return "(bad_ptr)"; }}
+    return s;
+}}
+
+static const char* stristr(const char* haystack, const char* needle) {{
+    if (!haystack || !needle) return NULL;
+    size_t nlen = strlen(needle);
+    if (nlen == 0) return haystack;
+    for (; *haystack; haystack++) {{
+        if (_strnicmp(haystack, needle, nlen) == 0)
+            return haystack;
+    }}
+    return NULL;
+}}
 
 // ==================== Generic stub ====================
+static void* g_dummy_vtable[80];  // all-zero vtable for dummy interfaces
+static IFace g_dummy_iface;       // dummy interface returned by deprecated client slots
+
+static void* {CC} Client_GetISteamDummy({SELF}, int hUser, int hPipe, const char* ver) {{
+    {UNUSED}
+    dlog("Client_GetISteamDummy(%s) -> dummy", ver ? ver : "null");
+    return &g_dummy_iface;
+}}
+
 static int {CC} stub_ret0({SELF}) {{ {UNUSED} return 0; }}
 static int {CC} stub_ret1({SELF}) {{ {UNUSED} return 1; }}
 static void {CC} stub_void({SELF}) {{ {UNUSED} }}
@@ -291,7 +975,7 @@ static uint64_t {CC} stub_ret0_64({SELF}) {{ {UNUSED} return 0; }}
 static const char* {CC} stub_retstr({SELF}) {{ {UNUSED} return ""; }}
 
 // Generate 128 unique stub slots (some games read far into the vtable)
-#define STUB_SLOT(n) static int {CC} stub_slot_##n({SELF}) {{ {UNUSED} vlog("STUB vtable slot %d called", n); return 0; }}
+#define STUB_SLOT(n) static int {CC} stub_slot_##n({SELF}) {{ {UNUSED} g_last_call = "STUB_SLOT_" #n; dlog("STUB vtable slot %d called", n); return 0; }}
 STUB_SLOT(0)  STUB_SLOT(1)  STUB_SLOT(2)  STUB_SLOT(3)  STUB_SLOT(4)
 STUB_SLOT(5)  STUB_SLOT(6)  STUB_SLOT(7)  STUB_SLOT(8)  STUB_SLOT(9)
 STUB_SLOT(10) STUB_SLOT(11) STUB_SLOT(12) STUB_SLOT(13) STUB_SLOT(14)
@@ -302,9 +986,15 @@ STUB_SLOT(30) STUB_SLOT(31) STUB_SLOT(32) STUB_SLOT(33) STUB_SLOT(34)
 STUB_SLOT(35) STUB_SLOT(36) STUB_SLOT(37) STUB_SLOT(38) STUB_SLOT(39)
 STUB_SLOT(40) STUB_SLOT(41) STUB_SLOT(42) STUB_SLOT(43) STUB_SLOT(44)
 STUB_SLOT(45) STUB_SLOT(46) STUB_SLOT(47) STUB_SLOT(48) STUB_SLOT(49)
+STUB_SLOT(50) STUB_SLOT(51) STUB_SLOT(52) STUB_SLOT(53) STUB_SLOT(54)
+STUB_SLOT(55) STUB_SLOT(56) STUB_SLOT(57) STUB_SLOT(58) STUB_SLOT(59)
+STUB_SLOT(60) STUB_SLOT(61) STUB_SLOT(62) STUB_SLOT(63) STUB_SLOT(64)
+STUB_SLOT(65) STUB_SLOT(66) STUB_SLOT(67) STUB_SLOT(68) STUB_SLOT(69)
+STUB_SLOT(70) STUB_SLOT(71) STUB_SLOT(72) STUB_SLOT(73) STUB_SLOT(74)
+STUB_SLOT(75) STUB_SLOT(76) STUB_SLOT(77) STUB_SLOT(78) STUB_SLOT(79)
 
-// Default vtable with 50 unique stubs (games that probe beyond implemented methods)
-static void* g_default_vtable[50] = {{
+// Default vtable with 80 unique stubs (ISteamFriends has 74+ methods)
+static void* g_default_vtable[80] = {{
     stub_slot_0,  stub_slot_1,  stub_slot_2,  stub_slot_3,  stub_slot_4,
     stub_slot_5,  stub_slot_6,  stub_slot_7,  stub_slot_8,  stub_slot_9,
     stub_slot_10, stub_slot_11, stub_slot_12, stub_slot_13, stub_slot_14,
@@ -314,15 +1004,56 @@ static void* g_default_vtable[50] = {{
     stub_slot_30, stub_slot_31, stub_slot_32, stub_slot_33, stub_slot_34,
     stub_slot_35, stub_slot_36, stub_slot_37, stub_slot_38, stub_slot_39,
     stub_slot_40, stub_slot_41, stub_slot_42, stub_slot_43, stub_slot_44,
-    stub_slot_45, stub_slot_46, stub_slot_47, stub_slot_48, stub_slot_49
+    stub_slot_45, stub_slot_46, stub_slot_47, stub_slot_48, stub_slot_49,
+    stub_slot_50, stub_slot_51, stub_slot_52, stub_slot_53, stub_slot_54,
+    stub_slot_55, stub_slot_56, stub_slot_57, stub_slot_58, stub_slot_59,
+    stub_slot_60, stub_slot_61, stub_slot_62, stub_slot_63, stub_slot_64,
+    stub_slot_65, stub_slot_66, stub_slot_67, stub_slot_68, stub_slot_69,
+    stub_slot_70, stub_slot_71, stub_slot_72, stub_slot_73, stub_slot_74,
+    stub_slot_75, stub_slot_76, stub_slot_77, stub_slot_78, stub_slot_79
 }};
 
 // ==================== ISteamUser ====================
 // v023: 30+ methods
+static void* g_user_vtable[80];  // forward decl for struct-return detection
 
-static int {CC} User_GetHSteamUser({SELF}) {{ {UNUSED} return 1; }}
-static int {CC} User_BLoggedOn({SELF}) {{ {UNUSED} return 1; }}
-static uint64_t {CC} User_GetSteamID({SELF}) {{ {UNUSED} return g_steam_id; }}
+static int {CC} User_GetHSteamUser({SELF}) {{ {UNUSED} g_last_call = "User::GetHSteamUser"; dlog("User::GetHSteamUser -> 1"); return 1; }}
+static int {CC} User_BLoggedOn({SELF}) {{ {UNUSED} g_last_call = "User::BLoggedOn"; dlog("User::BLoggedOn -> 1"); return 1; }}
+// GetSteamID returns CSteamID — MSVC x64 struct-return convention:
+//   RCX = this, RDX = hidden return pointer
+// Callers like CSteamworks.dll set up RDX and expect the callee to:
+//   1. Write result to *RDX
+//   2. Return RDX in RAX
+// We use a 2-arg signature: self=this (RCX), retptr (RDX).
+// For callers NOT using struct-return (retptr is garbage), we still return in RAX.
+static uint64_t* {CC} User_GetSteamID(void* self, uint64_t* retptr) {{
+    (void)self;
+    g_last_call = "User::GetSteamID";
+    dlog("User::GetSteamID -> %llu (self=%p retptr=%p)", g_steam_id, self, retptr);
+    // Write to retptr if it looks valid (stack/heap pointer)
+    __try {{
+        if (retptr && (ULONG_PTR)retptr > 0x10000) {{
+            *retptr = g_steam_id;
+        }}
+    }} __except(EXCEPTION_EXECUTE_HANDLER) {{}}
+    // Also return a pointer to a static copy so both conventions work
+    static uint64_t s_steamid_copy;
+    s_steamid_copy = g_steam_id;
+    return &s_steamid_copy;
+}}
+
+// InitiateGameConnection_DEPRECATED (vtable slot 3 — must remain for binary compat)
+static int {CC} User_InitiateGameConnection_DEPRECATED({SELF}, void* pAuthBlob, int cbMaxAuthBlob, uint64_t steamIDGameServer, UINT32 unIPServer, UINT16 usPortServer, int bSecure) {{
+    {UNUSED}
+    dlog("User::InitiateGameConnection_DEPRECATED -> 0");
+    return 0;
+}}
+
+// TerminateGameConnection_DEPRECATED (vtable slot 4)
+static void {CC} User_TerminateGameConnection_DEPRECATED({SELF}, UINT32 unIPServer, UINT16 usPortServer) {{
+    {UNUSED}
+    dlog("User::TerminateGameConnection_DEPRECATED");
+}}
 
 // TrackAppUsageEvent (deprecated)
 static void {CC} User_TrackAppUsageEvent({SELF}, uint64_t gameID, int eAppUsageEvent, const char* extra) {{ {UNUSED} }}
@@ -340,17 +1071,35 @@ static int {CC} User_GetUserDataFolder({SELF}, char* pchBuffer, int cubBuffer) {
     return 1;
 }}
 
-// Voice (stubs)
-static void {CC} User_StartVoiceRecording({SELF}) {{ {UNUSED} }}
-static void {CC} User_StopVoiceRecording({SELF}) {{ {UNUSED} }}
-static int {CC} User_GetAvailableVoice({SELF}, UINT32* a, UINT32* b, UINT32 c) {{ {UNUSED} return 5; }}  // k_EVoiceResultNotRecording
-static int {CC} User_GetVoice({SELF}, int a, void* b, UINT32 c, UINT32* d, int e, void* f, UINT32 g, UINT32* h, UINT32 i) {{ {UNUSED} return 5; }}
-static int {CC} User_DecompressVoice({SELF}, const void* a, UINT32 b, void* c, UINT32 d, UINT32* e, UINT32 f) {{ {UNUSED} return 5; }}
+// Voice — returns NotRecording/NoData unless game actually records
+static int g_voice_recording = 0;
+static void {CC} User_StartVoiceRecording({SELF}) {{ {UNUSED} g_voice_recording = 1; dlog("StartVoiceRecording"); }}
+static void {CC} User_StopVoiceRecording({SELF}) {{ {UNUSED} g_voice_recording = 0; dlog("StopVoiceRecording"); }}
+static int {CC} User_GetAvailableVoice({SELF}, UINT32* pcbCompressed, UINT32* pcbUncompressed_Deprecated, UINT32 nUncompressedVoiceDesiredSampleRate_Deprecated) {{
+    {UNUSED}
+    if (pcbCompressed) *pcbCompressed = 0;
+    if (pcbUncompressed_Deprecated) *pcbUncompressed_Deprecated = 0;
+    return g_voice_recording ? 1 : 5;  // k_EVoiceResultNoData or k_EVoiceResultNotRecording
+}}
+static int {CC} User_GetVoice({SELF}, int bWantCompressed, void* pDestBuffer, UINT32 cbDestBufferSize, UINT32* nBytesWritten,
+        int bWantUncompressed_Deprecated, void* pUncompressedDestBuffer_Deprecated, UINT32 cbUncompressedDestBufferSize_Deprecated,
+        UINT32* nUncompressBytesWritten_Deprecated, UINT32 nUncompressedVoiceDesiredSampleRate_Deprecated) {{
+    {UNUSED}
+    if (nBytesWritten) *nBytesWritten = 0;
+    if (nUncompressBytesWritten_Deprecated) *nUncompressBytesWritten_Deprecated = 0;
+    return g_voice_recording ? 1 : 5;  // NoData or NotRecording
+}}
+static int {CC} User_DecompressVoice({SELF}, const void* pCompressed, UINT32 cbCompressed, void* pDestBuffer, UINT32 cbDestBufferSize, UINT32* nBytesWritten, UINT32 nDesiredSampleRate) {{
+    {UNUSED}
+    if (nBytesWritten) *nBytesWritten = 0;
+    return 1;  // k_EVoiceResultNoData
+}}
 static UINT32 {CC} User_GetVoiceOptimalSampleRate({SELF}) {{ {UNUSED} return 48000; }}
 
 // GetAuthSessionTicket
 static UINT32 {CC} User_GetAuthSessionTicket({SELF}, void* pTicket, int cbMaxTicket, UINT32* pcbTicket, const void* pIdentity) {{
     {UNUSED}
+    g_last_call = "User::GetAuthSessionTicket";
     UINT32 ticket_id = InterlockedIncrement((volatile LONG*)&g_next_auth_ticket);
     if (pTicket && pcbTicket) {{
         generate_auth_ticket(pTicket, cbMaxTicket, pcbTicket);
@@ -404,12 +1153,48 @@ static uint64_t {CC} User_RequestEncryptedAppTicket({SELF}, void* pDataToInclude
     return call;
 }}
 
-// GetEncryptedAppTicket
+// GetEncryptedAppTicket — different format from regular auth tickets
+// Has a 16-byte "encryption" header + inner ticket + 32-byte HMAC-like footer
 static int {CC} User_GetEncryptedAppTicket({SELF}, void* pTicket, int cbMaxTicket, UINT32* pcbTicket) {{
     {UNUSED}
-    if (pTicket && pcbTicket) {{
-        generate_auth_ticket(pTicket, cbMaxTicket, pcbTicket);
+    if (!pTicket || !pcbTicket) return 0;
+    int enc_sz = 280;  // 16 header + 224 inner + 8 DLC count + 32 HMAC
+    if (cbMaxTicket < enc_sz) enc_sz = cbMaxTicket;
+    if (enc_sz < 64) return 0;
+
+    BYTE* t = (BYTE*)pTicket;
+    memset(t, 0, enc_sz);
+    int off = 0;
+
+    // 16-byte encryption envelope header
+    UINT32 magic = 0x01;  // version
+    memcpy(t + off, &magic, 4); off += 4;
+    UINT32 enc_sz_field = enc_sz - 16;
+    memcpy(t + off, &enc_sz_field, 4); off += 4;
+    // 8 bytes: "encrypted" nonce (deterministic)
+    UINT32 nonce1 = (UINT32)(g_steam_id >> 32) ^ (UINT32)time(NULL);
+    UINT32 nonce2 = (UINT32)(g_steam_id & 0xFFFFFFFF) ^ g_real_app_id;
+    memcpy(t + off, &nonce1, 4); off += 4;
+    memcpy(t + off, &nonce2, 4); off += 4;
+
+    // Inner ticket: generate into the remaining space
+    UINT32 inner_sz = 0;
+    generate_auth_ticket(t + off, enc_sz - off - 40, &inner_sz);
+    off += inner_sz;
+
+    // DLC ownership section: 0 DLCs
+    UINT32 dlc_count = 0;
+    if (off + 4 <= enc_sz) {{ memcpy(t + off, &dlc_count, 4); off += 4; }}
+
+    // 32-byte HMAC-like footer (deterministic pseudo-hash)
+    UINT32 rng = nonce1 ^ nonce2;
+    while (off < enc_sz) {{
+        rng = rng * 6364136223846793005ULL + 1442695040888963407ULL;
+        t[off++] = (BYTE)(rng >> 24);
     }}
+
+    *pcbTicket = enc_sz;
+    dlog("Generated encrypted app ticket: steamID=%llu size=%d", g_steam_id, enc_sz);
     return 1;
 }}
 
@@ -424,23 +1209,64 @@ static uint64_t {CC} User_GetMarketEligibility({SELF}) {{ {UNUSED} return next_a
 static uint64_t {CC} User_GetDurationControl({SELF}) {{ {UNUSED} return next_api_call(); }}
 static int {CC} User_BSetDurationControlOnlineState({SELF}, int state) {{ {UNUSED} return 1; }}
 
-static void* g_user_vtable[32];
+// g_user_vtable[80] forward-declared above ISteamUser section
 
 // ==================== ISteamFriends ====================
 // v017: 60+ methods — implement the most commonly called
 
-static const char* {CC} Friends_GetPersonaName({SELF}) {{ {UNUSED} return g_persona_name; }}
+static const char* {CC} Friends_GetPersonaName({SELF}) {{ {UNUSED} TRACE("Friends::GetPersonaName"); return g_persona_name; }}
 static uint64_t {CC} Friends_SetPersonaName({SELF}, const char* name) {{
     {UNUSED}
     if (name) strncpy(g_persona_name, name, sizeof(g_persona_name) - 1);
     return next_api_call();
 }}
-static int {CC} Friends_GetPersonaState({SELF}) {{ {UNUSED} return 1; }} // k_EPersonaStateOnline
-static int {CC} Friends_GetFriendCount({SELF}, int iFriendFlags) {{ {UNUSED} return 0; }}
-static uint64_t {CC} Friends_GetFriendByIndex({SELF}, int iFriend, int iFriendFlags) {{ {UNUSED} return 0; }}
+static int {CC} Friends_GetPersonaState({SELF}) {{ {UNUSED} TRACE("Friends::GetPersonaState"); return 1; }}
+static int {CC} Friends_GetFriendCount({SELF}, int iFriendFlags) {{
+    {UNUSED}
+    if (g_valve_GetFriendCount && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ int c = g_valve_GetFriendCount(vf, iFriendFlags); dlog("GetFriendCount(%d) -> %d (valve)", iFriendFlags, c); return c; }}
+    }}
+    return 0;
+}}
+static uint64_t* {CC} Friends_GetFriendByIndex(void* self, uint64_t* retptr, int iFriend, int iFriendFlags) {{
+    (void)self;
+    static uint64_t s_zero = 0;
+    if (g_valve_GetFriendByIndex && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{
+            uint64_t sid = g_valve_GetFriendByIndex(vf, iFriend, iFriendFlags);
+            if (sid) {{
+                __try {{ if (retptr && (ULONG_PTR)retptr > 0x10000) *retptr = sid; }} __except(EXCEPTION_EXECUTE_HANDLER) {{}}
+                s_zero = sid;
+                return &s_zero;
+            }}
+        }}
+    }}
+    __try {{ if (retptr && (ULONG_PTR)retptr > 0x10000) *retptr = 0; }} __except(EXCEPTION_EXECUTE_HANDLER) {{}}
+    return &s_zero;
+}}
 static int {CC} Friends_GetFriendRelationship({SELF}, uint64_t steamID) {{ {UNUSED} return 0; }}
-static int {CC} Friends_GetFriendPersonaState({SELF}, uint64_t steamID) {{ {UNUSED} return 1; }}
-static const char* {CC} Friends_GetFriendPersonaName({SELF}, uint64_t steamID) {{ {UNUSED} return "Player"; }}
+static int {CC} Friends_GetFriendPersonaState({SELF}, uint64_t steamID) {{
+    {UNUSED}
+    if (g_valve_GetFriendPersonaState && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) return g_valve_GetFriendPersonaState(vf, steamID);
+    }}
+    return 1;
+}}
+static const char* {CC} Friends_GetFriendPersonaName({SELF}, uint64_t steamID) {{
+    {UNUSED}
+    if (steamID == g_steam_id) return g_persona_name;
+    if (g_valve_GetFriendPersonaName && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{
+            const char* n = g_valve_GetFriendPersonaName(vf, steamID);
+            if (n && n[0]) return n;
+        }}
+    }}
+    return g_persona_name;
+}}
 static int {CC} Friends_GetFriendGamePlayed({SELF}, uint64_t steamID, void* pGameInfo) {{
     {UNUSED}
     if (pGameInfo) memset(pGameInfo, 0, 64);
@@ -464,19 +1290,77 @@ static uint64_t {CC} Friends_GetClanByIndex({SELF}, int idx) {{ {UNUSED} return 
 static const char* {CC} Friends_GetClanName({SELF}, uint64_t clanID) {{ {UNUSED} return ""; }}
 static const char* {CC} Friends_GetClanTag({SELF}, uint64_t clanID) {{ {UNUSED} return ""; }}
 static int {CC} Friends_GetClanActivityCounts({SELF}, uint64_t clanID, int* a, int* b, int* c) {{ {UNUSED} return 0; }}
+static uint64_t {CC} Friends_DownloadClanActivityCounts({SELF}, const uint64_t* psteamIDClans, int cClansToRequest) {{ {UNUSED} return next_api_call(); }}
+static int {CC} Friends_GetFriendCountFromSource({SELF}, uint64_t steamIDSource) {{ {UNUSED} return 0; }}
+static uint64_t {CC} Friends_GetFriendFromSourceByIndex({SELF}, uint64_t steamIDSource, int iFriend) {{ {UNUSED} return 0; }}
+static int {CC} Friends_IsUserInSource({SELF}, uint64_t steamIDUser, uint64_t steamIDSource) {{ {UNUSED} return 0; }}
+static void {CC} Friends_SetInGameVoiceSpeaking({SELF}, uint64_t steamIDUser, int bSpeaking) {{ {UNUSED} }}
 
-// Overlay
-static void {CC} Friends_ActivateGameOverlay({SELF}, const char* dialog) {{ {UNUSED} vlog("ActivateGameOverlay(%s)", dialog ? dialog : "null"); }}
-static void {CC} Friends_ActivateGameOverlayToUser({SELF}, const char* dialog, uint64_t steamID) {{ {UNUSED} }}
-static void {CC} Friends_ActivateGameOverlayToWebPage({SELF}, const char* url, int mode) {{ {UNUSED} }}
-static void {CC} Friends_ActivateGameOverlayToStore({SELF}, UINT32 appID, int flag) {{ {UNUSED} }}
+// Overlay — forward to valve DLL for real Steam overlay functionality
+static void {CC} Friends_ActivateGameOverlay({SELF}, const char* dialog) {{
+    {UNUSED} vlog("ActivateGameOverlay(%s)", dialog ? dialog : "null");
+    if (g_valve_ActivateGameOverlay && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlay(vf, dialog); return; }}
+    }}
+}}
+static void {CC} Friends_ActivateGameOverlayToUser({SELF}, const char* dialog, uint64_t steamID) {{
+    {UNUSED} vlog("ActivateGameOverlayToUser(%s, %llu)", dialog ? dialog : "null", steamID);
+    if (g_valve_ActivateGameOverlayToUser && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlayToUser(vf, dialog, steamID); return; }}
+    }}
+}}
+static void {CC} Friends_ActivateGameOverlayToWebPage({SELF}, const char* url, int mode) {{
+    {UNUSED}
+    if (g_valve_ActivateGameOverlayToWebPage && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlayToWebPage(vf, url, mode); return; }}
+    }}
+}}
+static void {CC} Friends_ActivateGameOverlayToStore({SELF}, UINT32 appID, int flag) {{
+    {UNUSED}
+    if (g_valve_ActivateGameOverlayToStore && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlayToStore(vf, appID, flag); return; }}
+    }}
+}}
 static void {CC} Friends_SetPlayedWith({SELF}, uint64_t steamID) {{ {UNUSED} }}
-static void {CC} Friends_ActivateGameOverlayInviteDialog({SELF}, uint64_t lobbyID) {{ {UNUSED} dlog("ActivateGameOverlayInviteDialog(%llu)", lobbyID); }}
-static void {CC} Friends_ActivateGameOverlayInviteDialogConnectString({SELF}, const char* str) {{ {UNUSED} }}
+static void {CC} Friends_ActivateGameOverlayInviteDialog({SELF}, uint64_t lobbyID) {{
+    {UNUSED} dlog("ActivateGameOverlayInviteDialog(%llu)", lobbyID);
+    if (g_valve_ActivateGameOverlayInviteDialog && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        dlog("InviteDialog: SteamFriends()=%p", vf);
+        if (vf) {{ g_valve_ActivateGameOverlayInviteDialog(vf, lobbyID); dlog("InviteDialog: FORWARDED to valve DLL"); return; }}
+    }} else {{
+        dlog("InviteDialog: NO FORWARDING (InviteDlg=%p SteamFriends=%p)", (void*)g_valve_ActivateGameOverlayInviteDialog, (void*)g_valve_SteamFriends);
+    }}
+}}
+static void {CC} Friends_ActivateGameOverlayInviteDialogConnectString({SELF}, const char* str) {{
+    {UNUSED}
+    if (g_valve_ActivateGameOverlayInviteDialogConnectString && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlayInviteDialogConnectString(vf, str); return; }}
+    }}
+}}
 
 // Rich presence
-static int {CC} Friends_SetRichPresence({SELF}, const char* key, const char* value) {{ {UNUSED} vlog("SetRichPresence(%s=%s)", key ? key : "", value ? value : ""); return 1; }}
-static void {CC} Friends_ClearRichPresence({SELF}) {{ {UNUSED} }}
+static int {CC} Friends_SetRichPresence({SELF}, const char* key, const char* value) {{
+    {UNUSED}
+    dlog("SetRichPresence(%s=%s)", key ? key : "", value ? value : "");
+    if (g_valve_SetRichPresence && g_valve_SteamFriends) {{
+        void* fi = g_valve_SteamFriends();
+        if (fi) return g_valve_SetRichPresence(fi, key, value);
+    }}
+    return 1;
+}}
+static void {CC} Friends_ClearRichPresence({SELF}) {{
+    {UNUSED}
+    if (g_valve_ClearRichPresence && g_valve_SteamFriends) {{
+        void* fi = g_valve_SteamFriends();
+        if (fi) g_valve_ClearRichPresence(fi);
+    }}
+}}
 static const char* {CC} Friends_GetFriendRichPresence({SELF}, uint64_t steamID, const char* key) {{ {UNUSED} return ""; }}
 static int {CC} Friends_GetFriendRichPresenceKeyCount({SELF}, uint64_t steamID) {{ {UNUSED} return 0; }}
 static const char* {CC} Friends_GetFriendRichPresenceKeyByIndex({SELF}, uint64_t steamID, int idx) {{ {UNUSED} return ""; }}
@@ -486,9 +1370,22 @@ static void {CC} Friends_RequestFriendRichPresence({SELF}, uint64_t steamID) {{ 
 static int {CC} Friends_GetSmallFriendAvatar({SELF}, uint64_t steamID) {{ {UNUSED} return 0; }}
 static int {CC} Friends_GetMediumFriendAvatar({SELF}, uint64_t steamID) {{ {UNUSED} return 0; }}
 static int {CC} Friends_GetLargeFriendAvatar({SELF}, uint64_t steamID) {{ {UNUSED} return 0; }}
+static int {CC} Friends_RequestUserInformation({SELF}, uint64_t steamIDUser, int bRequireNameOnly) {{ {UNUSED} return 0; }}
+static uint64_t {CC} Friends_RequestClanOfficerList({SELF}, uint64_t steamIDClan) {{ {UNUSED} return next_api_call(); }}
+static uint64_t {CC} Friends_GetClanOwner({SELF}, uint64_t steamIDClan) {{ {UNUSED} return 0; }}
+static int {CC} Friends_GetClanOfficerCount({SELF}, uint64_t steamIDClan) {{ {UNUSED} return 0; }}
+static uint64_t {CC} Friends_GetClanOfficerByIndex({SELF}, uint64_t steamIDClan, int iOfficer) {{ {UNUSED} return 0; }}
+static UINT32 {CC} Friends_GetUserRestrictions({SELF}) {{ {UNUSED} return 0; }}
 
-// InviteUserToGame
-static int {CC} Friends_InviteUserToGame({SELF}, uint64_t steamID, const char* connectString) {{ {UNUSED} return 1; }}
+// InviteUserToGame — forward to valve DLL
+static int {CC} Friends_InviteUserToGame({SELF}, uint64_t steamID, const char* connectString) {{
+    {UNUSED} dlog("InviteUserToGame(%llu, %s)", steamID, connectString ? connectString : "null");
+    if (g_valve_InviteUserToGame && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) return g_valve_InviteUserToGame(vf, steamID, connectString);
+    }}
+    return 1;
+}}
 static int {CC} Friends_GetCoplayFriendCount({SELF}) {{ {UNUSED} return 0; }}
 static uint64_t {CC} Friends_GetCoplayFriend({SELF}, int idx) {{ {UNUSED} return 0; }}
 static int {CC} Friends_GetFriendCoplayTime({SELF}, uint64_t steamID) {{ {UNUSED} return 0; }}
@@ -516,7 +1413,13 @@ static uint64_t {CC} Friends_EnumerateFollowingList({SELF}, UINT32 idx) {{ {UNUS
 static int {CC} Friends_IsClanPublic({SELF}, uint64_t clanID) {{ {UNUSED} return 0; }}
 static int {CC} Friends_IsClanOfficialGameGroup({SELF}, uint64_t clanID) {{ {UNUSED} return 0; }}
 static int {CC} Friends_GetNumChatsWithUnreadPriorityMessages({SELF}) {{ {UNUSED} return 0; }}
-static void {CC} Friends_ActivateGameOverlayRemotePlayTogetherInviteDialog({SELF}, uint64_t lobbyID) {{ {UNUSED} }}
+static void {CC} Friends_ActivateGameOverlayRemotePlayTogetherInviteDialog({SELF}, uint64_t lobbyID) {{
+    {UNUSED} dlog("ActivateGameOverlayRemotePlayTogetherInviteDialog(%llu)", lobbyID);
+    if (g_valve_ActivateGameOverlayRemotePlayTogetherInviteDialog && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlayRemotePlayTogetherInviteDialog(vf, lobbyID); return; }}
+    }}
+}}
 static int {CC} Friends_RegisterProtocolInOverlayBrowser({SELF}, const char* protocol) {{ {UNUSED} return 1; }}
 static int {CC} Friends_RequestPersonaNameAndAvatar({SELF}, uint64_t steamID) {{ {UNUSED} return 1; }}
 static int {CC} Friends_RequestEquippedProfileItems({SELF}, uint64_t steamID) {{ {UNUSED} return 1; }}
@@ -531,11 +1434,26 @@ static int {CC} Apps_BIsVACBanned({SELF}) {{ {UNUSED} return 0; }}
 static const char* {CC} Apps_GetCurrentGameLanguage({SELF}) {{ {UNUSED} return g_language; }}
 static const char* {CC} Apps_GetAvailableGameLanguages({SELF}) {{ {UNUSED} return g_language; }}
 static int {CC} Apps_BIsSubscribedApp({SELF}, UINT32 appID) {{ {UNUSED} return 1; }}
-static int {CC} Apps_BIsDlcInstalled({SELF}, UINT32 appID) {{ {UNUSED} return 1; }}
+static int {CC} Apps_BIsDlcInstalled({SELF}, UINT32 appID) {{
+    {UNUSED}
+    if (g_dlc_count > 0) {{
+        for (int i = 0; i < g_dlc_count; i++)
+            if (g_dlc_list[i].appid == appID) return 1;
+        return 0;
+    }}
+    return 1;
+}}
 static UINT32 {CC} Apps_GetEarliestPurchaseUnixTime({SELF}, UINT32 appID) {{ {UNUSED} return 1577836800; }} // 2020-01-01
 static int {CC} Apps_BIsSubscribedFromFreeWeekend({SELF}) {{ {UNUSED} return 0; }}
-static int {CC} Apps_GetDLCCount({SELF}) {{ {UNUSED} return 0; }}
-static int {CC} Apps_BGetDLCDataByIndex({SELF}, int idx, UINT32* appID, int* available, char* name, int nameSz) {{ {UNUSED} return 0; }}
+static int {CC} Apps_GetDLCCount({SELF}) {{ {UNUSED} dlog("GetDLCCount -> %d", g_dlc_count); return g_dlc_count; }}
+static int {CC} Apps_BGetDLCDataByIndex({SELF}, int idx, UINT32* appID, int* available, char* name, int nameSz) {{
+    {UNUSED}
+    if (idx < 0 || idx >= g_dlc_count) return 0;
+    if (appID) *appID = g_dlc_list[idx].appid;
+    if (available) *available = 1;
+    if (name && nameSz > 0) {{ strncpy(name, g_dlc_list[idx].name, nameSz); name[nameSz-1] = 0; }}
+    return 1;
+}}
 static void {CC} Apps_InstallDLC({SELF}, UINT32 appID) {{ {UNUSED} }}
 static void {CC} Apps_UninstallDLC({SELF}, UINT32 appID) {{ {UNUSED} }}
 static void {CC} Apps_RequestAppProofOfPurchaseKey({SELF}, UINT32 appID) {{ {UNUSED} }}
@@ -563,7 +1481,7 @@ static UINT32 {CC} Apps_GetAppInstallDir({SELF}, UINT32 appID, char* path, UINT3
     return 0;
 }}
 
-static int {CC} Apps_BIsAppInstalled({SELF}, UINT32 appID) {{ {UNUSED} return (appID == g_app_id) ? 1 : 0; }}
+static int {CC} Apps_BIsAppInstalled({SELF}, UINT32 appID) {{ {UNUSED} return (appID == g_app_id || appID == g_real_app_id) ? 1 : 0; }}
 static uint64_t {CC} Apps_GetAppOwner({SELF}) {{ {UNUSED} return g_steam_id; }}
 
 static const char* {CC} Apps_GetLaunchQueryParam({SELF}, const char* key) {{ {UNUSED} return ""; }}
@@ -581,7 +1499,7 @@ static int {CC} Apps_BIsTimedTrial({SELF}, UINT32* pSecsAllowed, UINT32* pSecsPl
 }}
 static int {CC} Apps_SetDlcContext({SELF}, UINT32 appID) {{ {UNUSED} return 1; }}
 
-static void* g_apps_vtable[32];
+static void* g_apps_vtable[80];
 
 // ==================== ISteamUtils ====================
 static UINT32 {CC} Utils_GetSecondsSinceAppActive({SELF}) {{ {UNUSED} return 0; }}
@@ -592,7 +1510,7 @@ static const char* {CC} Utils_GetIPCountry({SELF}) {{ {UNUSED} return "US"; }}
 static int {CC} Utils_GetImageSize({SELF}, int iImage, UINT32* pW, UINT32* pH) {{ {UNUSED} return 0; }}
 static int {CC} Utils_GetImageRGBA({SELF}, int iImage, UINT8* pDest, int nDestBufferSize) {{ {UNUSED} return 0; }}
 static UINT8 {CC} Utils_GetCurrentBatteryPower({SELF}) {{ {UNUSED} return 255; }} // plugged in
-static UINT32 {CC} Utils_GetAppID({SELF}) {{ {UNUSED} return g_app_id; }}
+static UINT32 {CC} Utils_GetAppID({SELF}) {{ {UNUSED} TRACE("Utils::GetAppID"); return g_real_app_id; }}
 static void {CC} Utils_SetOverlayNotificationPosition({SELF}, int pos) {{ {UNUSED} }}
 static int {CC} Utils_IsAPICallCompleted({SELF}, uint64_t call, int* failed) {{ {UNUSED} if (failed) *failed = 0; return 1; }}
 static int {CC} Utils_GetAPICallFailureReason({SELF}, uint64_t call) {{ {UNUSED} return 0; }}
@@ -604,7 +1522,7 @@ static int {CC} Utils_GetAPICallResult({SELF}, uint64_t call, void* callback, in
 static void {CC} Utils_RunFrame({SELF}) {{ {UNUSED} }}
 static UINT32 {CC} Utils_GetIPCCallCount({SELF}) {{ {UNUSED} return 0; }}
 static void {CC} Utils_SetWarningMessageHook({SELF}, void* fn) {{ {UNUSED} }}
-static int {CC} Utils_IsOverlayEnabled({SELF}) {{ {UNUSED} return 0; }}
+static int {CC} Utils_IsOverlayEnabled({SELF}) {{ {UNUSED} return 1; }}
 static int {CC} Utils_BOverlayNeedsPresent({SELF}) {{ {UNUSED} return 0; }}
 static uint64_t {CC} Utils_CheckFileSignature({SELF}, const char* szFileName) {{ {UNUSED} return next_api_call(); }}
 static int {CC} Utils_ShowGamepadTextInput({SELF}, int mode, int lineMode, const char* desc, UINT32 maxChars, const char* existing) {{ {UNUSED} return 0; }}
@@ -631,7 +1549,7 @@ static void {CC} Utils_SetGameLauncherMode({SELF}, int bLauncherMode) {{ {UNUSED
 static int {CC} Utils_DismissFloatingGamepadTextInput({SELF}) {{ {UNUSED} return 0; }}
 static int {CC} Utils_DismissGamepadTextInput({SELF}) {{ {UNUSED} return 0; }}
 
-static void* g_utils_vtable[40];
+static void* g_utils_vtable[80];
 
 // ==================== ISteamMatchmaking ====================
 // Core lobby functions — relay integrated
@@ -663,12 +1581,21 @@ static int {CC} MM_RemoveFavoriteGame({SELF}, UINT32 appID, UINT32 ip, UINT16 co
 
 static uint64_t {CC} MM_RequestLobbyList({SELF}) {{
     {UNUSED}
+    // Forward to valve DLL for real lobby listing
+    if (g_valve_MM_RequestLobbyList && g_valve_SteamMatchmaking && g_valve_utils_iface) {{
+        void* vm = g_valve_SteamMatchmaking();
+        if (vm) {{
+            uint64_t valve_call = g_valve_MM_RequestLobbyList(vm);
+            // LobbyMatchList_t = callback 510, size 4 bytes (uint32 m_nLobbiesMatching)
+            uint64_t our_call = forward_valve_call(valve_call, 510, 4);
+            dlog("RequestLobbyList -> valve=%llu our=%llu", valve_call, our_call);
+            return our_call;
+        }}
+    }}
     uint64_t call = next_api_call();
-    dlog("RequestLobbyList -> call %llu", call);
-    // Queue LobbyMatchList_t (callback 510)
+    dlog("RequestLobbyList -> local call %llu", call);
     struct {{ UINT32 m_nLobbiesMatching; }} cr;
     cr.m_nLobbiesMatching = 0;
-    // Count active lobbies
     for (int i = 0; i < MAX_LOBBIES; i++) {{
         if (g_lobbies[i].active) cr.m_nLobbiesMatching++;
     }}
@@ -698,8 +1625,19 @@ static uint64_t {CC} MM_GetLobbyByIndex({SELF}, int iLobby) {{
 
 static uint64_t {CC} MM_CreateLobby({SELF}, int eLobbyType, int cMaxMembers) {{
     {UNUSED}
+    // Forward to valve DLL for real Steam lobby creation
+    if (g_valve_MM_CreateLobby && g_valve_SteamMatchmaking && g_valve_utils_iface) {{
+        void* vm = g_valve_SteamMatchmaking();
+        if (vm) {{
+            uint64_t valve_call = g_valve_MM_CreateLobby(vm, eLobbyType, cMaxMembers);
+            // LobbyCreated_t = callback 513, size 16 bytes (int m_eResult + 4 pad + uint64 m_ulSteamIDLobby)
+            uint64_t our_call = forward_valve_call(valve_call, 513, 16);
+            dlog("CreateLobby -> valve=%llu our=%llu (type=%d, max=%d)", valve_call, our_call, eLobbyType, cMaxMembers);
+            return our_call;
+        }}
+    }}
+    // Fallback to local emulation
     uint64_t call = next_api_call();
-    // Find free slot
     for (int i = 0; i < MAX_LOBBIES; i++) {{
         if (!g_lobbies[i].active) {{
             g_lobbies[i].lobby_id = g_next_lobby_id++;
@@ -710,10 +1648,9 @@ static uint64_t {CC} MM_CreateLobby({SELF}, int eLobbyType, int cMaxMembers) {{
             g_lobbies[i].members[0] = g_steam_id;
             g_lobbies[i].member_count = 1;
             g_lobbies[i].active = 1;
-            dlog("CreateLobby -> lobby %llu (type=%d, max=%d)", g_lobbies[i].lobby_id, eLobbyType, cMaxMembers);
-            // Queue LobbyCreated_t (callback 513)
+            dlog("CreateLobby -> local lobby %llu (type=%d, max=%d)", g_lobbies[i].lobby_id, eLobbyType, cMaxMembers);
             struct {{ int m_eResult; uint64_t m_ulSteamIDLobby; }} cr;
-            cr.m_eResult = 1; // k_EResultOK
+            cr.m_eResult = 1;
             cr.m_ulSteamIDLobby = g_lobbies[i].lobby_id;
             queue_call_result(call, 513, &cr, sizeof(cr));
             return call;
@@ -725,13 +1662,36 @@ static uint64_t {CC} MM_CreateLobby({SELF}, int eLobbyType, int cMaxMembers) {{
 
 static uint64_t {CC} MM_JoinLobby({SELF}, uint64_t steamIDLobby) {{
     {UNUSED}
+    // Forward to valve DLL for real lobby join
+    if (g_valve_MM_JoinLobby && g_valve_SteamMatchmaking && g_valve_utils_iface) {{
+        void* vm = g_valve_SteamMatchmaking();
+        if (vm) {{
+            uint64_t valve_call = g_valve_MM_JoinLobby(vm, steamIDLobby);
+            // LobbyEnter_t = callback 504, size 24 bytes
+            uint64_t our_call = forward_valve_call(valve_call, 504, 24);
+            dlog("JoinLobby(%llu) -> valve=%llu our=%llu", steamIDLobby, valve_call, our_call);
+            return our_call;
+        }}
+    }}
     uint64_t call = next_api_call();
-    dlog("JoinLobby(%llu)", steamIDLobby);
+    dlog("JoinLobby(%llu) -> local", steamIDLobby);
+    for (int i = 0; i < MAX_LOBBIES; i++) {{
+        if (g_lobbies[i].active && g_lobbies[i].lobby_id == steamIDLobby) {{
+            if (g_lobbies[i].member_count < MAX_LOBBY_MEMBERS) {{
+                int found = 0;
+                for (int m = 0; m < g_lobbies[i].member_count; m++) {{
+                    if (g_lobbies[i].members[m] == g_steam_id) {{ found = 1; break; }}
+                }}
+                if (!found) g_lobbies[i].members[g_lobbies[i].member_count++] = g_steam_id;
+            }}
+            break;
+        }}
+    }}
     struct {{ uint64_t m_ulSteamIDLobby; UINT32 m_rgfChatPermissions; int m_bLocked; UINT32 m_EChatRoomEnterResponse; }} cr;
     cr.m_ulSteamIDLobby = steamIDLobby;
     cr.m_rgfChatPermissions = 0;
     cr.m_bLocked = 0;
-    cr.m_EChatRoomEnterResponse = 1; // k_EChatRoomEnterResponseSuccess
+    cr.m_EChatRoomEnterResponse = 1;
     queue_call_result(call, 504, &cr, sizeof(cr));
     return call;
 }}
@@ -739,6 +1699,11 @@ static uint64_t {CC} MM_JoinLobby({SELF}, uint64_t steamIDLobby) {{
 static void {CC} MM_LeaveLobby({SELF}, uint64_t steamIDLobby) {{
     {UNUSED}
     dlog("LeaveLobby(%llu)", steamIDLobby);
+    // Forward to valve DLL
+    if (g_valve_MM_LeaveLobby && g_valve_SteamMatchmaking) {{
+        void* vm = g_valve_SteamMatchmaking();
+        if (vm) {{ g_valve_MM_LeaveLobby(vm, steamIDLobby); dlog("LeaveLobby -> forwarded to valve"); }}
+    }}
     for (int i = 0; i < MAX_LOBBIES; i++) {{
         if (g_lobbies[i].active && g_lobbies[i].lobby_id == steamIDLobby) {{
             g_lobbies[i].active = 0;
@@ -747,10 +1712,37 @@ static void {CC} MM_LeaveLobby({SELF}, uint64_t steamIDLobby) {{
     }}
 }}
 
-static int {CC} MM_InviteUserToLobby({SELF}, uint64_t steamIDLobby, uint64_t steamIDInvitee) {{ {UNUSED} return 1; }}
+static int {CC} MM_InviteUserToLobby({SELF}, uint64_t steamIDLobby, uint64_t steamIDInvitee) {{
+    {UNUSED}
+    dlog("InviteUserToLobby(lobby=%llu, invitee=%llu)", steamIDLobby, steamIDInvitee);
+    // Try valve MM InviteUserToLobby first (proper matchmaking invite)
+    if (g_valve_MM_InviteUserToLobby && g_valve_SteamMatchmaking) {{
+        void* vm = g_valve_SteamMatchmaking();
+        if (vm) {{
+            int r = g_valve_MM_InviteUserToLobby(vm, steamIDLobby, steamIDInvitee);
+            dlog("InviteUserToLobby: valve MM returned %d", r);
+            return r;
+        }}
+    }}
+    // Fallback: use InviteUserToGame via friends
+    if (g_valve_InviteUserToGame && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{
+            char connect_str[128];
+            snprintf(connect_str, sizeof(connect_str), "+connect_lobby %llu", steamIDLobby);
+            g_valve_InviteUserToGame(vf, steamIDInvitee, connect_str);
+            dlog("InviteUserToLobby: forwarded via InviteUserToGame");
+        }}
+    }}
+    return 1;
+}}
 
 static int {CC} MM_GetNumLobbyMembers({SELF}, uint64_t steamIDLobby) {{
     {UNUSED}
+    if (g_valve_MM_GetNumLobbyMembers && g_valve_SteamMatchmaking) {{
+        void* vm = g_valve_SteamMatchmaking();
+        if (vm) {{ int n = g_valve_MM_GetNumLobbyMembers(vm, steamIDLobby); dlog("GetNumLobbyMembers(%llu) -> %d (valve)", steamIDLobby, n); return n; }}
+    }}
     for (int i = 0; i < MAX_LOBBIES; i++) {{
         if (g_lobbies[i].active && g_lobbies[i].lobby_id == steamIDLobby)
             return g_lobbies[i].member_count;
@@ -760,6 +1752,10 @@ static int {CC} MM_GetNumLobbyMembers({SELF}, uint64_t steamIDLobby) {{
 
 static uint64_t {CC} MM_GetLobbyMemberByIndex({SELF}, uint64_t steamIDLobby, int iMember) {{
     {UNUSED}
+    if (g_valve_MM_GetLobbyMemberByIndex && g_valve_SteamMatchmaking) {{
+        void* vm = g_valve_SteamMatchmaking();
+        if (vm) return g_valve_MM_GetLobbyMemberByIndex(vm, steamIDLobby, iMember);
+    }}
     for (int i = 0; i < MAX_LOBBIES; i++) {{
         if (g_lobbies[i].active && g_lobbies[i].lobby_id == steamIDLobby) {{
             if (iMember >= 0 && iMember < g_lobbies[i].member_count)
@@ -771,6 +1767,13 @@ static uint64_t {CC} MM_GetLobbyMemberByIndex({SELF}, uint64_t steamIDLobby, int
 
 static const char* {CC} MM_GetLobbyData({SELF}, uint64_t steamIDLobby, const char* pchKey) {{
     {UNUSED}
+    if (g_valve_MM_GetLobbyData && g_valve_SteamMatchmaking) {{
+        void* vm = g_valve_SteamMatchmaking();
+        if (vm) {{
+            const char* r = g_valve_MM_GetLobbyData(vm, steamIDLobby, pchKey);
+            if (r) return r;
+        }}
+    }}
     for (int i = 0; i < MAX_LOBBIES; i++) {{
         if (g_lobbies[i].active && g_lobbies[i].lobby_id == steamIDLobby) {{
             for (int j = 0; j < g_lobbies[i].data_count; j++) {{
@@ -784,16 +1787,19 @@ static const char* {CC} MM_GetLobbyData({SELF}, uint64_t steamIDLobby, const cha
 
 static int {CC} MM_SetLobbyData({SELF}, uint64_t steamIDLobby, const char* pchKey, const char* pchValue) {{
     {UNUSED}
+    dlog("SetLobbyData(%llu, '%s', '%s')", steamIDLobby, pchKey ? pchKey : "(null)", pchValue ? pchValue : "(null)");
+    if (g_valve_MM_SetLobbyData && g_valve_SteamMatchmaking) {{
+        void* vm = g_valve_SteamMatchmaking();
+        if (vm) {{ int r = g_valve_MM_SetLobbyData(vm, steamIDLobby, pchKey, pchValue); dlog("SetLobbyData -> %d (valve)", r); return r; }}
+    }}
     for (int i = 0; i < MAX_LOBBIES; i++) {{
         if (g_lobbies[i].active && g_lobbies[i].lobby_id == steamIDLobby) {{
-            // Update existing
             for (int j = 0; j < g_lobbies[i].data_count; j++) {{
                 if (strcmp(g_lobbies[i].data[j].key, pchKey) == 0) {{
                     strncpy(g_lobbies[i].data[j].value, pchValue ? pchValue : "", 255);
                     return 1;
                 }}
             }}
-            // Add new
             if (g_lobbies[i].data_count < MAX_LOBBY_DATA) {{
                 strncpy(g_lobbies[i].data[g_lobbies[i].data_count].key, pchKey, 63);
                 strncpy(g_lobbies[i].data[g_lobbies[i].data_count].value, pchValue ? pchValue : "", 255);
@@ -861,28 +1867,144 @@ static uint64_t {CC} MM_GetLobbyOwner({SELF}, uint64_t steamIDLobby) {{
 static int {CC} MM_SetLobbyOwner({SELF}, uint64_t steamIDLobby, uint64_t steamIDNewOwner) {{ {UNUSED} return 1; }}
 static int {CC} MM_SetLinkedLobby({SELF}, uint64_t steamIDLobby, uint64_t steamIDLobbyDependent) {{ {UNUSED} return 1; }}
 
-static void* g_mm_vtable[40];
+static void* g_mm_vtable[80];
 
 // ==================== ISteamUserStats ====================
 static int {CC} UStats_RequestCurrentStats({SELF}) {{
     {UNUSED}
-    dlog("RequestCurrentStats -> OK");
-    // Queue UserStatsReceived_t (callback 1101)
+    dlog("RequestCurrentStats");
+    if (g_valve_US_RequestCurrentStats && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) {{
+            int r = g_valve_US_RequestCurrentStats(vu);
+            dlog("RequestCurrentStats -> valve returned %d", r);
+            return r;
+        }}
+    }}
     struct {{ uint64_t m_nGameID; int m_eResult; uint64_t m_steamIDUser; }} cb;
     cb.m_nGameID = (uint64_t)g_app_id;
-    cb.m_eResult = 1; // k_EResultOK
+    cb.m_eResult = 1;
     cb.m_steamIDUser = g_steam_id;
     queue_callback(1101, &cb, sizeof(cb));
     return 1;
 }}
-static int {CC} UStats_GetStatI({SELF}, const char* pchName, INT32* pData) {{ {UNUSED} if (pData) *pData = 0; return 1; }}
-static int {CC} UStats_GetStatF({SELF}, const char* pchName, float* pData) {{ {UNUSED} if (pData) *pData = 0.0f; return 1; }}
-static int {CC} UStats_SetStatI({SELF}, const char* pchName, INT32 nData) {{ {UNUSED} return 1; }}
-static int {CC} UStats_SetStatF({SELF}, const char* pchName, float fData) {{ {UNUSED} return 1; }}
+static int {CC} UStats_GetStatI({SELF}, const char* pchName, INT32* pData) {{
+    {UNUSED}
+    if (g_valve_US_GetStatInt && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_GetStatInt(vu, pchName, pData);
+    }}
+    if (pData) *pData = 0; return 1;
+}}
+static int {CC} UStats_GetStatF({SELF}, const char* pchName, float* pData) {{
+    {UNUSED}
+    if (g_valve_US_GetStatFloat && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_GetStatFloat(vu, pchName, pData);
+    }}
+    if (pData) *pData = 0.0f; return 1;
+}}
+static int {CC} UStats_SetStatI({SELF}, const char* pchName, INT32 nData) {{
+    {UNUSED}
+    if (g_valve_US_SetStatInt && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_SetStatInt(vu, pchName, nData);
+    }}
+    return 1;
+}}
+static int {CC} UStats_SetStatF({SELF}, const char* pchName, float fData) {{
+    {UNUSED}
+    if (g_valve_US_SetStatFloat && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_SetStatFloat(vu, pchName, fData);
+    }}
+    return 1;
+}}
 static int {CC} UStats_UpdateAvgRateStat({SELF}, const char* pchName, float flCountThisSession, double dSessionLength) {{ {UNUSED} return 1; }}
-static int {CC} UStats_GetAchievement({SELF}, const char* pchName, int* pbAchieved) {{ {UNUSED} if (pbAchieved) *pbAchieved = 0; return 1; }}
-static int {CC} UStats_SetAchievement({SELF}, const char* pchName) {{ {UNUSED} return 1; }}
-static int {CC} UStats_ClearAchievement({SELF}, const char* pchName) {{ {UNUSED} return 1; }}
+static int {CC} UStats_GetAchievement({SELF}, const char* pchName, int* pbAchieved) {{
+    {UNUSED}
+    if (g_valve_US_GetAchievement && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_GetAchievement(vu, pchName, pbAchieved);
+    }}
+    if (pbAchieved) *pbAchieved = 0; return 1;
+}}
+// Achievement popup system
+static DWORD WINAPI achievement_popup_thread(LPVOID param) {{
+    char* name = (char*)param;
+    char title[256];
+    snprintf(title, sizeof(title), "Achievement Unlocked!");
+    char msg[512];
+    snprintf(msg, sizeof(msg), "%s", name);
+    MessageBeep(MB_ICONASTERISK);
+    // Create a small topmost popup window
+    HWND hwnd = CreateWindowExA(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+        "STATIC", "", WS_POPUP | WS_VISIBLE | SS_CENTER,
+        50, 50, 350, 80, NULL, NULL, NULL, NULL);
+    if (hwnd) {{
+        SetLayeredWindowAttributes(hwnd, 0, 220, LWA_ALPHA);
+        HDC hdc = GetDC(hwnd);
+        if (hdc) {{
+            RECT rc; GetClientRect(hwnd, &rc);
+            HBRUSH br = CreateSolidBrush(RGB(30, 30, 30));
+            FillRect(hdc, &rc, br);
+            DeleteObject(br);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, RGB(255, 215, 0));
+            HFONT hf = CreateFontA(18, 0, 0, 0, FW_BOLD, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI");
+            HFONT old = (HFONT)SelectObject(hdc, hf);
+            RECT r1 = {{10, 8, 340, 30}};
+            DrawTextA(hdc, title, -1, &r1, DT_LEFT | DT_SINGLELINE);
+            SetTextColor(hdc, RGB(220, 220, 220));
+            HFONT hf2 = CreateFontA(14, 0, 0, 0, FW_NORMAL, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI");
+            SelectObject(hdc, hf2);
+            RECT r2 = {{10, 35, 340, 70}};
+            DrawTextA(hdc, name, -1, &r2, DT_LEFT | DT_WORDBREAK);
+            SelectObject(hdc, old);
+            DeleteObject(hf); DeleteObject(hf2);
+            ReleaseDC(hwnd, hdc);
+        }}
+        Sleep(4000);
+        // Fade out
+        for (int alpha = 220; alpha > 0; alpha -= 10) {{
+            SetLayeredWindowAttributes(hwnd, 0, (BYTE)alpha, LWA_ALPHA);
+            Sleep(30);
+        }}
+        DestroyWindow(hwnd);
+    }}
+    free(name);
+    return 0;
+}}
+
+static void show_achievement_popup(const char* achName) {{
+    char* copy = (char*)malloc(strlen(achName) + 1);
+    if (copy) {{
+        strcpy(copy, achName);
+        HANDLE h = CreateThread(NULL, 0, achievement_popup_thread, copy, 0, NULL);
+        if (h) CloseHandle(h);
+        else free(copy);
+    }}
+}}
+
+static int {CC} UStats_SetAchievement({SELF}, const char* pchName) {{
+    {UNUSED}
+    dlog("SetAchievement(%s)", pchName ? pchName : "NULL");
+    show_achievement_popup(pchName ? pchName : "Unknown");
+    if (g_valve_US_SetAchievement && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_SetAchievement(vu, pchName);
+    }}
+    return 1;
+}}
+static int {CC} UStats_ClearAchievement({SELF}, const char* pchName) {{
+    {UNUSED}
+    if (g_valve_US_ClearAchievement && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_ClearAchievement(vu, pchName);
+    }}
+    return 1;
+}}
 static int {CC} UStats_GetAchievementAndUnlockTime({SELF}, const char* pchName, int* pbAchieved, UINT32* punUnlockTime) {{
     {UNUSED}
     if (pbAchieved) *pbAchieved = 0;
@@ -891,7 +2013,10 @@ static int {CC} UStats_GetAchievementAndUnlockTime({SELF}, const char* pchName, 
 }}
 static int {CC} UStats_StoreStats({SELF}) {{
     {UNUSED}
-    // Queue UserStatsStored_t (callback 1102)
+    if (g_valve_US_StoreStats && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_StoreStats(vu);
+    }}
     struct {{ uint64_t m_nGameID; int m_eResult; }} cb;
     cb.m_nGameID = (uint64_t)g_app_id;
     cb.m_eResult = 1;
@@ -904,53 +2029,359 @@ static int {CC} UStats_IndicateAchievementProgress({SELF}, const char* pchName, 
 static UINT32 {CC} UStats_GetNumAchievements({SELF}) {{ {UNUSED} return 0; }}
 static const char* {CC} UStats_GetAchievementName({SELF}, UINT32 iAchievement) {{ {UNUSED} return ""; }}
 
-static void* g_ustats_vtable[50];
-
-// ==================== ISteamNetworking ====================
-// P2P via relay
-static int {CC} Net_SendP2PPacket({SELF}, uint64_t steamIDRemote, const void* pubData, UINT32 cubData, int eP2PSendType, int nChannel) {{
+// Leaderboard functions
+static uint64_t {CC} UStats_FindLeaderboard({SELF}, const char* pchLeaderboardName) {{
     {UNUSED}
-    vlog("SendP2PPacket(%llu, %u bytes, chan=%d)", steamIDRemote, cubData, nChannel);
-    return 1;
+    dlog("FindLeaderboard(%s)", pchLeaderboardName ? pchLeaderboardName : "NULL");
+    if (g_valve_US_FindLeaderboard && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_FindLeaderboard(vu, pchLeaderboardName);
+    }}
+    // Local fallback: find or create
+    for (int i = 0; i < g_leaderboard_count; i++) {{
+        if (strcmp(g_leaderboards[i].name, pchLeaderboardName) == 0) {{
+            uint64_t call = next_api_call();
+            struct {{ uint64_t m_hSteamLeaderboard; int m_bLeaderboardFound; }} cr;
+            cr.m_hSteamLeaderboard = g_leaderboards[i].handle;
+            cr.m_bLeaderboardFound = 1;
+            queue_call_result(call, 1104, &cr, sizeof(cr));
+            return call;
+        }}
+    }}
+    if (g_leaderboard_count < MAX_LEADERBOARDS) {{
+        LeaderboardEntry* e = &g_leaderboards[g_leaderboard_count++];
+        e->handle = g_next_leaderboard++;
+        strncpy(e->name, pchLeaderboardName, 127);
+        e->sort = 2; e->display = 1;
+        uint64_t call = next_api_call();
+        struct {{ uint64_t m_hSteamLeaderboard; int m_bLeaderboardFound; }} cr;
+        cr.m_hSteamLeaderboard = e->handle;
+        cr.m_bLeaderboardFound = 1;
+        queue_call_result(call, 1104, &cr, sizeof(cr));
+        return call;
+    }}
+    return next_api_call();
 }}
-static int {CC} Net_IsP2PPacketAvailable({SELF}, UINT32* pcubMsgSize, int nChannel) {{ {UNUSED} if (pcubMsgSize) *pcubMsgSize = 0; return 0; }}
-static int {CC} Net_ReadP2PPacket({SELF}, void* pubDest, UINT32 cubDest, UINT32* pcubMsgSize, uint64_t* psteamIDRemote, int nChannel) {{ {UNUSED} return 0; }}
-static int {CC} Net_AcceptP2PSessionWithUser({SELF}, uint64_t steamIDRemote) {{ {UNUSED} return 1; }}
-static int {CC} Net_CloseP2PSessionWithUser({SELF}, uint64_t steamIDRemote) {{ {UNUSED} return 1; }}
-static int {CC} Net_CloseP2PChannelWithUser({SELF}, uint64_t steamIDRemote, int nChannel) {{ {UNUSED} return 1; }}
-static int {CC} Net_GetP2PSessionState({SELF}, uint64_t steamIDRemote, void* pConnectionState) {{
+static uint64_t {CC} UStats_FindOrCreateLeaderboard({SELF}, const char* pchLeaderboardName, int eLeaderboardSortMethod, int eLeaderboardDisplayType) {{
     {UNUSED}
-    if (pConnectionState) memset(pConnectionState, 0, 48); // P2PSessionState_t
+    dlog("FindOrCreateLeaderboard(%s, sort=%d, display=%d)", pchLeaderboardName ? pchLeaderboardName : "NULL", eLeaderboardSortMethod, eLeaderboardDisplayType);
+    if (g_valve_US_FindOrCreateLeaderboard && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_FindOrCreateLeaderboard(vu, pchLeaderboardName, eLeaderboardSortMethod, eLeaderboardDisplayType);
+    }}
+    // Local fallback
+    for (int i = 0; i < g_leaderboard_count; i++) {{
+        if (strcmp(g_leaderboards[i].name, pchLeaderboardName) == 0) {{
+            uint64_t call = next_api_call();
+            struct {{ uint64_t m_hSteamLeaderboard; int m_bLeaderboardFound; }} cr;
+            cr.m_hSteamLeaderboard = g_leaderboards[i].handle;
+            cr.m_bLeaderboardFound = 1;
+            queue_call_result(call, 1104, &cr, sizeof(cr));
+            return call;
+        }}
+    }}
+    if (g_leaderboard_count < MAX_LEADERBOARDS) {{
+        LeaderboardEntry* e = &g_leaderboards[g_leaderboard_count++];
+        e->handle = g_next_leaderboard++;
+        strncpy(e->name, pchLeaderboardName, 127);
+        e->sort = eLeaderboardSortMethod;
+        e->display = eLeaderboardDisplayType;
+        uint64_t call = next_api_call();
+        struct {{ uint64_t m_hSteamLeaderboard; int m_bLeaderboardFound; }} cr;
+        cr.m_hSteamLeaderboard = e->handle;
+        cr.m_bLeaderboardFound = 1;
+        queue_call_result(call, 1104, &cr, sizeof(cr));
+        return call;
+    }}
+    return next_api_call();
+}}
+static uint64_t {CC} UStats_UploadLeaderboardScore({SELF}, uint64_t hSteamLeaderboard, int eLeaderboardUploadScoreMethod, int nScore, const int* pScoreDetails, int cScoreDetailsCount) {{
+    {UNUSED}
+    dlog("UploadLeaderboardScore(board=%llu, score=%d)", hSteamLeaderboard, nScore);
+    if (g_valve_US_UploadScore && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_UploadScore(vu, hSteamLeaderboard, eLeaderboardUploadScoreMethod, nScore, pScoreDetails, cScoreDetailsCount);
+    }}
+    uint64_t call = next_api_call();
+    struct {{ uint64_t m_hSteamLeaderboard; int m_bScoreChanged; int m_nGlobalRankNew; int m_nScore; int m_nGlobalRankPrevious; }} cr;
+    memset(&cr, 0, sizeof(cr));
+    cr.m_hSteamLeaderboard = hSteamLeaderboard;
+    cr.m_bScoreChanged = 1;
+    cr.m_nGlobalRankNew = 1;
+    cr.m_nScore = nScore;
+    queue_call_result(call, 1106, &cr, sizeof(cr));
+    return call;
+}}
+static uint64_t {CC} UStats_DownloadLeaderboardEntries({SELF}, uint64_t hSteamLeaderboard, int eLeaderboardDataRequest, int nRangeStart, int nRangeEnd) {{
+    {UNUSED}
+    dlog("DownloadLeaderboardEntries(board=%llu, start=%d, end=%d)", hSteamLeaderboard, nRangeStart, nRangeEnd);
+    if (g_valve_US_DownloadEntries && g_valve_SteamUserStats) {{
+        void* vu = g_valve_SteamUserStats();
+        if (vu) return g_valve_US_DownloadEntries(vu, hSteamLeaderboard, eLeaderboardDataRequest, nRangeStart, nRangeEnd);
+    }}
+    uint64_t call = next_api_call();
+    struct {{ uint64_t m_hSteamLeaderboard; uint64_t m_hSteamLeaderboardEntries; int m_cEntryCount; }} cr;
+    memset(&cr, 0, sizeof(cr));
+    cr.m_hSteamLeaderboard = hSteamLeaderboard;
+    cr.m_cEntryCount = 0;
+    queue_call_result(call, 1105, &cr, sizeof(cr));
+    return call;
+}}
+static int {CC} UStats_GetDownloadedLeaderboardEntry({SELF}, uint64_t hEntries, int idx, void* pEntry, int* pDetails, int cDetailsMax) {{
+    {UNUSED}
     return 0;
 }}
-static int {CC} Net_AllowP2PPacketRelay({SELF}, int bAllow) {{ {UNUSED} return 1; }}
+static int {CC} UStats_GetLeaderboardEntryCount({SELF}, uint64_t hSteamLeaderboard) {{ {UNUSED} return 0; }}
+static int {CC} UStats_GetLeaderboardSortMethod({SELF}, uint64_t hSteamLeaderboard) {{ {UNUSED} return 2; }}
+static int {CC} UStats_GetLeaderboardDisplayType({SELF}, uint64_t hSteamLeaderboard) {{ {UNUSED} return 1; }}
+static const char* {CC} UStats_GetLeaderboardName({SELF}, uint64_t hSteamLeaderboard) {{
+    {UNUSED}
+    for (int i = 0; i < g_leaderboard_count; i++)
+        if (g_leaderboards[i].handle == hSteamLeaderboard) return g_leaderboards[i].name;
+    return "";
+}}
+static uint64_t {CC} UStats_AttachLeaderboardUGC({SELF}, uint64_t hSteamLeaderboard, uint64_t hUGC) {{ {UNUSED} return next_api_call(); }}
+static uint64_t {CC} UStats_DownloadLeaderboardEntriesForUsers({SELF}, uint64_t hSteamLeaderboard, uint64_t* prgUsers, int cUsers) {{ {UNUSED} return next_api_call(); }}
 
-static void* g_net_vtable[16];
+static void* g_ustats_vtable[80];
+
+// ==================== ISteamNetworking (old P2P) ====================
+// Forward to valve DLL when available for real P2P networking
+// Vtable layout: SendP2PPacket=0, IsP2PPacketAvailable=1, ReadP2PPacket=2, AcceptP2P=3, CloseP2P=4, CloseChannel=5, GetState=6, AllowRelay=7
+
+static int {CC} Net_SendP2PPacket({SELF}, uint64_t steamIDRemote, const void* pubData, UINT32 cubData, int eP2PSendType, int nChannel) {{
+    {UNUSED}
+    dlog("SendP2PPacket(%llu, %u bytes, type=%d, chan=%d)", steamIDRemote, cubData, eP2PSendType, nChannel);
+    if (g_valve_networking_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, uint64_t, const void*, UINT32, int, int);
+        void** vt = *(void***)g_valve_networking_iface;
+        if (vt && vt[0]) return ((pfn_t)vt[0])(g_valve_networking_iface, {"" if is_x64 else "NULL, "}steamIDRemote, pubData, cubData, eP2PSendType, nChannel);
+    }}
+    // Fallback to relay
+    if (pfn_relay_send_p2p) {{
+        return pfn_relay_send_p2p(steamIDRemote, pubData, (int)cubData, nChannel);
+    }}
+    return 1;
+}}
+static int {CC} Net_IsP2PPacketAvailable({SELF}, UINT32* pcubMsgSize, int nChannel) {{
+    {UNUSED}
+    if (g_valve_networking_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, UINT32*, int);
+        void** vt = *(void***)g_valve_networking_iface;
+        if (vt && vt[1]) return ((pfn_t)vt[1])(g_valve_networking_iface, {"" if is_x64 else "NULL, "}pcubMsgSize, nChannel);
+    }}
+    // Fallback to relay
+    if (pfn_relay_p2p_available) {{
+        int avail = pfn_relay_p2p_available(nChannel);
+        if (avail && pcubMsgSize) *pcubMsgSize = 1200; // estimate max packet
+        return avail;
+    }}
+    if (pcubMsgSize) *pcubMsgSize = 0;
+    return 0;
+}}
+static int {CC} Net_ReadP2PPacket({SELF}, void* pubDest, UINT32 cubDest, UINT32* pcubMsgSize, uint64_t* psteamIDRemote, int nChannel) {{
+    {UNUSED}
+    if (g_valve_networking_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, void*, UINT32, UINT32*, uint64_t*, int);
+        void** vt = *(void***)g_valve_networking_iface;
+        if (vt && vt[2]) return ((pfn_t)vt[2])(g_valve_networking_iface, {"" if is_x64 else "NULL, "}pubDest, cubDest, pcubMsgSize, psteamIDRemote, nChannel);
+    }}
+    // Fallback to relay
+    if (pfn_relay_recv_p2p) {{
+        int recvLen = 0;
+        uint64_t remoteSteamId = 0;
+        int ok = pfn_relay_recv_p2p(&remoteSteamId, pubDest, (int)cubDest, &recvLen, nChannel);
+        if (ok) {{
+            if (pcubMsgSize) *pcubMsgSize = (UINT32)recvLen;
+            if (psteamIDRemote) *psteamIDRemote = remoteSteamId;
+        }}
+        return ok;
+    }}
+    return 0;
+}}
+static int {CC} Net_AcceptP2PSessionWithUser({SELF}, uint64_t steamIDRemote) {{
+    {UNUSED}
+    if (g_valve_networking_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, uint64_t);
+        void** vt = *(void***)g_valve_networking_iface;
+        if (vt && vt[3]) return ((pfn_t)vt[3])(g_valve_networking_iface, {"" if is_x64 else "NULL, "}steamIDRemote);
+    }}
+    return 1;
+}}
+static int {CC} Net_CloseP2PSessionWithUser({SELF}, uint64_t steamIDRemote) {{
+    {UNUSED}
+    if (g_valve_networking_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, uint64_t);
+        void** vt = *(void***)g_valve_networking_iface;
+        if (vt && vt[4]) return ((pfn_t)vt[4])(g_valve_networking_iface, {"" if is_x64 else "NULL, "}steamIDRemote);
+    }}
+    return 1;
+}}
+static int {CC} Net_CloseP2PChannelWithUser({SELF}, uint64_t steamIDRemote, int nChannel) {{
+    {UNUSED}
+    if (g_valve_networking_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, uint64_t, int);
+        void** vt = *(void***)g_valve_networking_iface;
+        if (vt && vt[5]) return ((pfn_t)vt[5])(g_valve_networking_iface, {"" if is_x64 else "NULL, "}steamIDRemote, nChannel);
+    }}
+    return 1;
+}}
+static int {CC} Net_GetP2PSessionState({SELF}, uint64_t steamIDRemote, void* pConnectionState) {{
+    {UNUSED}
+    if (g_valve_networking_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, uint64_t, void*);
+        void** vt = *(void***)g_valve_networking_iface;
+        if (vt && vt[6]) return ((pfn_t)vt[6])(g_valve_networking_iface, {"" if is_x64 else "NULL, "}steamIDRemote, pConnectionState);
+    }}
+    if (pConnectionState) memset(pConnectionState, 0, 48);
+    return 0;
+}}
+static int {CC} Net_AllowP2PPacketRelay({SELF}, int bAllow) {{
+    {UNUSED}
+    if (g_valve_networking_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, int);
+        void** vt = *(void***)g_valve_networking_iface;
+        if (vt && vt[7]) return ((pfn_t)vt[7])(g_valve_networking_iface, {"" if is_x64 else "NULL, "}bAllow);
+    }}
+    return 1;
+}}
+
+static void* g_net_vtable[80];
 
 // ==================== ISteamRemoteStorage ====================
-static int {CC} RS_FileWrite({SELF}, const char* file, const void* data, INT32 size) {{ {UNUSED} return 1; }}
-static INT32 {CC} RS_FileRead({SELF}, const char* file, void* data, INT32 size) {{ {UNUSED} return 0; }}
-static uint64_t {CC} RS_FileWriteAsync({SELF}, const char* file, const void* data, UINT32 size) {{ {UNUSED} return next_api_call(); }}
-static uint64_t {CC} RS_FileReadAsync({SELF}, const char* file, UINT32 offset, UINT32 size) {{ {UNUSED} return next_api_call(); }}
+// Local file storage — saves to game_dir/emu_storage/
+
+static char g_storage_path[MAX_PATH] = {{0}};
+static int g_storage_initialized = 0;
+
+static void rs_ensure_storage(void) {{
+    if (g_storage_initialized) return;
+    g_storage_initialized = 1;
+    snprintf(g_storage_path, MAX_PATH, "%s\\\\emu_storage", g_our_path);
+    CreateDirectoryA(g_storage_path, NULL);
+}}
+
+static void rs_make_path(char* out, size_t out_sz, const char* file) {{
+    rs_ensure_storage();
+    // Sanitize: replace / with backslash, create subdirs if needed
+    snprintf(out, out_sz, "%s\\\\%s", g_storage_path, file);
+    for (char* p = out + strlen(g_storage_path) + 1; *p; p++) {{
+        if (*p == '/') *p = '\\\\';
+    }}
+    // Create parent directories
+    char dir[MAX_PATH];
+    strncpy(dir, out, MAX_PATH - 1);
+    char* last_sep = strrchr(dir, '\\\\');
+    if (last_sep) {{ *last_sep = 0; CreateDirectoryA(dir, NULL); }}
+}}
+
+static int {CC} RS_FileWrite({SELF}, const char* file, const void* data, INT32 size) {{
+    {UNUSED}
+    if (!file || !data || size <= 0) return 0;
+    char path[MAX_PATH];
+    rs_make_path(path, MAX_PATH, file);
+    FILE* f = fopen(path, "wb");
+    if (!f) return 0;
+    fwrite(data, 1, size, f);
+    fclose(f);
+    dlog("RS_FileWrite(%s, %d bytes) -> OK", file, size);
+    return 1;
+}}
+static INT32 {CC} RS_FileRead({SELF}, const char* file, void* data, INT32 size) {{
+    {UNUSED}
+    if (!file || !data || size <= 0) return 0;
+    char path[MAX_PATH];
+    rs_make_path(path, MAX_PATH, file);
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    INT32 rd = (INT32)fread(data, 1, size, f);
+    fclose(f);
+    dlog("RS_FileRead(%s, %d/%d bytes)", file, rd, size);
+    return rd;
+}}
+static uint64_t {CC} RS_FileWriteAsync({SELF}, const char* file, const void* data, UINT32 size) {{
+    {UNUSED}
+    uint64_t call = next_api_call();
+    // Write directly — don't call RS_FileWrite (thiscall mismatch on x86)
+    int ok = 0;
+    if (file && data && size > 0) {{
+        char path[MAX_PATH];
+        rs_make_path(path, MAX_PATH, file);
+        FILE* f = fopen(path, "wb");
+        if (f) {{ fwrite(data, 1, size, f); fclose(f); ok = 1; }}
+    }}
+    struct {{ int m_eResult; }} cr;
+    cr.m_eResult = ok ? 1 : 0;
+    queue_call_result(call, 1331, &cr, sizeof(cr));
+    return call;
+}}
+static uint64_t {CC} RS_FileReadAsync({SELF}, const char* file, UINT32 offset, UINT32 size) {{
+    {UNUSED}
+    return next_api_call();
+}}
 static int {CC} RS_FileReadAsyncComplete({SELF}, uint64_t call, void* data, UINT32 toRead) {{ {UNUSED} return 0; }}
 static int {CC} RS_FileForget({SELF}, const char* file) {{ {UNUSED} return 1; }}
-static int {CC} RS_FileDelete({SELF}, const char* file) {{ {UNUSED} return 1; }}
+static int {CC} RS_FileDelete({SELF}, const char* file) {{
+    {UNUSED}
+    if (!file) return 0;
+    char path[MAX_PATH];
+    rs_make_path(path, MAX_PATH, file);
+    return DeleteFileA(path) ? 1 : 0;
+}}
 static uint64_t {CC} RS_FileShare({SELF}, const char* file) {{ {UNUSED} return next_api_call(); }}
 static int {CC} RS_SetSyncPlatforms({SELF}, const char* file, int eRemoteStoragePlatform) {{ {UNUSED} return 1; }}
 static uint64_t {CC} RS_FileWriteStreamOpen({SELF}, const char* file) {{ {UNUSED} return 0; }}
 static int {CC} RS_FileWriteStreamWriteChunk({SELF}, uint64_t handle, const void* data, INT32 size) {{ {UNUSED} return 0; }}
 static int {CC} RS_FileWriteStreamClose({SELF}, uint64_t handle) {{ {UNUSED} return 0; }}
 static int {CC} RS_FileWriteStreamCancel({SELF}, uint64_t handle) {{ {UNUSED} return 0; }}
-static int {CC} RS_FileExists({SELF}, const char* file) {{ {UNUSED} return 0; }}
-static int {CC} RS_FilePersisted({SELF}, const char* file) {{ {UNUSED} return 0; }}
-static INT32 {CC} RS_GetFileSize({SELF}, const char* file) {{ {UNUSED} return 0; }}
-static int64_t {CC} RS_GetFileTimestamp({SELF}, const char* file) {{ {UNUSED} return 0; }}
+static int {CC} RS_FileExists({SELF}, const char* file) {{
+    {UNUSED}
+    if (!file) return 0;
+    char path[MAX_PATH];
+    rs_make_path(path, MAX_PATH, file);
+    DWORD attr = GetFileAttributesA(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+}}
+static int {CC} RS_FilePersisted({SELF}, const char* file) {{
+    {UNUSED}
+    if (!file) return 0;
+    char path[MAX_PATH];
+    rs_make_path(path, MAX_PATH, file);
+    DWORD attr = GetFileAttributesA(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+}}
+static INT32 {CC} RS_GetFileSize({SELF}, const char* file) {{
+    {UNUSED}
+    if (!file) return 0;
+    char path[MAX_PATH];
+    rs_make_path(path, MAX_PATH, file);
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD sz = GetFileSize(h, NULL);
+    CloseHandle(h);
+    return (INT32)sz;
+}}
+static int64_t {CC} RS_GetFileTimestamp({SELF}, const char* file) {{
+    {UNUSED}
+    if (!file) return 0;
+    char path[MAX_PATH];
+    rs_make_path(path, MAX_PATH, file);
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FILETIME ft;
+    GetFileTime(h, NULL, NULL, &ft);
+    CloseHandle(h);
+    ULARGE_INTEGER uli;
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    return (int64_t)((uli.QuadPart - 116444736000000000ULL) / 10000000ULL);
+}}
 static int {CC} RS_GetSyncPlatforms({SELF}, const char* file) {{ {UNUSED} return 0; }}
 static INT32 {CC} RS_GetFileCount({SELF}) {{ {UNUSED} return 0; }}
 static const char* {CC} RS_GetFileNameAndSize({SELF}, int iFile, INT32* pnFileSizeInBytes) {{ {UNUSED} if (pnFileSizeInBytes) *pnFileSizeInBytes = 0; return ""; }}
 static int {CC} RS_GetQuota({SELF}, uint64_t* pnTotalBytes, uint64_t* puAvailableBytes) {{
     {UNUSED}
-    if (pnTotalBytes) *pnTotalBytes = 1073741824ULL; // 1GB
+    if (pnTotalBytes) *pnTotalBytes = 1073741824ULL;
     if (puAvailableBytes) *puAvailableBytes = 1073741824ULL;
     return 1;
 }}
@@ -958,7 +2389,189 @@ static int {CC} RS_IsCloudEnabledForAccount({SELF}) {{ {UNUSED} return 1; }}
 static int {CC} RS_IsCloudEnabledForApp({SELF}) {{ {UNUSED} return 1; }}
 static void {CC} RS_SetCloudEnabledForApp({SELF}, int bEnabled) {{ {UNUSED} }}
 
-static void* g_rs_vtable[40];
+static void* g_rs_vtable[80];
+
+// ==================== ISteamHTTP ====================
+static UINT32 g_next_http_req = 1;
+typedef struct {{ UINT32 handle; char url[2048]; char method[16]; UINT32 timeout; }} HTTPRequest;
+static HTTPRequest g_http_reqs[64];
+static int g_http_req_count = 0;
+
+static UINT32 {CC} HTTP_CreateHTTPRequest({SELF}, int eHTTPRequestMethod, const char* pchAbsoluteURL) {{
+    {UNUSED}
+    UINT32 h = g_next_http_req++;
+    if (g_http_req_count < 64) {{
+        HTTPRequest* r = &g_http_reqs[g_http_req_count++];
+        r->handle = h;
+        if (pchAbsoluteURL) strncpy(r->url, pchAbsoluteURL, 2047);
+        const char* methods[] = {{"GET","POST","HEAD","PUT","DELETE","OPTIONS","PATCH"}};
+        if (eHTTPRequestMethod >= 0 && eHTTPRequestMethod < 7)
+            strcpy(r->method, methods[eHTTPRequestMethod]);
+        else strcpy(r->method, "GET");
+        r->timeout = 60;
+    }}
+    dlog("HTTP_CreateHTTPRequest(%d, %s) -> %u", eHTTPRequestMethod, pchAbsoluteURL ? pchAbsoluteURL : "NULL", h);
+    return h;
+}}
+static int {CC} HTTP_SetHTTPRequestContextValue({SELF}, UINT32 h, uint64_t v) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_SetHTTPRequestNetworkActivityTimeout({SELF}, UINT32 h, UINT32 s) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_SetHTTPRequestHeaderValue({SELF}, UINT32 h, const char* n, const char* v) {{ {UNUSED} dlog("HTTP_SetHeader(%u, %s, %s)", h, n?n:"", v?v:""); return 1; }}
+static int {CC} HTTP_SetHTTPRequestGetOrPostParameter({SELF}, UINT32 h, const char* n, const char* v) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_SendHTTPRequest({SELF}, UINT32 h, uint64_t* pCallHandle) {{
+    {UNUSED}
+    uint64_t call = next_api_call();
+    if (pCallHandle) *pCallHandle = call;
+    struct {{ UINT32 m_hRequest; uint64_t m_ulContextValue; int m_bRequestSuccessful; int m_eStatusCode; UINT32 m_unBodySize; }} cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.m_hRequest = h;
+    cb.m_bRequestSuccessful = 1;
+    cb.m_eStatusCode = 200;
+    cb.m_unBodySize = 0;
+    queue_call_result(call, 2101, &cb, sizeof(cb));
+    return 1;
+}}
+static int {CC} HTTP_SendHTTPRequestAndStreamResponse({SELF}, UINT32 h, uint64_t* pCallHandle) {{
+    {UNUSED}
+    return HTTP_SendHTTPRequest(self, {"" if is_x64 else "NULL, "}h, pCallHandle);
+}}
+static int {CC} HTTP_DeferHTTPRequest({SELF}, UINT32 h) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_PrioritizeHTTPRequest({SELF}, UINT32 h) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_GetHTTPResponseHeaderSize({SELF}, UINT32 h, const char* n, UINT32* s) {{ {UNUSED} if (s) *s = 0; return 0; }}
+static int {CC} HTTP_GetHTTPResponseHeaderValue({SELF}, UINT32 h, const char* n, void* buf, UINT32 sz) {{ {UNUSED} return 0; }}
+static int {CC} HTTP_GetHTTPResponseBodySize({SELF}, UINT32 h, UINT32* s) {{ {UNUSED} if (s) *s = 0; return 1; }}
+static int {CC} HTTP_GetHTTPResponseBodyData({SELF}, UINT32 h, void* buf, UINT32 sz) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_GetHTTPStreamingResponseBodyData({SELF}, UINT32 h, UINT32 ofs, void* buf, UINT32 sz) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_ReleaseHTTPRequest({SELF}, UINT32 h) {{ {UNUSED} dlog("HTTP_ReleaseHTTPRequest(%u)", h); return 1; }}
+static int {CC} HTTP_GetHTTPDownloadProgressPct({SELF}, UINT32 h, float* pf) {{ {UNUSED} if (pf) *pf = 100.0f; return 1; }}
+static int {CC} HTTP_SetHTTPRequestRawPostBody({SELF}, UINT32 h, const char* ct, void* body, UINT32 sz) {{ {UNUSED} return 1; }}
+static UINT32 {CC} HTTP_CreateCookieContainer({SELF}, int bAllowResponsesToModify) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_ReleaseCookieContainer({SELF}, UINT32 h) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_SetCookie({SELF}, UINT32 h, const char* host, const char* url, const char* cookie) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_SetHTTPRequestCookieContainer({SELF}, UINT32 h, UINT32 cookieH) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_SetHTTPRequestUserAgentInfo({SELF}, UINT32 h, const char* ua) {{ {UNUSED} return 1; }}
+static int {CC} HTTP_SetHTTPRequestRequiresVerifiedCertificate({SELF}, UINT32 h, int b) {{ {UNUSED} return 1; }}
+static void {CC} HTTP_SetHTTPRequestAbsoluteTimeoutMS({SELF}, UINT32 h, UINT32 ms) {{ {UNUSED} }}
+
+static void* g_http_vtable[32];
+
+// ==================== ISteamInput ====================
+static int {CC} Input_Init({SELF}, int bExplicitlyCallRunFrame) {{ {UNUSED} dlog("SteamInput::Init()"); return 1; }}
+static int {CC} Input_Shutdown({SELF}) {{ {UNUSED} return 1; }}
+static int {CC} Input_SetInputActionManifestFilePath({SELF}, const char* path) {{ {UNUSED} return 1; }}
+static void {CC} Input_RunFrame({SELF}, int bReserved) {{ {UNUSED} }}
+static int {CC} Input_BWaitForData({SELF}, int bWaitForever, UINT32 unTimeout) {{ {UNUSED} return 0; }}
+static int {CC} Input_BNewDataAvailable({SELF}) {{ {UNUSED} return 0; }}
+static int {CC} Input_GetConnectedControllers({SELF}, uint64_t* handlesOut) {{ {UNUSED} return 0; }}
+static void {CC} Input_EnableDeviceCallbacks({SELF}) {{ {UNUSED} }}
+static uint64_t {CC} Input_GetActionSetHandle({SELF}, const char* pszActionSetName) {{ {UNUSED} return 0; }}
+static void {CC} Input_ActivateActionSet({SELF}, uint64_t inputHandle, uint64_t actionSetHandle) {{ {UNUSED} }}
+static uint64_t {CC} Input_GetCurrentActionSet({SELF}, uint64_t inputHandle) {{ {UNUSED} return 0; }}
+static void {CC} Input_ActivateActionSetLayer({SELF}, uint64_t inputHandle, uint64_t actionSetLayerHandle) {{ {UNUSED} }}
+static void {CC} Input_DeactivateActionSetLayer({SELF}, uint64_t inputHandle, uint64_t actionSetLayerHandle) {{ {UNUSED} }}
+static void {CC} Input_DeactivateAllActionSetLayers({SELF}, uint64_t inputHandle) {{ {UNUSED} }}
+static uint64_t {CC} Input_GetDigitalActionHandle({SELF}, const char* pszActionName) {{ {UNUSED} return 0; }}
+// InputDigitalActionData_t: bState(1) + bActive(1) = 2 bytes
+static void {CC} Input_GetDigitalActionData({SELF}, uint64_t inputHandle, uint64_t digitalActionHandle, void* outData) {{ {UNUSED} if (outData) memset(outData, 0, 2); }}
+static int {CC} Input_GetDigitalActionOrigins({SELF}, uint64_t inputHandle, uint64_t actionSetHandle, uint64_t digitalActionHandle, int* originsOut) {{ {UNUSED} return 0; }}
+static const char* {CC} Input_GetStringForDigitalActionName({SELF}, uint64_t eActionHandle) {{ {UNUSED} return ""; }}
+static uint64_t {CC} Input_GetAnalogActionHandle({SELF}, const char* pszActionName) {{ {UNUSED} return 0; }}
+// InputAnalogActionData_t: eMode(4) + x(4) + y(4) + bActive(1) = 13 bytes, padded to 16
+static void {CC} Input_GetAnalogActionData({SELF}, uint64_t inputHandle, uint64_t analogActionHandle, void* outData) {{ {UNUSED} if (outData) memset(outData, 0, 16); }}
+static int {CC} Input_GetAnalogActionOrigins({SELF}, uint64_t inputHandle, uint64_t actionSetHandle, uint64_t analogActionHandle, int* originsOut) {{ {UNUSED} return 0; }}
+static const char* {CC} Input_GetStringForActionOrigin({SELF}, int eOrigin) {{ {UNUSED} return ""; }}
+static const char* {CC} Input_GetGlyphForActionOrigin_Legacy({SELF}, int eOrigin) {{ {UNUSED} return ""; }}
+static void {CC} Input_StopAnalogActionMomentum({SELF}, uint64_t inputHandle, uint64_t eAction) {{ {UNUSED} }}
+static int {CC} Input_GetInputTypeForHandle({SELF}, uint64_t inputHandle) {{ {UNUSED} return 0; }}
+static void {CC} Input_TriggerVibration({SELF}, uint64_t inputHandle, unsigned short usLeftSpeed, unsigned short usRightSpeed) {{ {UNUSED} }}
+static void {CC} Input_TriggerVibrationExtended({SELF}, uint64_t inputHandle, unsigned short usLeftSpeed, unsigned short usRightSpeed, unsigned short usLeftTriggerSpeed, unsigned short usRightTriggerSpeed) {{ {UNUSED} }}
+static void {CC} Input_Legacy_TriggerHapticPulse({SELF}, uint64_t inputHandle, int eTargetPad, unsigned short usDurationMicroSec) {{ {UNUSED} }}
+static void {CC} Input_Legacy_TriggerRepeatedHapticPulse({SELF}, uint64_t inputHandle, int eTargetPad, unsigned short usDurationMicroSec, unsigned short usOffMicroSec, unsigned short unRepeat, unsigned int nFlags) {{ {UNUSED} }}
+static int {CC} Input_ShowBindingPanel({SELF}, uint64_t inputHandle) {{ {UNUSED} return 0; }}
+static int {CC} Input_GetDeviceBindingRevision({SELF}, uint64_t inputHandle, int* pMajor, int* pMinor) {{ {UNUSED} return 0; }}
+static UINT32 {CC} Input_GetRemotePlaySessionID({SELF}, uint64_t inputHandle) {{ {UNUSED} return 0; }}
+static unsigned short {CC} Input_GetSessionInputConfigurationSettings({SELF}) {{ {UNUSED} return 0; }}
+
+static void* g_input_vtable[64];
+
+// ==================== ISteamScreenshots ====================
+static UINT32 {CC} SS_WriteScreenshot({SELF}, void* pubRGB, UINT32 cubRGB, int nWidth, int nHeight) {{ {UNUSED} dlog("WriteScreenshot(%ux%u)", nWidth, nHeight); return 1; }}
+static UINT32 {CC} SS_AddScreenshotToLibrary({SELF}, const char* pchFilename, const char* pchThumbnailFilename, int nWidth, int nHeight) {{ {UNUSED} return 1; }}
+static void {CC} SS_TriggerScreenshot({SELF}) {{
+    {UNUSED}
+    dlog("TriggerScreenshot");
+}}
+static void {CC} SS_HookScreenshots({SELF}, int bHook) {{ {UNUSED} dlog("HookScreenshots(%d)", bHook); }}
+static int {CC} SS_SetLocation({SELF}, UINT32 hScreenshot, const char* pchLocation) {{ {UNUSED} return 1; }}
+static int {CC} SS_TagUser({SELF}, UINT32 hScreenshot, uint64_t steamID) {{ {UNUSED} return 1; }}
+static int {CC} SS_TagPublishedFile({SELF}, UINT32 hScreenshot, uint64_t unPublishedFileID) {{ {UNUSED} return 1; }}
+static int {CC} SS_IsScreenshotsHooked({SELF}) {{ {UNUSED} return 0; }}
+static UINT32 {CC} SS_AddVRScreenshotToLibrary({SELF}, int eType, const char* pchFilename, const char* pchVRFilename) {{ {UNUSED} return 1; }}
+
+static void* g_ss_vtable[16];
+
+// ==================== ISteamRemotePlay ====================
+static UINT32 {CC} RP_GetSessionCount({SELF}) {{ {UNUSED} return 0; }}
+static UINT32 {CC} RP_GetSessionID({SELF}, int idx) {{ {UNUSED} return 0; }}
+static uint64_t {CC} RP_GetSessionSteamID({SELF}, UINT32 unSessionID) {{ {UNUSED} return 0; }}
+static const char* {CC} RP_GetSessionClientName({SELF}, UINT32 unSessionID) {{ {UNUSED} return ""; }}
+static int {CC} RP_GetSessionClientFormFactor({SELF}, UINT32 unSessionID) {{ {UNUSED} return 0; }}
+static int {CC} RP_BGetSessionClientResolution({SELF}, UINT32 unSessionID, int* pnResolutionX, int* pnResolutionY) {{ {UNUSED} return 0; }}
+static int {CC} RP_BSendRemotePlayTogetherInvite({SELF}, uint64_t steamIDFriend) {{
+    {UNUSED}
+    dlog("BSendRemotePlayTogetherInvite(%llu)", steamIDFriend);
+    return 1;
+}}
+static int {CC} RP_BStartRemotePlayTogether({SELF}, int bShowOverlay) {{ {UNUSED} dlog("BStartRemotePlayTogether(%d)", bShowOverlay); return 1; }}
+
+static void* g_rp_vtable[16];
+
+// ==================== ISteamParties ====================
+static UINT32 {CC} Party_GetNumActiveBeacons({SELF}) {{ {UNUSED} return 0; }}
+static uint64_t {CC} Party_GetBeaconByIndex({SELF}, UINT32 unIndex) {{ {UNUSED} return 0; }}
+static int {CC} Party_GetBeaconLocationData({SELF}, void* BeaconLocation, int eData, char* pchDataStringOut, int cchDataStringOut) {{ {UNUSED} return 0; }}
+static int {CC} Party_GetBeaconDetails({SELF}, uint64_t ulBeaconID, uint64_t* pSteamIDBeaconOwner, void* pLocation, char* pchMetadata, int cchMetadata) {{ {UNUSED} return 0; }}
+static uint64_t {CC} Party_CreateBeacon({SELF}, UINT32 unOpenSlots, void* pBeaconLocation, const char* pchConnectString, const char* pchMetadata) {{ {UNUSED} return next_api_call(); }}
+static void {CC} Party_OnReservationCompleted({SELF}, uint64_t ulBeacon, uint64_t steamIDUser) {{ {UNUSED} }}
+static void {CC} Party_CancelReservation({SELF}, uint64_t ulBeacon, uint64_t steamIDUser) {{ {UNUSED} }}
+static uint64_t {CC} Party_ChangeNumOpenSlots({SELF}, uint64_t ulBeacon, UINT32 unOpenSlots) {{ {UNUSED} return next_api_call(); }}
+static int {CC} Party_DestroyBeacon({SELF}, uint64_t ulBeacon) {{ {UNUSED} return 1; }}
+static int {CC} Party_GetAvailableBeaconLocations({SELF}, void* pLocationList, UINT32 uMaxNumLocations) {{ {UNUSED} return 1; }}
+static uint64_t {CC} Party_JoinParty({SELF}, uint64_t ulBeaconID) {{ {UNUSED} return next_api_call(); }}
+
+static void* g_parties_vtable[16];
+
+// ==================== ISteamMusic ====================
+static int {CC} Music_BIsEnabled({SELF}) {{ {UNUSED} return 0; }}
+static int {CC} Music_BIsPlaying({SELF}) {{ {UNUSED} return 0; }}
+static int {CC} Music_GetPlaybackStatus({SELF}) {{ {UNUSED} return 0; }}
+static void {CC} Music_Play({SELF}) {{ {UNUSED} }}
+static void {CC} Music_Pause({SELF}) {{ {UNUSED} }}
+static void {CC} Music_PlayPrevious({SELF}) {{ {UNUSED} }}
+static void {CC} Music_PlayNext({SELF}) {{ {UNUSED} }}
+static void {CC} Music_SetVolume({SELF}, float flVolume) {{ {UNUSED} }}
+static float {CC} Music_GetVolume({SELF}) {{ {UNUSED} return 1.0f; }}
+
+static void* g_music_vtable[16];
+
+// ==================== ISteamVideo ====================
+static void {CC} Video_GetVideoURL({SELF}, UINT32 unVideoAppID) {{ {UNUSED} }}
+static int {CC} Video_IsBroadcasting({SELF}, int* pnNumViewers) {{ {UNUSED} if (pnNumViewers) *pnNumViewers = 0; return 0; }}
+static void {CC} Video_GetOPFSettings({SELF}, UINT32 unVideoAppID) {{ {UNUSED} }}
+static int {CC} Video_GetOPFStringForApp({SELF}, UINT32 unVideoAppID, char* pchBuffer, INT32* pnBufferSize) {{ {UNUSED} return 0; }}
+
+static void* g_video_vtable[8];
+
+// ==================== ISteamTimeline ====================
+static void {CC} TL_SetTimelineStateDescription({SELF}, const char* pchDescription, float flTimeDelta) {{ {UNUSED} dlog("Timeline: %s", pchDescription ? pchDescription : ""); }}
+static void {CC} TL_ClearTimelineStateDescription({SELF}, float flTimeDelta) {{ {UNUSED} }}
+static void {CC} TL_AddTimelineEvent({SELF}, const char* pchIcon, const char* pchTitle, const char* pchDescription, UINT32 unPriority, float flStartOffsetSeconds, float flDurationSeconds, int ePossibleClip) {{ {UNUSED} }}
+static void {CC} TL_SetTimelineGameMode({SELF}, int eMode) {{ {UNUSED} }}
+static uint64_t {CC} TL_AddInstantaneousTimelineEvent({SELF}, const char* pchTitle, const char* pchDescription, const char* pchIcon, UINT32 unIconPriority, float flStartOffsetSeconds, int ePossibleClip) {{ {UNUSED} return 0; }}
+static uint64_t {CC} TL_AddRangeTimelineEvent({SELF}, const char* pchTitle, const char* pchDescription, const char* pchIcon, UINT32 unIconPriority, float flStartOffsetSeconds, float flDuration, int ePossibleClip) {{ {UNUSED} return 0; }}
+static void {CC} TL_StartRangeTimelineEvent({SELF}, const char* pchTitle, const char* pchDescription, const char* pchIcon, UINT32 unPriority, float flStartOffsetSeconds, int ePossibleClip) {{ {UNUSED} }}
+static void {CC} TL_EndRangeTimelineEvent({SELF}, uint64_t ulEvent, float flEndOffsetSeconds) {{ {UNUSED} }}
+
+static void* g_timeline_vtable[16];
 
 // ==================== ISteamInventory ====================
 static int {CC} Inv_GetResultStatus({SELF}, INT32 resultHandle) {{ {UNUSED} return 1; }} // k_EResultOK
@@ -972,19 +2585,350 @@ static int {CC} Inv_GetItemsByID({SELF}, INT32* pResultHandle, const uint64_t* p
 static int {CC} Inv_SerializeResult({SELF}, INT32 resultHandle, void* pOutBuffer, UINT32* punOutBufferSize) {{ {UNUSED} if (punOutBufferSize) *punOutBufferSize = 0; return 0; }}
 static int {CC} Inv_DeserializeResult({SELF}, INT32* pOutResultHandle, const void* pBuffer, UINT32 unBufferSize, int bRESERVED_MUST_BE_FALSE) {{ {UNUSED} return 0; }}
 
-static void* g_inv_vtable[40];
+static void* g_inv_vtable[80];
 
-// ==================== ISteamUGC ====================
-static uint64_t {CC} UGC_CreateQueryUserUGCRequest({SELF}, UINT32 unAccountID, int eListType, int eMatchingUGCType, int eSortOrder, UINT32 nCreatorAppID, UINT32 nConsumerAppID, UINT32 unPage) {{ {UNUSED} return next_api_call(); }}
-static uint64_t {CC} UGC_SendQueryUGCRequest({SELF}, uint64_t handle) {{ {UNUSED} return next_api_call(); }}
-static int {CC} UGC_GetQueryUGCResult({SELF}, uint64_t handle, UINT32 index, void* pDetails) {{ {UNUSED} return 0; }}
+// ==================== ISteamUGC with local workshop folder ====================
+// Workshop folder: <game_dir>/emu_workshop/<appid>/
+// Each subfolder is a published file ID containing the mod files
+// Also scans Steam real workshop folder for the game RealAppID
+static char g_workshop_path[MAX_PATH] = {{0}};
+static char g_steam_workshop_path[MAX_PATH] = {{0}};
+
+typedef struct {{ uint64_t file_id; char folder[MAX_PATH]; UINT32 size; }} WorkshopItem;
+static WorkshopItem g_workshop_items[256];
+static int g_workshop_count = 0;
+static int g_workshop_scanned = 0;
+
+static void ugc_scan_workshop(void) {{
+    if (g_workshop_scanned) return;
+    g_workshop_scanned = 1;
+    g_workshop_count = 0;
+
+    // Scan local emu_workshop folder
+    char search[MAX_PATH];
+    _snprintf(search, MAX_PATH, "%s*", g_workshop_path);
+    WIN32_FIND_DATAA fd;
+    HANDLE hFind = FindFirstFileA(search, &fd);
+    if (hFind != INVALID_HANDLE_VALUE) {{
+        do {{
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.') {{
+                uint64_t fid = _strtoui64(fd.cFileName, NULL, 10);
+                if (fid > 0 && g_workshop_count < 256) {{
+                    WorkshopItem* item = &g_workshop_items[g_workshop_count++];
+                    item->file_id = fid;
+                    _snprintf(item->folder, MAX_PATH, "%s%s", g_workshop_path, fd.cFileName);
+                    item->size = 0;
+                    dlog("Workshop local item: %llu -> %s", fid, item->folder);
+                }}
+            }}
+        }} while (FindNextFileA(hFind, &fd));
+        FindClose(hFind);
+    }}
+
+    // Scan Steam's real workshop folder for the game's RealAppId
+    if (g_steam_workshop_path[0]) {{
+        _snprintf(search, MAX_PATH, "%s*", g_steam_workshop_path);
+        hFind = FindFirstFileA(search, &fd);
+        if (hFind != INVALID_HANDLE_VALUE) {{
+            do {{
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.') {{
+                    uint64_t fid = _strtoui64(fd.cFileName, NULL, 10);
+                    if (fid > 0 && g_workshop_count < 256) {{
+                        int dup = 0;
+                        for (int i = 0; i < g_workshop_count; i++) if (g_workshop_items[i].file_id == fid) {{ dup = 1; break; }}
+                        if (!dup) {{
+                            WorkshopItem* item = &g_workshop_items[g_workshop_count++];
+                            item->file_id = fid;
+                            _snprintf(item->folder, MAX_PATH, "%s%s", g_steam_workshop_path, fd.cFileName);
+                            item->size = 0;
+                            dlog("Workshop Steam item: %llu -> %s", fid, item->folder);
+                        }}
+                    }}
+                }}
+            }} while (FindNextFileA(hFind, &fd));
+            FindClose(hFind);
+        }}
+    }}
+
+    dlog("Workshop scan complete: %d items", g_workshop_count);
+}}
+
+// UGC Query system — track queries and deliver callback results
+#define MAX_UGC_QUERIES 32
+#define MAX_UGC_QUERY_ITEMS 16
+typedef struct {{
+    int active;
+    uint64_t query_handle;     // the handle we returned from Create*Request
+    uint64_t api_call_handle;  // the handle we returned from SendQueryUGCRequest
+    int sent;                  // whether SendQueryUGCRequest was called
+    int num_items;
+    uint64_t file_ids[MAX_UGC_QUERY_ITEMS];
+    int num_results;           // how many matched local workshop items
+    int result_indices[MAX_UGC_QUERY_ITEMS]; // indices into g_workshop_items
+}} UGCQuery;
+static UGCQuery g_ugc_queries[MAX_UGC_QUERIES];
+static uint64_t g_next_ugc_query_handle = 0x10000;
+static int g_ugc_detail_seq_counter = 0;
+
+static uint64_t ugc_create_query(uint64_t* file_ids, UINT32 num_ids) {{
+    ugc_scan_workshop();
+    int slot = -1;
+    for (int i = 0; i < MAX_UGC_QUERIES; i++) {{
+        if (!g_ugc_queries[i].active) {{ slot = i; break; }}
+    }}
+    if (slot < 0) {{
+        // Reuse oldest
+        slot = 0;
+    }}
+    UGCQuery* q = &g_ugc_queries[slot];
+    memset(q, 0, sizeof(UGCQuery));
+    q->active = 1;
+    q->query_handle = g_next_ugc_query_handle++;
+    q->num_items = num_ids < MAX_UGC_QUERY_ITEMS ? num_ids : MAX_UGC_QUERY_ITEMS;
+    if (file_ids) {{
+        for (int i = 0; i < q->num_items; i++) q->file_ids[i] = file_ids[i];
+    }}
+    // Pre-resolve which items match local workshop
+    q->num_results = 0;
+    for (int i = 0; i < q->num_items; i++) {{
+        for (int j = 0; j < g_workshop_count; j++) {{
+            if (g_workshop_items[j].file_id == q->file_ids[i]) {{
+                q->result_indices[q->num_results++] = j;
+                break;
+            }}
+        }}
+    }}
+    // Fallback: if no exact match and game is querying detail for subscribed items,
+    // map each query item to workshop items by index (games pass internal struct ptrs, not file IDs)
+    if (q->num_results == 0 && num_ids > 0 && g_workshop_count > 0) {{
+        for (int i = 0; i < q->num_items && q->num_results < g_workshop_count; i++) {{
+            // Track which workshop item this sequential query corresponds to
+            int idx = g_ugc_detail_seq_counter % g_workshop_count;
+            q->result_indices[q->num_results++] = idx;
+            q->file_ids[i] = g_workshop_items[idx].file_id; // Fix up the file ID
+            g_ugc_detail_seq_counter++;
+        }}
+        dlog("UGC query: fallback mapped %d items (sequential)", q->num_results);
+    }}
+    dlog("UGC query created: handle=%llu items=%d matched=%d", q->query_handle, q->num_items, q->num_results);
+    return q->query_handle;
+}}
+
+static UGCQuery* ugc_find_query(uint64_t handle) {{
+    for (int i = 0; i < MAX_UGC_QUERIES; i++) {{
+        if (g_ugc_queries[i].active && g_ugc_queries[i].query_handle == handle)
+            return &g_ugc_queries[i];
+    }}
+    return NULL;
+}}
+
+static uint64_t {CC} UGC_CreateQueryUserUGCRequest({SELF}, UINT32 unAccountID, int eListType, int eMatchingUGCType, int eSortOrder, UINT32 nCreatorAppID, UINT32 nConsumerAppID, UINT32 unPage) {{
+    {UNUSED}
+    dlog("CreateQueryUserUGCRequest: acct=%u list=%d type=%d", unAccountID, eListType, eMatchingUGCType);
+    // list type 0 = k_EUserUGCList_Published, 1 = k_EUserUGCList_VotedOn, etc.
+    // For subscribed items (list=6), return all workshop items
+    ugc_scan_workshop();
+    uint64_t ids[256];
+    int count = 0;
+    if (eListType == 6) {{ // k_EUserUGCList_Subscribed
+        for (int i = 0; i < g_workshop_count && i < 256; i++) ids[count++] = g_workshop_items[i].file_id;
+    }}
+    return ugc_create_query(count > 0 ? ids : NULL, count);
+}}
+static uint64_t {CC} UGC_CreateQueryAllUGCRequest({SELF}, int eQueryType, int eMatchingUGCType, UINT32 nCreatorAppID, UINT32 nConsumerAppID, UINT32 unPage) {{
+    {UNUSED}
+    dlog("CreateQueryAllUGCRequest: query=%d type=%d", eQueryType, eMatchingUGCType);
+    return ugc_create_query(NULL, 0);
+}}
+static uint64_t {CC} UGC_CreateQueryUGCDetailsRequest({SELF}, uint64_t* pvecPublishedFileID, UINT32 unNumPublishedFileIDs) {{
+    {UNUSED}
+    dlog("CreateQueryUGCDetailsRequest: self=%p ptr=%p num=%u", (void*)self, (void*)pvecPublishedFileID, unNumPublishedFileIDs);
+    if (pvecPublishedFileID && unNumPublishedFileIDs > 0) {{
+        // Log more raw bytes at pointer to find workshop file ID
+        unsigned char* raw = (unsigned char*)pvecPublishedFileID;
+        dlog("  bytes[0-15]: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x",
+            raw[0],raw[1],raw[2],raw[3],raw[4],raw[5],raw[6],raw[7],
+            raw[8],raw[9],raw[10],raw[11],raw[12],raw[13],raw[14],raw[15]);
+        dlog("  bytes[16-31]: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x",
+            raw[16],raw[17],raw[18],raw[19],raw[20],raw[21],raw[22],raw[23],
+            raw[24],raw[25],raw[26],raw[27],raw[28],raw[29],raw[30],raw[31]);
+        // Show as uint64 values
+        dlog("  u64[0]=%llu u64[1]=%llu u64[2]=%llu u64[3]=%llu",
+            pvecPublishedFileID[0], pvecPublishedFileID[1], pvecPublishedFileID[2], pvecPublishedFileID[3]);
+    }}
+    return ugc_create_query(pvecPublishedFileID, unNumPublishedFileIDs);
+}}
+
+// SteamUGCQueryCompleted_t layout: handle(8) + result(4) + numResults(4) + totalResults(4) + cachedData(4) = 24 bytes
+#define k_iSteamUGCQueryCompleted 3401
+#define SIZEOF_UGCQueryCompleted 24
+
+// Deferred UGC query callbacks — delivered during RunCallbacks instead of immediately
+#define MAX_DEFERRED_UGC_CB 16
+static struct {{
+    int active;
+    uint64_t api_call;
+    uint64_t query_handle;
+    int num_results;
+}} g_deferred_ugc_cb[MAX_DEFERRED_UGC_CB];
+static int g_deferred_ugc_count = 0;
+
+static void ugc_deliver_deferred_callbacks(void) {{
+    for (int i = 0; i < MAX_DEFERRED_UGC_CB; i++) {{
+        if (!g_deferred_ugc_cb[i].active) continue;
+        g_deferred_ugc_cb[i].active = 0;
+        // Build SteamUGCQueryCompleted_t (24 bytes)
+        char cb[24];
+        memset(cb, 0, 24);
+        memcpy(cb, &g_deferred_ugc_cb[i].query_handle, 8);    // m_handle
+        int rok = 1;
+        memcpy(cb + 8, &rok, 4);                               // m_eResult = k_EResultOK
+        UINT32 nr = (UINT32)g_deferred_ugc_cb[i].num_results;
+        memcpy(cb + 12, &nr, 4);                               // m_unNumResultsReturned
+        memcpy(cb + 16, &nr, 4);                               // m_unTotalMatchingResults
+        queue_call_result(g_deferred_ugc_cb[i].api_call, k_iSteamUGCQueryCompleted, cb, 24);
+        dlog("UGC deferred callback: api=%llu qh=%llu results=%d",
+            g_deferred_ugc_cb[i].api_call, g_deferred_ugc_cb[i].query_handle, nr);
+    }}
+}}
+
+static uint64_t {CC} UGC_SendQueryUGCRequest({SELF}, uint64_t handle) {{
+    {UNUSED}
+    UGCQuery* q = ugc_find_query(handle);
+    if (!q) {{
+        dlog("SendQueryUGCRequest: handle=%llu NOT FOUND", handle);
+        return next_api_call();
+    }}
+    q->api_call_handle = next_api_call();
+    q->sent = 1;
+    dlog("SendQueryUGCRequest: qhandle=%llu api_call=%llu results=%d", handle, q->api_call_handle, q->num_results);
+
+    // UGC query callback delivery DISABLED — delivering any callback (even with 0 results)
+    // causes Teardown to crash during the third GetSubscribedItems call in the next cycle.
+    // The game still detects mods via GetNumSubscribedItems/GetItemState/GetItemInstallInfo.
+    dlog("UGC query: %d local matches (callback delivery disabled)", q->num_results);
+    return q->api_call_handle;
+}}
+
+// SteamUGCDetails_t: game allocates this struct, we fill the fields we know
+// Key offsets: m_nPublishedFileId(0,8), m_eResult(8,4), m_eFileType(12,4),
+//   m_nCreatorAppID(16,4), m_nConsumerAppID(20,4), m_rgchTitle(24,129)
+
+static int {CC} UGC_GetQueryUGCResult({SELF}, uint64_t handle, UINT32 index, void* pDetails) {{
+    {UNUSED}
+    UGCQuery* q = ugc_find_query(handle);
+    if (!q || (int)index >= q->num_results || !pDetails) {{
+        dlog("GetQueryUGCResult: handle=%llu idx=%u FAIL (q=%p results=%d)", handle, index, (void*)q, q ? q->num_results : -1);
+        return 0;
+    }}
+    int wi = q->result_indices[index];
+    WorkshopItem* item = &g_workshop_items[wi];
+
+    // Fill SteamUGCDetails_t — only set fields we know, leave rest as game initialized
+    // Struct layout: fileId(8) result(4) fileType(4) creatorApp(4) consumerApp(4) title(129) desc(8000) ...
+    // Total struct: ~9764 bytes, but game may allocate less, so DON'T zero the whole thing
+    char* p = (char*)pDetails;
+    memcpy(p + 0, &item->file_id, 8);     // m_nPublishedFileId
+    int res = 1; memcpy(p + 8, &res, 4);  // m_eResult = k_EResultOK
+    int ftype = 0; memcpy(p + 12, &ftype, 4); // m_eFileType = community
+    memcpy(p + 16, &g_real_app_id, 4);    // m_nCreatorAppID
+    memcpy(p + 20, &g_real_app_id, 4);    // m_nConsumerAppID
+    // m_rgchTitle at offset 24 (129 bytes)
+    const char* folder_name = strrchr(item->folder, '\\\\');
+    if (!folder_name) folder_name = strrchr(item->folder, '/');
+    if (folder_name) folder_name++; else folder_name = item->folder;
+    char title[130];
+    memset(title, 0, 130);
+    _snprintf(title, 128, "Workshop %s", folder_name);
+    memcpy(p + 24, title, 129);
+
+    dlog("GetQueryUGCResult: handle=%llu idx=%u -> fileId=%llu title=%s", handle, index, item->file_id, title);
+    return 1;
+}}
 static UINT32 {CC} UGC_GetQueryUGCNumTags({SELF}, uint64_t handle, UINT32 index) {{ {UNUSED} return 0; }}
-static int {CC} UGC_ReleaseQueryUGCRequest({SELF}, uint64_t handle) {{ {UNUSED} return 1; }}
-static UINT32 {CC} UGC_GetNumSubscribedItems({SELF}) {{ {UNUSED} return 0; }}
-static UINT32 {CC} UGC_GetSubscribedItems({SELF}, uint64_t* pvecPublishedFileID, UINT32 cMaxEntries) {{ {UNUSED} return 0; }}
-static UINT32 {CC} UGC_GetItemState({SELF}, uint64_t nPublishedFileID) {{ {UNUSED} return 0; }}
+static int {CC} UGC_ReleaseQueryUGCRequest({SELF}, uint64_t handle) {{
+    {UNUSED}
+    UGCQuery* q = ugc_find_query(handle);
+    if (q) {{ q->active = 0; dlog("ReleaseQueryUGCRequest: handle=%llu", handle); }}
+    return 1;
+}}
+static UINT32 {CC} UGC_GetNumSubscribedItems({SELF}) {{
+    {UNUSED}
+    ugc_scan_workshop();
+    g_ugc_detail_seq_counter = 0; // Reset sequential mapping for new query cycle
+    dlog("GetNumSubscribedItems -> %d", g_workshop_count);
+    return g_workshop_count;
+}}
+static UINT32 {CC} UGC_GetSubscribedItems({SELF}, uint64_t* pvecPublishedFileID, UINT32 cMaxEntries) {{
+    {UNUSED}
+    dlog("GetSubscribedItems ENTRY: ptr=%p max=%u", (void*)pvecPublishedFileID, cMaxEntries);
+    if (!pvecPublishedFileID || cMaxEntries == 0) return 0;
+    // Quick sanity: reject clearly invalid pointers (< 64KB = null guard pages)
+    if ((uintptr_t)pvecPublishedFileID < 0x10000) {{
+        dlog("GetSubscribedItems: null-range ptr %p, returning 0", (void*)pvecPublishedFileID);
+        return 0;
+    }}
+    ugc_scan_workshop();
+    UINT32 count = g_workshop_count < cMaxEntries ? g_workshop_count : cMaxEntries;
+    __try {{
+        for (UINT32 i = 0; i < count; i++) {{
+            pvecPublishedFileID[i] = g_workshop_items[i].file_id;
+        }}
+    }} __except(1) {{
+        dlog("GetSubscribedItems: ACCESS VIOLATION writing to %p", (void*)pvecPublishedFileID);
+        return 0;
+    }}
+    dlog("GetSubscribedItems(%u) -> %u", cMaxEntries, count);
+    return count;
+}}
+static UINT32 {CC} UGC_GetItemState({SELF}, uint64_t nPublishedFileID) {{
+    {UNUSED}
+    ugc_scan_workshop();
+    for (int i = 0; i < g_workshop_count; i++) {{
+        if (g_workshop_items[i].file_id == nPublishedFileID)
+            return 4 | 8; // k_EItemStateSubscribed | k_EItemStateInstalled
+    }}
+    return 0;
+}}
+static int {CC} UGC_GetItemInstallInfo({SELF}, uint64_t nPublishedFileID, uint64_t* punSizeOnDisk, char* pchFolder, UINT32 cchFolderSize, UINT32* punTimeStamp) {{
+    {UNUSED}
+    ugc_scan_workshop();
+    for (int i = 0; i < g_workshop_count; i++) {{
+        if (g_workshop_items[i].file_id == nPublishedFileID) {{
+            if (punSizeOnDisk) *punSizeOnDisk = 1048576;
+            if (pchFolder && cchFolderSize > 0) strncpy(pchFolder, g_workshop_items[i].folder, cchFolderSize - 1);
+            if (punTimeStamp) *punTimeStamp = (UINT32)time(NULL);
+            dlog("GetItemInstallInfo(%llu) -> %s", nPublishedFileID, g_workshop_items[i].folder);
+            return 1;
+        }}
+    }}
+    return 0;
+}}
+static int {CC} UGC_GetItemDownloadInfo({SELF}, uint64_t nPublishedFileID, uint64_t* punBytesDownloaded, uint64_t* punBytesTotal) {{
+    {UNUSED}
+    if (punBytesDownloaded) *punBytesDownloaded = 1048576;
+    if (punBytesTotal) *punBytesTotal = 1048576;
+    return 1;
+}}
+static uint64_t {CC} UGC_SubscribeItem({SELF}, uint64_t nPublishedFileID) {{ {UNUSED} return next_api_call(); }}
+static uint64_t {CC} UGC_UnsubscribeItem({SELF}, uint64_t nPublishedFileID) {{ {UNUSED} return next_api_call(); }}
+static int {CC} UGC_DownloadItem({SELF}, uint64_t nPublishedFileID, int bHighPriority) {{ {UNUSED} return 1; }}
+static int {CC} UGC_BInitWorkshopForGameServer({SELF}, UINT32 unWorkshopDepotID, const char* pszFolder) {{ {UNUSED} return 1; }}
 
-static void* g_ugc_vtable[80];
+static void* g_ugc_vtable[96];
+
+// UGC vtable debug stubs — each logs its slot number so we can discover what the game calls
+#define UGC_DBG(N) static uint64_t {CC} UGC_dbg_##N({SELF}) {{ {UNUSED} dlog("UGC VTABLE CALL slot %d", N); return 0; }}
+UGC_DBG(7) UGC_DBG(8) UGC_DBG(9) UGC_DBG(10) UGC_DBG(11) UGC_DBG(12) UGC_DBG(13) UGC_DBG(14) UGC_DBG(15)
+UGC_DBG(16) UGC_DBG(17) UGC_DBG(18) UGC_DBG(20) UGC_DBG(21) UGC_DBG(22) UGC_DBG(23) UGC_DBG(24) UGC_DBG(25)
+UGC_DBG(26) UGC_DBG(27) UGC_DBG(28) UGC_DBG(29) UGC_DBG(30) UGC_DBG(31) UGC_DBG(32) UGC_DBG(33) UGC_DBG(34)
+UGC_DBG(35) UGC_DBG(36) UGC_DBG(37) UGC_DBG(38) UGC_DBG(39) UGC_DBG(40) UGC_DBG(41) UGC_DBG(42) UGC_DBG(43)
+UGC_DBG(44) UGC_DBG(45) UGC_DBG(46) UGC_DBG(47) UGC_DBG(48) UGC_DBG(49) UGC_DBG(50) UGC_DBG(51) UGC_DBG(52)
+UGC_DBG(53) UGC_DBG(54) UGC_DBG(55) UGC_DBG(56) UGC_DBG(57) UGC_DBG(58) UGC_DBG(59) UGC_DBG(60) UGC_DBG(61)
+UGC_DBG(62) UGC_DBG(63) UGC_DBG(64) UGC_DBG(65) UGC_DBG(75) UGC_DBG(76) UGC_DBG(77) UGC_DBG(78) UGC_DBG(79)
+UGC_DBG(80) UGC_DBG(81) UGC_DBG(82) UGC_DBG(83) UGC_DBG(84) UGC_DBG(85) UGC_DBG(86) UGC_DBG(87) UGC_DBG(88)
+UGC_DBG(89) UGC_DBG(90) UGC_DBG(91) UGC_DBG(92) UGC_DBG(93) UGC_DBG(94) UGC_DBG(95)
+#undef UGC_DBG
 
 // ==================== ISteamGameServer ====================
 static int {CC} GS_InitGameServer({SELF}, UINT32 unIP, UINT16 usGamePort, UINT16 usQueryPort, UINT32 unFlags, UINT32 nGameAppId, const char* pchVersionString) {{
@@ -1001,7 +2945,13 @@ static void {CC} GS_LogOnAnonymous({SELF}) {{ {UNUSED} dlog("GameServer::LogOnAn
 static void {CC} GS_LogOff({SELF}) {{ {UNUSED} }}
 static int {CC} GS_BLoggedOn({SELF}) {{ {UNUSED} return 1; }}
 static int {CC} GS_BSecure({SELF}) {{ {UNUSED} return 0; }}
-static uint64_t {CC} GS_GetSteamID({SELF}) {{ {UNUSED} return g_steam_id + 1; }}
+static uint64_t* {CC} GS_GetSteamID(void* self, uint64_t* retptr) {{
+    (void)self;
+    static uint64_t s_gs_id;
+    s_gs_id = g_steam_id + 1;
+    __try {{ if (retptr && (ULONG_PTR)retptr > 0x10000) *retptr = s_gs_id; }} __except(EXCEPTION_EXECUTE_HANDLER) {{}}
+    return &s_gs_id;
+}}
 
 // BeginAuthSession for game server
 static int {CC} GS_BeginAuthSession({SELF}, const void* pAuthTicket, int cbAuthTicket, uint64_t steamID) {{
@@ -1020,8 +2970,72 @@ static int {CC} GS_BeginAuthSession({SELF}, const void* pAuthTicket, int cbAuthT
 static void {CC} GS_EndAuthSession({SELF}, uint64_t steamID) {{ {UNUSED} }}
 static void {CC} GS_CancelAuthTicket({SELF}, UINT32 hAuthTicket) {{ {UNUSED} }}
 static int {CC} GS_UserHasLicenseForApp({SELF}, uint64_t steamID, UINT32 appID) {{ {UNUSED} return 0; }}
+static int {CC} GS_RequestUserGroupStatus({SELF}, uint64_t steamIDUser, uint64_t steamIDGroup) {{ {UNUSED} return 0; }}
+static void {CC} GS_GetGameplayStats({SELF}) {{ {UNUSED} }}
+static uint64_t {CC} GS_GetServerReputation({SELF}) {{ {UNUSED} return 0; }}
+static UINT32 {CC} GS_GetPublicIP_v1({SELF}) {{ {UNUSED} return 0; }}
+static int {CC} GS_HandleIncomingPacket({SELF}, const void* pData, int cbData, UINT32 srcIP, UINT16 srcPort) {{ {UNUSED} return 0; }}
+static int {CC} GS_GetNextOutgoingPacket({SELF}, void* pOut, int cbMaxOut, UINT32* pNetAdr, UINT16* pPort) {{ {UNUSED} return 0; }}
+static void {CC} GS_SetServerType({SELF}, UINT32 unServerFlags, UINT32 unGameIP, UINT16 unGamePort, UINT16 unSpectatorPort, UINT16 usQueryPort, const char* pchGameDir, const char* pchVersion, int bLANMode) {{ {UNUSED} }}
+static void {CC} GS_UpdateServerStatus({SELF}, int cPlayers, int cPlayersMax, int cBotPlayers, const char* pchServerName, const char* pSpectatorServerName, const char* pchMapName) {{ {UNUSED} }}
+static void {CC} GS_UpdateSpectatorPort({SELF}, UINT16 unSpectatorPort) {{ {UNUSED} }}
+static void {CC} GS_SetGameTags({SELF}, const char* pchGameTags) {{ {UNUSED} }}
+static void {CC} GS_SetGameData({SELF}, const char* pchGameData) {{ {UNUSED} }}
+static void {CC} GS_SetRegion({SELF}, const char* pszRegion) {{ {UNUSED} }}
+static void {CC} GS_SetMaxPlayerCount({SELF}, int cPlayersMax) {{ {UNUSED} }}
+static void {CC} GS_SetBotPlayerCount({SELF}, int cBotplayers) {{ {UNUSED} }}
+static void {CC} GS_SetServerName({SELF}, const char* pszServerName) {{ {UNUSED} }}
+static void {CC} GS_SetMapName({SELF}, const char* pszMapName) {{ {UNUSED} }}
+static void {CC} GS_SetPasswordProtected({SELF}, int bPasswordProtected) {{ {UNUSED} }}
+static void {CC} GS_SetSpectatorPort({SELF}, UINT16 unSpectatorPort) {{ {UNUSED} }}
+static void {CC} GS_SetSpectatorServerName({SELF}, const char* pszSpectatorServerName) {{ {UNUSED} }}
+static void {CC} GS_ClearAllKeyValues({SELF}) {{ {UNUSED} }}
+static void {CC} GS_SetKeyValue({SELF}, const char* pKey, const char* pValue) {{ {UNUSED} }}
+static void {CC} GS_SetAdvertiseServerActive({SELF}, int bActive) {{ {UNUSED} }}
+static UINT32 {CC} GS_GetAuthSessionTicket({SELF}, void* pTicket, int cbMaxTicket, UINT32* pcbTicket, void* pSteamNetworkingIdentity) {{
+    {UNUSED}
+    dlog("GameServer::GetAuthSessionTicket(maxLen=%d)", cbMaxTicket);
+    static UINT32 gs_next_ticket = 100;
+    UINT32 ticket_id = InterlockedIncrement((volatile LONG*)&gs_next_ticket);
+    int ticket_len = 224;
+    if (pTicket && cbMaxTicket >= ticket_len) {{
+        unsigned char* p = (unsigned char*)pTicket;
+        memset(p, 0, ticket_len);
+        uint64_t gs_id = g_steam_id + 1;
+        // GC token section
+        *(UINT32*)(p + 0) = 20;      // token length
+        *(UINT32*)(p + 4) = 0x14;    // header
+        *(uint64_t*)(p + 8) = gs_id;
+        *(UINT32*)(p + 16) = g_real_app_id;
+        *(UINT32*)(p + 20) = (UINT32)time(NULL);
+        // Session section
+        *(UINT32*)(p + 24) = 24;
+        *(UINT32*)(p + 28) = 1;      // Connection count
+        *(UINT32*)(p + 32) = ticket_id;
+        // Ownership section
+        *(UINT32*)(p + 52) = 128;    // length
+        *(UINT32*)(p + 56) = 0x10;
+        *(uint64_t*)(p + 60) = gs_id;
+        *(UINT32*)(p + 68) = g_real_app_id;
+        // Signature (random)
+        for (int i = 160; i < 224; i++) p[i] = (unsigned char)(rand() & 0xFF);
+        if (pcbTicket) *pcbTicket = ticket_len;
+        dlog("  GS ticket %u generated (%d bytes)", ticket_id, ticket_len);
+    }} else {{
+        if (pcbTicket) *pcbTicket = 0;
+    }}
+    return ticket_id;
+}}
+static int {CC} GS_WasRestartRequested({SELF}) {{ {UNUSED} return 0; }}
+// ISteamGameServer::GetPublicIP v2 returns SteamIPAddress_t (struct)
+static void {CC} GS_GetPublicIP_v2({SELF}, void* pResult) {{ {UNUSED} if (pResult) memset(pResult, 0, 20); }}
+static void {CC} GS_EnableHeartbeats({SELF}, int bActive) {{ {UNUSED} }}
+static void {CC} GS_SetHeartbeatInterval({SELF}, int iHeartbeatInterval) {{ {UNUSED} }}
+static void {CC} GS_ForceHeartbeat({SELF}) {{ {UNUSED} }}
+static uint64_t {CC} GS_AssociateWithClan({SELF}, uint64_t steamIDClan) {{ {UNUSED} return 0; }}
+static uint64_t {CC} GS_ComputeNewPlayerCompatibility({SELF}, uint64_t steamIDNewPlayer) {{ {UNUSED} return 0; }}
 
-static void* g_gs_vtable[50];
+static void* g_gs_vtable[80];
 
 // ==================== ISteamClient ====================
 static int {CC} Client_CreateSteamPipe({SELF}) {{ {UNUSED} return 1; }}
@@ -1032,12 +3046,12 @@ static void {CC} Client_ReleaseUser({SELF}, int hSteamPipe, int hUser) {{ {UNUSE
 
 static void* {CC} Client_GetISteamUser({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{
     {UNUSED}
-    vlog("GetISteamUser(%s)", pchVersion ? pchVersion : "null");
+    vlog("GetISteamUser(%s)", safe_str(pchVersion));
     return &g_user;
 }}
 static void* {CC} Client_GetISteamGameServer({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{
     {UNUSED}
-    vlog("GetISteamGameServer(%s)", pchVersion ? pchVersion : "null");
+    vlog("GetISteamGameServer(%s)", safe_str(pchVersion));
     return &g_game_server;
 }}
 static void {CC} Client_SetLocalIPBinding({SELF}, UINT32 ip, UINT16 port) {{ {UNUSED} }}
@@ -1047,9 +3061,9 @@ static void* {CC} Client_GetISteamMatchmaking({SELF}, int hSteamUser, int hSteam
 static void* {CC} Client_GetISteamMatchmakingServers({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_matchmaking_servers; }}
 static void* {CC} Client_GetISteamGenericInterface({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{
     {UNUSED}
-    dlog("GetISteamGenericInterface(%s)", pchVersion ? pchVersion : "null");
+    dlog("GetISteamGenericInterface(%s)", safe_str(pchVersion));
     // Return appropriate interface based on version string
-    if (pchVersion) {{
+    if (pchVersion && (ULONG_PTR)pchVersion > 0x10000) {{
         if (strstr(pchVersion, "SteamUser")) return &g_user;
         if (strstr(pchVersion, "SteamFriends")) return &g_friends;
         if (strstr(pchVersion, "SteamMatchMaking") && !strstr(pchVersion, "Servers")) return &g_matchmaking;
@@ -1079,18 +3093,598 @@ static void* {CC} Client_GetISteamVideo({SELF}, int hSteamUser, int hSteamPipe, 
 static void* {CC} Client_GetISteamParentalSettings({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_parental; }}
 static void* {CC} Client_GetISteamNetworkingSockets({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_networking_sockets; }}
 static void* {CC} Client_GetISteamNetworkingUtils({SELF}, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_networking_utils; }}
+static void* {CC} Client_GetISteamGameSearch({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_game_search; }}
+static void* {CC} Client_GetISteamParties({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_parties; }}
+static void* {CC} Client_GetISteamRemotePlay({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_remote_play; }}
+static void {CC} Client_RunFrame({SELF}) {{ {UNUSED} dlog("ISteamClient::RunFrame called"); }}
+static UINT32 {CC} Client_GetIPCCallCount({SELF}) {{ {UNUSED} return 0; }}
+static void {CC} Client_SetWarningMessageHook({SELF}, void* pFunction) {{ {UNUSED} dlog("STUB: ISteamClient::SetWarningMessageHook"); }}
+static int {CC} Client_BShutdownIfAllPipesClosed({SELF}) {{ {UNUSED} return 0; }}
+static void* {CC} Client_GetISteamHTMLSurface({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_html_surface; }}
+static void* {CC} Client_GetISteamMusic({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_music; }}
+static void* {CC} Client_GetISteamMusicRemote({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_music_remote; }}
+static void* {CC} Client_GetISteamAppList({SELF}, int hSteamUser, int hSteamPipe, const char* pchVersion) {{ {UNUSED} return &g_app_list; }}
+static void {CC} Client_DestroyAllInterfaces({SELF}) {{ {UNUSED} }}
 
-static void* g_client_vtable[40];
+static void* g_client_vtable[80];
+static void* g_client017_vtable[80];  // SteamClient017 layout (no GetISteamGameSearch at slot 19)
+static IFace g_client017;
+
+// ==================== ISteamNetworkingSockets ====================
+// Connection handle counter
+static UINT32 g_next_conn = 1;
+static UINT32 g_next_listen = 1;
+static UINT32 g_next_poll = 1;
+
+// SteamNetworkingIdentity (simplified)
+typedef struct {{
+    int m_eType;  // 16 = SteamID
+    int m_cbSize;
+    char m_data[128];
+}} SteamNetworkingIdentity_t;
+
+// SteamNetConnectionInfo_t (simplified — 696 bytes in SDK)
+typedef struct {{
+    SteamNetworkingIdentity_t m_identityRemote;
+    int64_t m_nUserData;
+    UINT32 m_hListenSocket;
+    UINT32 m_addrRemote[32];
+    UINT32 m_idPOPRemote;
+    UINT32 m_idPOPRelay;
+    int m_eState;  // k_ESteamNetworkingConnectionState
+    int m_eEndReason;
+    char m_szEndDebug[128];
+    char m_szConnectionDescription[128];
+    int m_nFlags;
+    char _pad[256];
+}} SteamNetConnectionInfo_t;
+
+// Connection states
+#define k_ESteamNetworkingConnectionState_None 0
+#define k_ESteamNetworkingConnectionState_Connecting 1
+#define k_ESteamNetworkingConnectionState_FindingRoute 2
+#define k_ESteamNetworkingConnectionState_Connected 3
+#define k_ESteamNetworkingConnectionState_ClosedByPeer 4
+#define k_ESteamNetworkingConnectionState_ProblemDetectedLocally 5
+
+// ISteamNetworkingSockets methods (vtable order for v012)
+// 0: CreateListenSocketIP
+static UINT32 {CC} NS_CreateListenSocketIP({SELF}, void* localAddress, int nOptions, void* pOptions) {{
+    {UNUSED}
+    UINT32 h = g_next_listen++;
+    dlog("NS_CreateListenSocketIP -> %u", h);
+    return h;
+}}
+// 1: ConnectByIPAddress
+static UINT32 {CC} NS_ConnectByIPAddress({SELF}, void* address, int nOptions, void* pOptions) {{
+    {UNUSED}
+    UINT32 h = g_next_conn++;
+    dlog("NS_ConnectByIPAddress -> %u", h);
+    return h;
+}}
+// 2: CreateListenSocketP2P
+static UINT32 {CC} NS_CreateListenSocketP2P({SELF}, int nLocalVirtualPort, int nOptions, void* pOptions) {{
+    {UNUSED}
+    UINT32 h = g_next_listen++;
+    dlog("NS_CreateListenSocketP2P(port=%d) -> %u", nLocalVirtualPort, h);
+    return h;
+}}
+// 3: ConnectP2P
+static UINT32 {CC} NS_ConnectP2P({SELF}, void* identityRemote, int nRemoteVirtualPort, int nOptions, void* pOptions) {{
+    {UNUSED}
+    UINT32 h = g_next_conn++;
+    dlog("NS_ConnectP2P(port=%d) -> %u", nRemoteVirtualPort, h);
+    return h;
+}}
+// 4: AcceptConnection
+static int {CC} NS_AcceptConnection({SELF}, UINT32 hConn) {{
+    {UNUSED}
+    dlog("NS_AcceptConnection(%u)", hConn);
+    return 0; // k_EResultOK
+}}
+// 5: CloseConnection
+static int {CC} NS_CloseConnection({SELF}, UINT32 hConn, int nReason, const char* pszDebug, int bEnableLinger) {{
+    {UNUSED}
+    dlog("NS_CloseConnection(%u, reason=%d)", hConn, nReason);
+    return 1;
+}}
+// 6: CloseListenSocket
+static int {CC} NS_CloseListenSocket({SELF}, UINT32 hSocket) {{
+    {UNUSED}
+    dlog("NS_CloseListenSocket(%u)", hSocket);
+    return 1;
+}}
+// 7: SetConnectionUserData
+static int {CC} NS_SetConnectionUserData({SELF}, UINT32 hPeer, int64_t nUserData) {{
+    {UNUSED}
+    return 1;
+}}
+// 8: GetConnectionUserData
+static int64_t {CC} NS_GetConnectionUserData({SELF}, UINT32 hPeer) {{
+    {UNUSED}
+    return -1;
+}}
+// 9: SetConnectionName
+static void {CC} NS_SetConnectionName({SELF}, UINT32 hPeer, const char* pszName) {{
+    {UNUSED}
+}}
+// 10: GetConnectionName
+static int {CC} NS_GetConnectionName({SELF}, UINT32 hPeer, char* pszName, int nMaxLen) {{
+    {UNUSED}
+    if (pszName && nMaxLen > 0) pszName[0] = 0;
+    return 0;
+}}
+// 11: SendMessageToConnection
+static int {CC} NS_SendMessageToConnection({SELF}, UINT32 hConn, const void* pData, UINT32 cbData, int nSendFlags, int64_t* pOutMessageNumber) {{
+    {UNUSED}
+    if (pOutMessageNumber) *pOutMessageNumber = 0;
+    return 0; // k_EResultOK
+}}
+// 12: SendMessages
+static void {CC} NS_SendMessages({SELF}, int nMessages, void* const* pMessages, int64_t* pOutMessageNumberOrResult) {{
+    {UNUSED}
+}}
+// 13: FlushMessagesOnConnection
+static int {CC} NS_FlushMessagesOnConnection({SELF}, UINT32 hConn) {{
+    {UNUSED}
+    return 0;
+}}
+// 14: ReceiveMessagesOnConnection
+static int {CC} NS_ReceiveMessagesOnConnection({SELF}, UINT32 hConn, void** ppOutMessages, int nMaxMessages) {{
+    {UNUSED}
+    return 0;
+}}
+// 15: GetConnectionInfo
+static int {CC} NS_GetConnectionInfo({SELF}, UINT32 hConn, SteamNetConnectionInfo_t* pInfo) {{
+    {UNUSED}
+    if (pInfo) {{
+        memset(pInfo, 0, sizeof(*pInfo));
+        pInfo->m_eState = k_ESteamNetworkingConnectionState_Connected;
+    }}
+    return 1;
+}}
+// 16: GetConnectionRealTimeStatus (GetQuickConnectionStatus in older versions)
+static int {CC} NS_GetConnectionRealTimeStatus({SELF}, UINT32 hConn, void* pStatus, int nLanes, void* pLanes) {{
+    {UNUSED}
+    if (pStatus) memset(pStatus, 0, 64);
+    return 0;
+}}
+// 17: GetDetailedConnectionStatus
+static int {CC} NS_GetDetailedConnectionStatus({SELF}, UINT32 hConn, char* pszBuf, int cbBuf) {{
+    {UNUSED}
+    if (pszBuf && cbBuf > 0) pszBuf[0] = 0;
+    return 0;
+}}
+// 18: GetListenSocketAddress
+static int {CC} NS_GetListenSocketAddress({SELF}, UINT32 hSocket, void* address) {{
+    {UNUSED}
+    return 0;
+}}
+// 19: CreateSocketPair
+static int {CC} NS_CreateSocketPair({SELF}, UINT32* pOutConnection1, UINT32* pOutConnection2, int bUseNetworkLoopback, void* id1, void* id2) {{
+    {UNUSED}
+    if (pOutConnection1) *pOutConnection1 = g_next_conn++;
+    if (pOutConnection2) *pOutConnection2 = g_next_conn++;
+    return 1;
+}}
+// 20: ConfigureConnectionLanes
+static int {CC} NS_ConfigureConnectionLanes({SELF}, UINT32 hConn, int nNumLanes, void* pLanePriorities, void* pLaneWeights) {{
+    {UNUSED}
+    return 0;
+}}
+// 21: GetIdentity
+static int {CC} NS_GetIdentity({SELF}, SteamNetworkingIdentity_t* pIdentity) {{
+    {UNUSED}
+    if (pIdentity) {{
+        memset(pIdentity, 0, sizeof(*pIdentity));
+        pIdentity->m_eType = 16; // k_ESteamNetworkingIdentityType_SteamID
+        pIdentity->m_cbSize = 8;
+        memcpy(pIdentity->m_data, &g_steam_id, 8);
+    }}
+    return 1;
+}}
+// 22: InitAuthentication
+static int {CC} NS_InitAuthentication({SELF}) {{
+    {UNUSED}
+    dlog("NS_InitAuthentication -> OK");
+    return 2; // k_ESteamNetworkingAvailability_Current
+}}
+// 23: GetAuthenticationStatus
+static int {CC} NS_GetAuthenticationStatus({SELF}, void* pDetails) {{
+    {UNUSED}
+    return 2; // k_ESteamNetworkingAvailability_Current (authenticated)
+}}
+// 24: CreatePollGroup
+static UINT32 {CC} NS_CreatePollGroup({SELF}) {{
+    {UNUSED}
+    return g_next_poll++;
+}}
+// 25: DestroyPollGroup
+static int {CC} NS_DestroyPollGroup({SELF}, UINT32 hPollGroup) {{
+    {UNUSED}
+    return 1;
+}}
+// 26: SetConnectionPollGroup
+static int {CC} NS_SetConnectionPollGroup({SELF}, UINT32 hConn, UINT32 hPollGroup) {{
+    {UNUSED}
+    return 1;
+}}
+// 27: ReceiveMessagesOnPollGroup
+static int {CC} NS_ReceiveMessagesOnPollGroup({SELF}, UINT32 hPollGroup, void** ppOutMessages, int nMaxMessages) {{
+    {UNUSED}
+    return 0;
+}}
+// 28: ReceivedRelayAuthTicket
+static int {CC} NS_ReceivedRelayAuthTicket({SELF}, const void* pvTicket, int cbTicket, void* pOutParsedTicket) {{
+    {UNUSED}
+    return 0;
+}}
+// 29: FindRelayAuthTicketForServer
+static int {CC} NS_FindRelayAuthTicketForServer({SELF}, void* identityGameServer, int nRemoteVirtualPort, void* pOutParsedTicket) {{
+    {UNUSED}
+    return 0;
+}}
+// 30: ConnectToHostedDedicatedServer
+static UINT32 {CC} NS_ConnectToHostedDedicatedServer({SELF}, void* identityTarget, int nRemoteVirtualPort, int nOptions, void* pOptions) {{
+    {UNUSED}
+    return g_next_conn++;
+}}
+// 31: GetHostedDedicatedServerPort
+static UINT16 {CC} NS_GetHostedDedicatedServerPort({SELF}) {{
+    {UNUSED}
+    return 0;
+}}
+// 32: GetHostedDedicatedServerPOPID
+static UINT32 {CC} NS_GetHostedDedicatedServerPOPID({SELF}) {{
+    {UNUSED}
+    return 0;
+}}
+// 33: GetHostedDedicatedServerAddress
+static int {CC} NS_GetHostedDedicatedServerAddress({SELF}, void* pRouting) {{
+    {UNUSED}
+    return 0;
+}}
+// 34: CreateHostedDedicatedServerListenSocket
+static UINT32 {CC} NS_CreateHostedDedicatedServerListenSocket({SELF}, int nLocalVirtualPort, int nOptions, void* pOptions) {{
+    {UNUSED}
+    return g_next_listen++;
+}}
+// 35: GetGameCoordinatorServerLogin
+static int {CC} NS_GetGameCoordinatorServerLogin({SELF}, void* pLoginInfo, int* pcbSignedBlob, void* pBlob) {{
+    {UNUSED}
+    return 0;
+}}
+// 36: ConnectP2PCustomSignaling
+static UINT32 {CC} NS_ConnectP2PCustomSignaling({SELF}, void* pSignaling, void* pPeerIdentity, int nRemoteVirtualPort, int nOptions, void* pOptions) {{
+    {UNUSED}
+    return g_next_conn++;
+}}
+// 37: ReceivedP2PCustomSignal
+static int {CC} NS_ReceivedP2PCustomSignal({SELF}, const void* pMsg, int cbMsg, void* pContext) {{
+    {UNUSED}
+    return 0;
+}}
+// 38: GetCertificateRequest
+static int {CC} NS_GetCertificateRequest({SELF}, int* pcbBlob, void* pBlob, void* errMsg) {{
+    {UNUSED}
+    return 0;
+}}
+// 39: SetCertificate
+static int {CC} NS_SetCertificate({SELF}, const void* pCertificate, int cbCertificate, void* errMsg) {{
+    {UNUSED}
+    return 0;
+}}
+// 40: ResetIdentity
+static void {CC} NS_ResetIdentity({SELF}, void* pIdentity) {{
+    {UNUSED}
+}}
+// 41: RunCallbacks
+static void {CC} NS_RunCallbacks({SELF}) {{
+    {UNUSED}
+}}
+// 42: BeginAsyncRequestFakeIP
+static int {CC} NS_BeginAsyncRequestFakeIP({SELF}, int nNumPorts) {{
+    {UNUSED}
+    return 0;
+}}
+// 43: GetFakeIP
+static void {CC} NS_GetFakeIP({SELF}, int idxFirstPort, void* pInfo) {{
+    {UNUSED}
+    if (pInfo) memset(pInfo, 0, 32);
+}}
+// 44: CreateListenSocketP2PFakeIP
+static UINT32 {CC} NS_CreateListenSocketP2PFakeIP({SELF}, int idxFakePort, int nOptions, void* pOptions) {{
+    {UNUSED}
+    return g_next_listen++;
+}}
+// 45: GetRemoteFakeIPForConnection
+static int {CC} NS_GetRemoteFakeIPForConnection({SELF}, UINT32 hConn, void* pOutAddr) {{
+    {UNUSED}
+    return 0;
+}}
+// 46: CreateFakeUDPPort (for FakeIP)
+static void* {CC} NS_CreateFakeUDPPort({SELF}, int idxFakeServerPort) {{
+    {UNUSED}
+    return NULL;
+}}
+
+static void* g_ns_vtable[80];
+
+// ==================== ISteamNetworkingUtils ====================
+// 0: AllocateMessage
+static void* {CC} NU_AllocateMessage({SELF}, int cbAllocateBuffer) {{
+    {UNUSED}
+    // Allocate a SteamNetworkingMessage_t-like struct
+    // The game expects at least: m_pData, m_cbSize, m_conn, m_identityPeer, m_nFlags, m_pfnRelease
+    void* msg = calloc(1, 256 + (cbAllocateBuffer > 0 ? cbAllocateBuffer : 0));
+    if (msg && cbAllocateBuffer > 0) {{
+        // m_pData at offset 8 points to buffer area
+        void* buf = (char*)msg + 256;
+        memcpy((char*)msg + 8, &buf, sizeof(void*));
+        // m_cbSize at offset 16
+        memcpy((char*)msg + 16, &cbAllocateBuffer, 4);
+    }}
+    return msg;
+}}
+// SteamRelayNetworkStatus_t callback (k_iSteamNetworkingUtilsCallbacks + 1 = 1281)
+#define k_SteamRelayNetworkStatus_t_id 1281
+typedef struct {{
+    int m_eAvail;          // ESteamNetworkingAvailability = 2 (Current)
+    int m_bPingMeasurementInProgress;
+    int m_eAvailNetworkConfig;
+    int m_eAvailAnyRelay;
+    char m_debugMsg[256];
+}} SteamRelayNetworkStatus_t;
+
+static int g_relay_status_sent = 0;
+
+static void queue_relay_status_callback(void) {{
+    if (g_relay_status_sent) return;
+    g_relay_status_sent = 1;
+    SteamRelayNetworkStatus_t status;
+    memset(&status, 0, sizeof(status));
+    status.m_eAvail = 2;              // k_ESteamNetworkingAvailability_Current
+    status.m_eAvailNetworkConfig = 2;  // Current
+    status.m_eAvailAnyRelay = 2;       // Current
+    strncpy(status.m_debugMsg, "OK", sizeof(status.m_debugMsg));
+    queue_callback(k_SteamRelayNetworkStatus_t_id, &status, sizeof(status));
+    dlog("Queued SteamRelayNetworkStatus_t callback (avail=Current)");
+}}
+
+// 1: InitRelayNetworkAccess
+static void {CC} NU_InitRelayNetworkAccess({SELF}) {{
+    {UNUSED}
+    dlog("NU_InitRelayNetworkAccess");
+    queue_relay_status_callback();
+}}
+// 2: GetRelayNetworkStatus
+static int {CC} NU_GetRelayNetworkStatus({SELF}, void* pDetails) {{
+    {UNUSED}
+    // Return k_ESteamNetworkingAvailability_Current (2) = relay network ready
+    if (pDetails) memset(pDetails, 0, 512);
+    return 2;
+}}
+// 3: GetLocalPingLocation
+static float {CC} NU_GetLocalPingLocation({SELF}, void* result) {{
+    {UNUSED}
+    if (result) memset(result, 0, 512);
+    return -1.0f;
+}}
+// 4: EstimatePingTimeBetweenTwoLocations
+static int {CC} NU_EstimatePingTimeBetweenTwoLocations({SELF}, void* location1, void* location2) {{
+    {UNUSED}
+    return -1;
+}}
+// 5: EstimatePingTimeFromLocalHost
+static int {CC} NU_EstimatePingTimeFromLocalHost({SELF}, void* remoteLocation) {{
+    {UNUSED}
+    return -1;
+}}
+// 6: ConvertPingLocationToString
+static void {CC} NU_ConvertPingLocationToString({SELF}, void* location, char* pszBuf, int cchBufSize) {{
+    {UNUSED}
+    if (pszBuf && cchBufSize > 0) pszBuf[0] = 0;
+}}
+// 7: ParsePingLocationString
+static int {CC} NU_ParsePingLocationString({SELF}, const char* pszString, void* result) {{
+    {UNUSED}
+    return 0;
+}}
+// 8: CheckPingDataUpToDate
+static int {CC} NU_CheckPingDataUpToDate({SELF}, float flMaxAgeSeconds) {{
+    {UNUSED}
+    return 1;
+}}
+// 9: GetPingToDataCenter
+static int {CC} NU_GetPingToDataCenter({SELF}, UINT32 popID, void* pViaRelayPoP) {{
+    {UNUSED}
+    return -1;
+}}
+// 10: GetDirectPingToPOP
+static int {CC} NU_GetDirectPingToPOP({SELF}, UINT32 popID) {{
+    {UNUSED}
+    return -1;
+}}
+// 11: GetPOPCount
+static int {CC} NU_GetPOPCount({SELF}) {{
+    {UNUSED}
+    return 0;
+}}
+// 12: GetPOPList
+static int {CC} NU_GetPOPList({SELF}, UINT32* list, int nListSz) {{
+    {UNUSED}
+    return 0;
+}}
+// 13: GetLocalTimestamp
+static int64_t {CC} NU_GetLocalTimestamp({SELF}) {{
+    {UNUSED}
+    LARGE_INTEGER freq, counter;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&counter);
+    return (int64_t)((double)counter.QuadPart / (double)freq.QuadPart * 1000000.0);
+}}
+// 14: SetDebugOutputFunction
+static void {CC} NU_SetDebugOutputFunction({SELF}, int eDetailLevel, void* pfnFunc) {{
+    {UNUSED}
+    dlog("NU_SetDebugOutputFunction(level=%d)", eDetailLevel);
+}}
+// 15: IsFakeIPv4
+static int {CC} NU_IsFakeIPv4({SELF}, UINT32 nIPv4) {{
+    {UNUSED}
+    return 0;
+}}
+// 16: GetIPv4FakeIPType
+static int {CC} NU_GetIPv4FakeIPType({SELF}, UINT32 nIPv4) {{
+    {UNUSED}
+    return 0;
+}}
+// 17: GetRealIdentityForFakeIP
+static int {CC} NU_GetRealIdentityForFakeIP({SELF}, void* fakeIP, void* pOutRealIdentity) {{
+    {UNUSED}
+    return 0;
+}}
+// 18-25: Config value functions
+static int {CC} NU_SetConfigValue({SELF}, int eValue, int eScopeType, intptr_t scopeObj, int eDataType, const void* pArg) {{
+    {UNUSED}
+    return 1;
+}}
+static int {CC} NU_GetConfigValue({SELF}, int eValue, int eScopeType, intptr_t scopeObj, int* pOutDataType, void* pResult, size_t* cbResult) {{
+    {UNUSED}
+    return -3; // k_ESteamNetworkingGetConfigValue_BufferTooSmall
+}}
+static const char* {CC} NU_GetConfigValueInfo({SELF}, int eValue, int* pOutDataType, int* pOutScope) {{
+    {UNUSED}
+    return "";
+}}
+static int {CC} NU_IterateGenericEditableConfigValues({SELF}, int eCurrent, int bEnumerateDevVars) {{
+    {UNUSED}
+    return -1; // end
+}}
+// SetGlobalConfigValue variants
+static int {CC} NU_SetGlobalConfigValueInt32({SELF}, int eValue, int val) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetGlobalConfigValueFloat({SELF}, int eValue, float val) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetGlobalConfigValueString({SELF}, int eValue, const char* val) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetGlobalConfigValuePtr({SELF}, int eValue, void* val) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetConnectionConfigValueInt32({SELF}, UINT32 hConn, int eValue, int val) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetConnectionConfigValueFloat({SELF}, UINT32 hConn, int eValue, float val) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetConnectionConfigValueString({SELF}, UINT32 hConn, int eValue, const char* val) {{ {UNUSED} return 1; }}
+// SetGlobalCallback variants
+static int {CC} NU_SetGlobalCallback_ConnectionStatus({SELF}, void* fn) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetGlobalCallback_AuthStatus({SELF}, void* fn) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetGlobalCallback_RelayStatus({SELF}, void* fn) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetGlobalCallback_MessagesRequest({SELF}, void* fn) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetGlobalCallback_MessagesFailed({SELF}, void* fn) {{ {UNUSED} return 1; }}
+static int {CC} NU_SetGlobalCallback_FakeIPResult({SELF}, void* fn) {{ {UNUSED} return 1; }}
+// SteamNetworkingIPAddr/Identity helpers
+static int {CC} NU_SteamNetworkingIPAddr_ParseString({SELF}, void* pAddr, const char* pszStr) {{ {UNUSED} return 0; }}
+static void {CC} NU_SteamNetworkingIPAddr_ToString({SELF}, void* addr, char* buf, size_t cbBuf, int bWithPort) {{ {UNUSED} if (buf && cbBuf) buf[0] = 0; }}
+static int {CC} NU_SteamNetworkingIPAddr_GetFakeIPType({SELF}, void* addr) {{ {UNUSED} return 0; }}
+static int {CC} NU_SteamNetworkingIdentity_ParseString({SELF}, void* pIdentity, const char* pszStr) {{ {UNUSED} return 0; }}
+static void {CC} NU_SteamNetworkingIdentity_ToString({SELF}, void* identity, char* buf, size_t cbBuf) {{ {UNUSED} if (buf && cbBuf) buf[0] = 0; }}
+// SetConfigValueStruct
+static void {CC} NU_SetConfigValueStruct({SELF}, void* opt, int eScopeType, intptr_t scopeObj) {{ {UNUSED} }}
+
+static void* g_nu_vtable[80];
+
+// ==================== ISteamNetworkingMessages ====================
+static IFace g_networking_messages;
+
+// 0: SendMessageToUser — forward to valve DLL if available
+static int {CC} NM_SendMessageToUser({SELF}, void* identityRemote, const void* pubData, UINT32 cubData, int nSendFlags, int nRemoteChannel) {{
+    {UNUSED}
+    if (g_valve_nm_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, void*, const void*, UINT32, int, int);
+        void** vt = *(void***)g_valve_nm_iface;
+        if (vt && vt[0]) return ((pfn_t)vt[0])(g_valve_nm_iface, {"" if is_x64 else "NULL, "}identityRemote, pubData, cubData, nSendFlags, nRemoteChannel);
+    }}
+    return 0;
+}}
+// 1: ReceiveMessagesOnChannel
+static int {CC} NM_ReceiveMessagesOnChannel({SELF}, int nLocalChannel, void** ppOutMessages, int nMaxMessages) {{
+    {UNUSED}
+    if (g_valve_nm_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, int, void**, int);
+        void** vt = *(void***)g_valve_nm_iface;
+        if (vt && vt[1]) return ((pfn_t)vt[1])(g_valve_nm_iface, {"" if is_x64 else "NULL, "}nLocalChannel, ppOutMessages, nMaxMessages);
+    }}
+    return 0;
+}}
+// 2: AcceptSessionWithUser
+static int {CC} NM_AcceptSessionWithUser({SELF}, void* identityRemote) {{
+    {UNUSED}
+    if (g_valve_nm_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, void*);
+        void** vt = *(void***)g_valve_nm_iface;
+        if (vt && vt[2]) return ((pfn_t)vt[2])(g_valve_nm_iface, {"" if is_x64 else "NULL, "}identityRemote);
+    }}
+    return 1;
+}}
+// 3: CloseSessionWithUser
+static int {CC} NM_CloseSessionWithUser({SELF}, void* identityRemote) {{
+    {UNUSED}
+    if (g_valve_nm_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, void*);
+        void** vt = *(void***)g_valve_nm_iface;
+        if (vt && vt[3]) return ((pfn_t)vt[3])(g_valve_nm_iface, {"" if is_x64 else "NULL, "}identityRemote);
+    }}
+    return 1;
+}}
+// 4: CloseChannelWithUser
+static int {CC} NM_CloseChannelWithUser({SELF}, void* identityRemote, int nLocalChannel) {{
+    {UNUSED}
+    if (g_valve_nm_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, void*, int);
+        void** vt = *(void***)g_valve_nm_iface;
+        if (vt && vt[4]) return ((pfn_t)vt[4])(g_valve_nm_iface, {"" if is_x64 else "NULL, "}identityRemote, nLocalChannel);
+    }}
+    return 1;
+}}
+// 5: GetSessionConnectionInfo
+static int {CC} NM_GetSessionConnectionInfo({SELF}, void* identityRemote, void* pConnectionInfo, void* pQuickStatus) {{
+    {UNUSED}
+    if (g_valve_nm_iface) {{
+        typedef int ({CC} *pfn_t)({SELF}, void*, void*, void*);
+        void** vt = *(void***)g_valve_nm_iface;
+        if (vt && vt[5]) return ((pfn_t)vt[5])(g_valve_nm_iface, {"" if is_x64 else "NULL, "}identityRemote, pConnectionInfo, pQuickStatus);
+    }}
+    return 0;
+}}
+
+static void* g_nm_vtable[80];
 
 // ==================== ISteamAppTicket ====================
 static UINT32 {CC} AppTicket_GetAppOwnershipTicketData({SELF}, UINT32 nAppID, void* pvBuffer, UINT32 cbBufferLength, UINT32* piAppId, UINT32* piSteamId, UINT32* piSignature, UINT32* pcbSignature) {{
     {UNUSED}
     dlog("GetAppOwnershipTicketData(appID=%u, bufLen=%u)", nAppID, cbBufferLength);
-    if (piAppId) *piAppId = g_app_id;
-    if (piSteamId) *piSteamId = (UINT32)(g_steam_id & 0xFFFFFFFF);
+    // Build a minimal ownership ticket
+    UINT32 ticket_size = 128;
+    if (pvBuffer && cbBufferLength >= ticket_size) {{
+        unsigned char* p = (unsigned char*)pvBuffer;
+        memset(p, 0, ticket_size);
+        // Ticket header
+        *(UINT32*)(p + 0) = ticket_size - 4;  // length after this field
+        *(UINT32*)(p + 4) = g_real_app_id;     // AppID
+        *(uint64_t*)(p + 8) = g_steam_id;      // SteamID
+        *(UINT32*)(p + 16) = (UINT32)time(NULL); // Timestamp
+        *(UINT32*)(p + 20) = ticket_size;       // Ticket length
+        // Ownership flags
+        *(UINT32*)(p + 24) = 0x05;             // Owns app
+        *(UINT32*)(p + 28) = g_real_app_id;    // AppID again
+        // Signature (64 bytes of random)
+        UINT32 sig_offset = 64;
+        for (int i = 0; i < 64; i++) p[sig_offset + i] = (unsigned char)(rand() & 0xFF);
+        if (piAppId) *piAppId = 4;              // offset to AppID
+        if (piSteamId) *piSteamId = 8;          // offset to SteamID
+        if (piSignature) *piSignature = sig_offset;
+        if (pcbSignature) *pcbSignature = 64;
+        dlog("  Built ownership ticket: appId=%u, steamId=%llu, sigOff=%u", g_real_app_id, g_steam_id, sig_offset);
+        return ticket_size;
+    }}
+    if (piAppId) *piAppId = 0;
+    if (piSteamId) *piSteamId = 0;
     if (piSignature) *piSignature = 0;
     if (pcbSignature) *pcbSignature = 0;
-    return 0;
+    return ticket_size; // return required size even if buffer too small
 }}
 
 static void* g_appticket_vtable[4];
@@ -1112,37 +3706,39 @@ static void init_vtables(void) {{
     memcpy(g_client_vtable, g_default_vtable, sizeof(g_default_vtable));
     memcpy(g_appticket_vtable, g_default_vtable, 4 * sizeof(void*));
 
-    // ISteamUser
+    // ISteamUser (v023 vtable layout — deprecated methods keep their slots)
     g_user_vtable[0] = User_GetHSteamUser;
     g_user_vtable[1] = User_BLoggedOn;
     g_user_vtable[2] = User_GetSteamID;
-    g_user_vtable[3] = User_TrackAppUsageEvent;
-    g_user_vtable[4] = User_GetUserDataFolder;
-    g_user_vtable[5] = User_StartVoiceRecording;
-    g_user_vtable[6] = User_StopVoiceRecording;
-    g_user_vtable[7] = User_GetAvailableVoice;
-    g_user_vtable[8] = User_GetVoice;
-    g_user_vtable[9] = User_DecompressVoice;
-    g_user_vtable[10] = User_GetVoiceOptimalSampleRate;
-    g_user_vtable[11] = User_GetAuthSessionTicket;
-    g_user_vtable[12] = User_BeginAuthSession;
-    g_user_vtable[13] = User_EndAuthSession;
-    g_user_vtable[14] = User_CancelAuthTicket;
-    g_user_vtable[15] = User_UserHasLicenseForApp;
-    g_user_vtable[16] = User_BIsBehindNAT;
-    g_user_vtable[17] = User_AdvertiseGame;
-    g_user_vtable[18] = User_RequestEncryptedAppTicket;
-    g_user_vtable[19] = User_GetEncryptedAppTicket;
-    g_user_vtable[20] = User_GetGameBadgeLevel;
-    g_user_vtable[21] = User_GetPlayerSteamLevel;
-    g_user_vtable[22] = User_RequestStoreURL;
-    g_user_vtable[23] = User_BIsPhoneVerified;
-    g_user_vtable[24] = User_BIsTwoFactorEnabled;
-    g_user_vtable[25] = User_BIsPhoneIdentifying;
-    g_user_vtable[26] = User_BIsPhoneRequiringVerification;
-    g_user_vtable[27] = User_GetMarketEligibility;
-    g_user_vtable[28] = User_GetDurationControl;
-    g_user_vtable[29] = User_BSetDurationControlOnlineState;
+    g_user_vtable[3] = User_InitiateGameConnection_DEPRECATED;
+    g_user_vtable[4] = User_TerminateGameConnection_DEPRECATED;
+    g_user_vtable[5] = User_TrackAppUsageEvent;
+    g_user_vtable[6] = User_GetUserDataFolder;
+    g_user_vtable[7] = User_StartVoiceRecording;
+    g_user_vtable[8] = User_StopVoiceRecording;
+    g_user_vtable[9] = User_GetAvailableVoice;
+    g_user_vtable[10] = User_GetVoice;
+    g_user_vtable[11] = User_DecompressVoice;
+    g_user_vtable[12] = User_GetVoiceOptimalSampleRate;
+    g_user_vtable[13] = User_GetAuthSessionTicket;
+    g_user_vtable[14] = User_BeginAuthSession;
+    g_user_vtable[15] = User_EndAuthSession;
+    g_user_vtable[16] = User_CancelAuthTicket;
+    g_user_vtable[17] = User_UserHasLicenseForApp;
+    g_user_vtable[18] = User_BIsBehindNAT;
+    g_user_vtable[19] = User_AdvertiseGame;
+    g_user_vtable[20] = User_RequestEncryptedAppTicket;
+    g_user_vtable[21] = User_GetEncryptedAppTicket;
+    g_user_vtable[22] = User_GetGameBadgeLevel;
+    g_user_vtable[23] = User_GetPlayerSteamLevel;
+    g_user_vtable[24] = User_RequestStoreURL;
+    g_user_vtable[25] = User_BIsPhoneVerified;
+    g_user_vtable[26] = User_BIsTwoFactorEnabled;
+    g_user_vtable[27] = User_BIsPhoneIdentifying;
+    g_user_vtable[28] = User_BIsPhoneRequiringVerification;
+    g_user_vtable[29] = User_GetMarketEligibility;
+    g_user_vtable[30] = User_GetDurationControl;
+    g_user_vtable[31] = User_BSetDurationControlOnlineState;
 
     // ISteamFriends
     g_friends_vtable[0] = Friends_GetPersonaName;
@@ -1168,24 +3764,58 @@ static void init_vtables(void) {{
     g_friends_vtable[20] = Friends_GetClanName;
     g_friends_vtable[21] = Friends_GetClanTag;
     g_friends_vtable[22] = Friends_GetClanActivityCounts;
-    // 23-26: more clan stuff (stubbed via default)
-    g_friends_vtable[27] = Friends_ActivateGameOverlay;
-    g_friends_vtable[28] = Friends_ActivateGameOverlayToUser;
-    g_friends_vtable[29] = Friends_ActivateGameOverlayToWebPage;
-    g_friends_vtable[30] = Friends_ActivateGameOverlayToStore;
-    g_friends_vtable[31] = Friends_SetPlayedWith;
-    g_friends_vtable[32] = Friends_ActivateGameOverlayInviteDialog;
-    g_friends_vtable[33] = Friends_GetSmallFriendAvatar;
-    g_friends_vtable[34] = Friends_GetMediumFriendAvatar;
-    g_friends_vtable[35] = Friends_GetLargeFriendAvatar;
-    // Rich presence
-    g_friends_vtable[39] = Friends_SetRichPresence;
-    g_friends_vtable[40] = Friends_ClearRichPresence;
-    g_friends_vtable[41] = Friends_GetFriendRichPresence;
-    g_friends_vtable[42] = Friends_GetFriendRichPresenceKeyCount;
-    g_friends_vtable[43] = Friends_GetFriendRichPresenceKeyByIndex;
-    g_friends_vtable[44] = Friends_RequestFriendRichPresence;
-    g_friends_vtable[45] = Friends_InviteUserToGame;
+    g_friends_vtable[23] = Friends_DownloadClanActivityCounts;
+    g_friends_vtable[24] = Friends_GetFriendCountFromSource;
+    g_friends_vtable[25] = Friends_GetFriendFromSourceByIndex;
+    g_friends_vtable[26] = Friends_IsUserInSource;
+    g_friends_vtable[27] = Friends_SetInGameVoiceSpeaking;
+    g_friends_vtable[28] = Friends_ActivateGameOverlay;
+    g_friends_vtable[29] = Friends_ActivateGameOverlayToUser;
+    g_friends_vtable[30] = Friends_ActivateGameOverlayToWebPage;
+    g_friends_vtable[31] = Friends_ActivateGameOverlayToStore;
+    g_friends_vtable[32] = Friends_SetPlayedWith;
+    g_friends_vtable[33] = Friends_ActivateGameOverlayInviteDialog;
+    g_friends_vtable[34] = Friends_GetSmallFriendAvatar;
+    g_friends_vtable[35] = Friends_GetMediumFriendAvatar;
+    g_friends_vtable[36] = Friends_GetLargeFriendAvatar;
+    g_friends_vtable[37] = Friends_RequestUserInformation;
+    g_friends_vtable[38] = Friends_RequestClanOfficerList;
+    g_friends_vtable[39] = Friends_GetClanOwner;
+    g_friends_vtable[40] = Friends_GetClanOfficerCount;
+    g_friends_vtable[41] = Friends_GetClanOfficerByIndex;
+    g_friends_vtable[42] = Friends_GetUserRestrictions;
+    g_friends_vtable[43] = Friends_SetRichPresence;
+    g_friends_vtable[44] = Friends_ClearRichPresence;
+    g_friends_vtable[45] = Friends_GetFriendRichPresence;
+    g_friends_vtable[46] = Friends_GetFriendRichPresenceKeyCount;
+    g_friends_vtable[47] = Friends_GetFriendRichPresenceKeyByIndex;
+    g_friends_vtable[48] = Friends_RequestFriendRichPresence;
+    g_friends_vtable[49] = Friends_InviteUserToGame;
+    g_friends_vtable[50] = Friends_GetCoplayFriendCount;
+    g_friends_vtable[51] = Friends_GetCoplayFriend;
+    g_friends_vtable[52] = Friends_GetFriendCoplayTime;
+    g_friends_vtable[53] = Friends_GetFriendCoplayGame;
+    g_friends_vtable[54] = Friends_JoinClanChatRoom;
+    g_friends_vtable[55] = Friends_LeaveClanChatRoom;
+    g_friends_vtable[56] = Friends_GetClanChatMemberCount;
+    g_friends_vtable[57] = Friends_GetChatMemberByIndex;
+    g_friends_vtable[58] = Friends_SendClanChatMessage;
+    g_friends_vtable[59] = Friends_GetClanChatMessage;
+    g_friends_vtable[60] = Friends_IsClanChatAdmin;
+    g_friends_vtable[61] = Friends_IsClanChatWindowOpenInSteam;
+    g_friends_vtable[62] = Friends_OpenClanChatWindowInSteam;
+    g_friends_vtable[63] = Friends_CloseClanChatWindowInSteam;
+    g_friends_vtable[64] = Friends_SetListenForFriendsMessages;
+    g_friends_vtable[65] = Friends_ReplyToFriendMessage;
+    g_friends_vtable[66] = Friends_GetFriendMessage;
+    g_friends_vtable[67] = Friends_GetFollowerCount;
+    g_friends_vtable[68] = Friends_IsFollowing;
+    g_friends_vtable[69] = Friends_EnumerateFollowingList;
+    g_friends_vtable[70] = Friends_IsClanPublic;
+    g_friends_vtable[71] = Friends_IsClanOfficialGameGroup;
+    g_friends_vtable[72] = Friends_GetNumChatsWithUnreadPriorityMessages;
+    g_friends_vtable[73] = Friends_ActivateGameOverlayRemotePlayTogetherInviteDialog;
+    g_friends_vtable[74] = Friends_RegisterProtocolInOverlayBrowser;
 
     // ISteamApps
     g_apps_vtable[0] = Apps_BIsSubscribed;
@@ -1316,6 +3946,18 @@ static void init_vtables(void) {{
     g_ustats_vtable[13] = UStats_IndicateAchievementProgress;
     g_ustats_vtable[14] = UStats_GetNumAchievements;
     g_ustats_vtable[15] = UStats_GetAchievementName;
+    // Leaderboard vtable slots (SteamUserStats012 layout)
+    g_ustats_vtable[16] = UStats_FindOrCreateLeaderboard;
+    g_ustats_vtable[17] = UStats_FindLeaderboard;
+    g_ustats_vtable[18] = UStats_GetLeaderboardName;
+    g_ustats_vtable[19] = UStats_GetLeaderboardEntryCount;
+    g_ustats_vtable[20] = UStats_GetLeaderboardSortMethod;
+    g_ustats_vtable[21] = UStats_GetLeaderboardDisplayType;
+    g_ustats_vtable[22] = UStats_DownloadLeaderboardEntries;
+    g_ustats_vtable[23] = UStats_DownloadLeaderboardEntriesForUsers;
+    g_ustats_vtable[24] = UStats_UploadLeaderboardScore;
+    g_ustats_vtable[25] = UStats_AttachLeaderboardUGC;
+    g_ustats_vtable[26] = UStats_GetDownloadedLeaderboardEntry;
 
     // ISteamNetworking
     g_net_vtable[0] = Net_SendP2PPacket;
@@ -1365,14 +4007,163 @@ static void init_vtables(void) {{
     g_inv_vtable[8] = Inv_SerializeResult;
     g_inv_vtable[9] = Inv_DeserializeResult;
 
-    // ISteamUGC
-    g_ugc_vtable[0] = UGC_CreateQueryUserUGCRequest;
-    g_ugc_vtable[7] = UGC_SendQueryUGCRequest;
-    g_ugc_vtable[8] = UGC_GetQueryUGCResult;
-    g_ugc_vtable[14] = UGC_ReleaseQueryUGCRequest;
-    // GetNumSubscribedItems, GetSubscribedItems, GetItemState at higher slots
+    // ISteamHTTP
+    memcpy(g_http_vtable, g_default_vtable, sizeof(g_http_vtable));
+    g_http_vtable[0] = HTTP_CreateHTTPRequest;
+    g_http_vtable[1] = HTTP_SetHTTPRequestContextValue;
+    g_http_vtable[2] = HTTP_SetHTTPRequestNetworkActivityTimeout;
+    g_http_vtable[3] = HTTP_SetHTTPRequestHeaderValue;
+    g_http_vtable[4] = HTTP_SetHTTPRequestGetOrPostParameter;
+    g_http_vtable[5] = HTTP_SendHTTPRequest;
+    g_http_vtable[6] = HTTP_SendHTTPRequestAndStreamResponse;
+    g_http_vtable[7] = HTTP_DeferHTTPRequest;
+    g_http_vtable[8] = HTTP_PrioritizeHTTPRequest;
+    g_http_vtable[9] = HTTP_GetHTTPResponseHeaderSize;
+    g_http_vtable[10] = HTTP_GetHTTPResponseHeaderValue;
+    g_http_vtable[11] = HTTP_GetHTTPResponseBodySize;
+    g_http_vtable[12] = HTTP_GetHTTPResponseBodyData;
+    g_http_vtable[13] = HTTP_GetHTTPStreamingResponseBodyData;
+    g_http_vtable[14] = HTTP_ReleaseHTTPRequest;
+    g_http_vtable[15] = HTTP_GetHTTPDownloadProgressPct;
+    g_http_vtable[16] = HTTP_SetHTTPRequestRawPostBody;
+    g_http_vtable[17] = HTTP_CreateCookieContainer;
+    g_http_vtable[18] = HTTP_ReleaseCookieContainer;
+    g_http_vtable[19] = HTTP_SetCookie;
+    g_http_vtable[20] = HTTP_SetHTTPRequestCookieContainer;
+    g_http_vtable[21] = HTTP_SetHTTPRequestUserAgentInfo;
+    g_http_vtable[22] = HTTP_SetHTTPRequestRequiresVerifiedCertificate;
+    g_http_vtable[23] = HTTP_SetHTTPRequestAbsoluteTimeoutMS;
 
-    // ISteamGameServer
+    // ISteamInput
+    memcpy(g_input_vtable, g_default_vtable, sizeof(g_input_vtable));
+    g_input_vtable[0] = Input_Init;
+    g_input_vtable[1] = Input_Shutdown;
+    g_input_vtable[2] = Input_SetInputActionManifestFilePath;
+    g_input_vtable[3] = Input_RunFrame;
+    g_input_vtable[4] = Input_BWaitForData;
+    g_input_vtable[5] = Input_BNewDataAvailable;
+    g_input_vtable[6] = Input_GetConnectedControllers;
+    g_input_vtable[7] = Input_EnableDeviceCallbacks;
+    g_input_vtable[9] = Input_GetActionSetHandle;
+    g_input_vtable[10] = Input_ActivateActionSet;
+    g_input_vtable[11] = Input_GetCurrentActionSet;
+    g_input_vtable[12] = Input_ActivateActionSetLayer;
+    g_input_vtable[13] = Input_DeactivateActionSetLayer;
+    g_input_vtable[14] = Input_DeactivateAllActionSetLayers;
+    g_input_vtable[16] = Input_GetDigitalActionHandle;
+    g_input_vtable[17] = Input_GetDigitalActionData;
+    g_input_vtable[18] = Input_GetDigitalActionOrigins;
+    g_input_vtable[19] = Input_GetStringForDigitalActionName;
+    g_input_vtable[20] = Input_GetAnalogActionHandle;
+    g_input_vtable[21] = Input_GetAnalogActionData;
+    g_input_vtable[22] = Input_GetAnalogActionOrigins;
+    g_input_vtable[25] = Input_GetStringForActionOrigin;
+    g_input_vtable[26] = Input_GetGlyphForActionOrigin_Legacy;
+    g_input_vtable[27] = Input_StopAnalogActionMomentum;
+    g_input_vtable[28] = Input_GetInputTypeForHandle;
+    g_input_vtable[31] = Input_TriggerVibration;
+    g_input_vtable[32] = Input_TriggerVibrationExtended;
+    g_input_vtable[33] = Input_Legacy_TriggerHapticPulse;
+    g_input_vtable[34] = Input_Legacy_TriggerRepeatedHapticPulse;
+    g_input_vtable[36] = Input_ShowBindingPanel;
+    g_input_vtable[37] = Input_GetDeviceBindingRevision;
+    g_input_vtable[38] = Input_GetRemotePlaySessionID;
+    g_input_vtable[39] = Input_GetSessionInputConfigurationSettings;
+
+    // ISteamUGC: Use our vtable, forward ALL unhandled calls to valve DLL
+    // This ensures correct slot numbering (v016 layout) while getting valve callback infrastructure
+    if (g_valve_ugc_iface) {{
+        // Copy valve's vtable as base — but we need to find the right vtable version
+        // Since valve export might be v018, we use our v016 layout and forward selectively
+        dlog("UGC: valve interface at %p, using our v016 vtable with forwarding", g_valve_ugc_iface);
+    }}
+    g_ugc_vtable[0] = UGC_CreateQueryUserUGCRequest;
+    g_ugc_vtable[1] = UGC_CreateQueryAllUGCRequest;
+    g_ugc_vtable[2] = UGC_CreateQueryAllUGCRequest;
+    g_ugc_vtable[3] = UGC_CreateQueryUGCDetailsRequest;
+    g_ugc_vtable[4] = UGC_SendQueryUGCRequest;
+    g_ugc_vtable[5] = UGC_GetQueryUGCResult;
+    g_ugc_vtable[6] = UGC_GetQueryUGCNumTags;
+    g_ugc_vtable[19] = UGC_ReleaseQueryUGCRequest;
+    g_ugc_vtable[66] = UGC_SubscribeItem;
+    g_ugc_vtable[67] = UGC_UnsubscribeItem;
+    g_ugc_vtable[68] = UGC_GetNumSubscribedItems;
+    g_ugc_vtable[69] = UGC_GetSubscribedItems;
+    g_ugc_vtable[70] = UGC_GetItemState;
+    g_ugc_vtable[71] = UGC_GetItemInstallInfo;
+    g_ugc_vtable[72] = UGC_GetItemDownloadInfo;
+    g_ugc_vtable[73] = UGC_DownloadItem;
+    g_ugc_vtable[74] = UGC_BInitWorkshopForGameServer;
+    #undef UGC_FILL
+
+    // ISteamScreenshots
+    memcpy(g_ss_vtable, g_default_vtable, sizeof(g_ss_vtable));
+    g_ss_vtable[0] = SS_WriteScreenshot;
+    g_ss_vtable[1] = SS_AddScreenshotToLibrary;
+    g_ss_vtable[2] = SS_TriggerScreenshot;
+    g_ss_vtable[3] = SS_HookScreenshots;
+    g_ss_vtable[4] = SS_SetLocation;
+    g_ss_vtable[5] = SS_TagUser;
+    g_ss_vtable[6] = SS_TagPublishedFile;
+    g_ss_vtable[7] = SS_IsScreenshotsHooked;
+    g_ss_vtable[8] = SS_AddVRScreenshotToLibrary;
+
+    // ISteamRemotePlay
+    memcpy(g_rp_vtable, g_default_vtable, sizeof(g_rp_vtable));
+    g_rp_vtable[0] = RP_GetSessionCount;
+    g_rp_vtable[1] = RP_GetSessionID;
+    g_rp_vtable[2] = RP_GetSessionSteamID;
+    g_rp_vtable[3] = RP_GetSessionClientName;
+    g_rp_vtable[4] = RP_GetSessionClientFormFactor;
+    g_rp_vtable[5] = RP_BGetSessionClientResolution;
+    g_rp_vtable[6] = RP_BSendRemotePlayTogetherInvite;
+    g_rp_vtable[7] = RP_BStartRemotePlayTogether;
+
+    // ISteamParties
+    memcpy(g_parties_vtable, g_default_vtable, sizeof(g_parties_vtable));
+    g_parties_vtable[0] = Party_GetNumActiveBeacons;
+    g_parties_vtable[1] = Party_GetBeaconByIndex;
+    g_parties_vtable[2] = Party_GetBeaconDetails;
+    g_parties_vtable[3] = Party_JoinParty;
+    g_parties_vtable[4] = Party_GetBeaconLocationData;
+    g_parties_vtable[5] = Party_CreateBeacon;
+    g_parties_vtable[6] = Party_OnReservationCompleted;
+    g_parties_vtable[7] = Party_CancelReservation;
+    g_parties_vtable[8] = Party_ChangeNumOpenSlots;
+    g_parties_vtable[9] = Party_DestroyBeacon;
+    g_parties_vtable[10] = Party_GetAvailableBeaconLocations;
+
+    // ISteamMusic
+    memcpy(g_music_vtable, g_default_vtable, sizeof(g_music_vtable));
+    g_music_vtable[0] = Music_BIsEnabled;
+    g_music_vtable[1] = Music_BIsPlaying;
+    g_music_vtable[2] = Music_GetPlaybackStatus;
+    g_music_vtable[3] = Music_Play;
+    g_music_vtable[4] = Music_Pause;
+    g_music_vtable[5] = Music_PlayPrevious;
+    g_music_vtable[6] = Music_PlayNext;
+    g_music_vtable[7] = Music_SetVolume;
+    g_music_vtable[8] = Music_GetVolume;
+
+    // ISteamVideo
+    memcpy(g_video_vtable, g_default_vtable, sizeof(g_video_vtable));
+    g_video_vtable[0] = Video_GetVideoURL;
+    g_video_vtable[1] = Video_IsBroadcasting;
+    g_video_vtable[2] = Video_GetOPFSettings;
+    g_video_vtable[3] = Video_GetOPFStringForApp;
+
+    // ISteamTimeline
+    memcpy(g_timeline_vtable, g_default_vtable, sizeof(g_timeline_vtable));
+    g_timeline_vtable[0] = TL_SetTimelineStateDescription;
+    g_timeline_vtable[1] = TL_ClearTimelineStateDescription;
+    g_timeline_vtable[2] = TL_AddTimelineEvent;
+    g_timeline_vtable[3] = TL_SetTimelineGameMode;
+    g_timeline_vtable[4] = TL_AddInstantaneousTimelineEvent;
+    g_timeline_vtable[5] = TL_AddRangeTimelineEvent;
+    g_timeline_vtable[6] = TL_StartRangeTimelineEvent;
+    g_timeline_vtable[7] = TL_EndRangeTimelineEvent;
+
+    // ISteamGameServer (SteamGameServer013/014/015 layout)
     g_gs_vtable[0] = GS_InitGameServer;
     g_gs_vtable[1] = GS_SetProduct;
     g_gs_vtable[2] = GS_SetGameDescription;
@@ -1384,10 +4175,36 @@ static void init_vtables(void) {{
     g_gs_vtable[8] = GS_BLoggedOn;
     g_gs_vtable[9] = GS_BSecure;
     g_gs_vtable[10] = GS_GetSteamID;
-    g_gs_vtable[11] = GS_BeginAuthSession; // Not standard slot, varies by version
-    // We also put it at higher slots for different server versions
-    g_gs_vtable[19] = GS_BeginAuthSession;
-    g_gs_vtable[20] = GS_EndAuthSession;
+    g_gs_vtable[11] = GS_WasRestartRequested;
+    g_gs_vtable[12] = GS_SetMaxPlayerCount;
+    g_gs_vtable[13] = GS_SetBotPlayerCount;
+    g_gs_vtable[14] = GS_SetServerName;
+    g_gs_vtable[15] = GS_SetMapName;
+    g_gs_vtable[16] = GS_SetPasswordProtected;
+    g_gs_vtable[17] = GS_SetSpectatorPort;
+    g_gs_vtable[18] = GS_SetSpectatorServerName;
+    g_gs_vtable[19] = GS_ClearAllKeyValues;
+    g_gs_vtable[20] = GS_SetKeyValue;
+    g_gs_vtable[21] = GS_SetGameTags;
+    g_gs_vtable[22] = GS_SetGameData;
+    g_gs_vtable[23] = GS_SetRegion;
+    g_gs_vtable[24] = GS_SetAdvertiseServerActive;
+    g_gs_vtable[25] = GS_GetAuthSessionTicket;
+    g_gs_vtable[26] = GS_BeginAuthSession;
+    g_gs_vtable[27] = GS_EndAuthSession;
+    g_gs_vtable[28] = GS_CancelAuthTicket;
+    g_gs_vtable[29] = GS_UserHasLicenseForApp;
+    g_gs_vtable[30] = GS_RequestUserGroupStatus;
+    g_gs_vtable[31] = GS_GetGameplayStats;
+    g_gs_vtable[32] = GS_GetServerReputation;
+    g_gs_vtable[33] = GS_GetPublicIP_v2;
+    g_gs_vtable[34] = GS_HandleIncomingPacket;
+    g_gs_vtable[35] = GS_GetNextOutgoingPacket;
+    g_gs_vtable[36] = GS_EnableHeartbeats;
+    g_gs_vtable[37] = GS_SetHeartbeatInterval;
+    g_gs_vtable[38] = GS_ForceHeartbeat;
+    g_gs_vtable[39] = GS_AssociateWithClan;
+    g_gs_vtable[40] = GS_ComputeNewPlayerCompatibility;
 
     // ISteamClient
     g_client_vtable[0] = Client_CreateSteamPipe;
@@ -1409,6 +4226,41 @@ static void init_vtables(void) {{
     g_client_vtable[16] = Client_GetISteamNetworking;
     g_client_vtable[17] = Client_GetISteamRemoteStorage;
     g_client_vtable[18] = Client_GetISteamScreenshots;
+    g_client_vtable[19] = Client_GetISteamGameSearch;
+    g_client_vtable[20] = Client_RunFrame;
+    g_client_vtable[21] = Client_GetIPCCallCount;
+    g_client_vtable[22] = Client_SetWarningMessageHook;
+    g_client_vtable[23] = Client_BShutdownIfAllPipesClosed;
+    g_client_vtable[24] = Client_GetISteamHTTP;
+    g_client_vtable[25] = Client_GetISteamDummy;  // DEPRECATED_GetISteamUnifiedMessages
+    g_client_vtable[26] = Client_GetISteamInput;  // GetISteamController (same as Input)
+    g_client_vtable[27] = Client_GetISteamUGC;
+    g_client_vtable[28] = Client_GetISteamAppList;
+    g_client_vtable[29] = Client_GetISteamMusic;
+    g_client_vtable[30] = Client_GetISteamMusicRemote;
+    g_client_vtable[31] = Client_GetISteamHTMLSurface;
+    g_client_vtable[32] = Client_GetISteamDummy;  // DEPRECATED_Set_SteamAPI_CPostAPIResultInProcess
+    g_client_vtable[33] = Client_GetISteamDummy;  // DEPRECATED_Remove_SteamAPI_CPostAPIResultInProcess
+    g_client_vtable[34] = Client_GetISteamDummy;  // Set_SteamAPI_CCheckCallbackRegisteredInProcess
+    g_client_vtable[35] = Client_GetISteamInventory;
+    g_client_vtable[36] = Client_GetISteamVideo;
+    g_client_vtable[37] = Client_GetISteamParentalSettings;
+    g_client_vtable[38] = Client_GetISteamInput;
+    g_client_vtable[39] = Client_GetISteamParties;
+    g_client_vtable[40] = Client_GetISteamRemotePlay;
+    g_client_vtable[41] = Client_DestroyAllInterfaces;
+
+    // Dummy interface for deprecated ISteamClient slots
+    for (int i = 0; i < 80; i++) g_dummy_vtable[i] = stub_ret0;
+    g_dummy_iface.vtable = g_dummy_vtable;
+
+    // ISteamClient017 vtable — same as 021 but WITHOUT GetISteamGameSearch at slot 19
+    // SteamClient017 layout: slots 0-18 identical, then RunFrame at 19 instead of 20, etc.
+    for (int i = 0; i < 19; i++) g_client017_vtable[i] = g_client_vtable[i];
+    // Skip GetISteamGameSearch (slot 19 in 021) — shift remaining slots down by 1
+    for (int i = 19; i < 79; i++) g_client017_vtable[i] = g_client_vtable[i + 1];
+    g_client017.vtable = g_client017_vtable;
+    dlog("SteamClient017 vtable initialized (slot 19=RunFrame, no GameSearch)");
 
     // ISteamAppTicket
     g_appticket_vtable[0] = AppTicket_GetAppOwnershipTicketData;
@@ -1422,18 +4274,128 @@ static void init_vtables(void) {{
     g_matchmaking_servers.vtable = g_default_vtable;
     g_user_stats.vtable = g_ustats_vtable;
     g_networking.vtable = g_net_vtable;
-    g_networking_sockets.vtable = g_default_vtable;
-    g_networking_utils.vtable = g_default_vtable;
+
+    // ISteamNetworkingSockets vtable (v012)
+    memcpy(g_ns_vtable, g_default_vtable, sizeof(g_default_vtable));
+    g_ns_vtable[0] = NS_CreateListenSocketIP;
+    g_ns_vtable[1] = NS_ConnectByIPAddress;
+    g_ns_vtable[2] = NS_CreateListenSocketP2P;
+    g_ns_vtable[3] = NS_ConnectP2P;
+    g_ns_vtable[4] = NS_AcceptConnection;
+    g_ns_vtable[5] = NS_CloseConnection;
+    g_ns_vtable[6] = NS_CloseListenSocket;
+    g_ns_vtable[7] = NS_SetConnectionUserData;
+    g_ns_vtable[8] = NS_GetConnectionUserData;
+    g_ns_vtable[9] = NS_SetConnectionName;
+    g_ns_vtable[10] = NS_GetConnectionName;
+    g_ns_vtable[11] = NS_SendMessageToConnection;
+    g_ns_vtable[12] = NS_SendMessages;
+    g_ns_vtable[13] = NS_FlushMessagesOnConnection;
+    g_ns_vtable[14] = NS_ReceiveMessagesOnConnection;
+    g_ns_vtable[15] = NS_GetConnectionInfo;
+    g_ns_vtable[16] = NS_GetConnectionRealTimeStatus;
+    g_ns_vtable[17] = NS_GetDetailedConnectionStatus;
+    g_ns_vtable[18] = NS_GetListenSocketAddress;
+    g_ns_vtable[19] = NS_CreateSocketPair;
+    g_ns_vtable[20] = NS_ConfigureConnectionLanes;
+    g_ns_vtable[21] = NS_GetIdentity;
+    g_ns_vtable[22] = NS_InitAuthentication;
+    g_ns_vtable[23] = NS_GetAuthenticationStatus;
+    g_ns_vtable[24] = NS_CreatePollGroup;
+    g_ns_vtable[25] = NS_DestroyPollGroup;
+    g_ns_vtable[26] = NS_SetConnectionPollGroup;
+    g_ns_vtable[27] = NS_ReceiveMessagesOnPollGroup;
+    g_ns_vtable[28] = NS_ReceivedRelayAuthTicket;
+    g_ns_vtable[29] = NS_FindRelayAuthTicketForServer;
+    g_ns_vtable[30] = NS_ConnectToHostedDedicatedServer;
+    g_ns_vtable[31] = NS_GetHostedDedicatedServerPort;
+    g_ns_vtable[32] = NS_GetHostedDedicatedServerPOPID;
+    g_ns_vtable[33] = NS_GetHostedDedicatedServerAddress;
+    g_ns_vtable[34] = NS_CreateHostedDedicatedServerListenSocket;
+    g_ns_vtable[35] = NS_GetGameCoordinatorServerLogin;
+    g_ns_vtable[36] = NS_ConnectP2PCustomSignaling;
+    g_ns_vtable[37] = NS_ReceivedP2PCustomSignal;
+    g_ns_vtable[38] = NS_GetCertificateRequest;
+    g_ns_vtable[39] = NS_SetCertificate;
+    g_ns_vtable[40] = NS_ResetIdentity;
+    g_ns_vtable[41] = NS_RunCallbacks;
+    g_ns_vtable[42] = NS_BeginAsyncRequestFakeIP;
+    g_ns_vtable[43] = NS_GetFakeIP;
+    g_ns_vtable[44] = NS_CreateListenSocketP2PFakeIP;
+    g_ns_vtable[45] = NS_GetRemoteFakeIPForConnection;
+    g_ns_vtable[46] = NS_CreateFakeUDPPort;
+    g_networking_sockets.vtable = g_ns_vtable;
+
+    // ISteamNetworkingUtils vtable (v004)
+    memcpy(g_nu_vtable, g_default_vtable, sizeof(g_default_vtable));
+    g_nu_vtable[0] = NU_AllocateMessage;
+    g_nu_vtable[1] = NU_InitRelayNetworkAccess;
+    g_nu_vtable[2] = NU_GetRelayNetworkStatus;
+    g_nu_vtable[3] = NU_GetLocalPingLocation;
+    g_nu_vtable[4] = NU_EstimatePingTimeBetweenTwoLocations;
+    g_nu_vtable[5] = NU_EstimatePingTimeFromLocalHost;
+    g_nu_vtable[6] = NU_ConvertPingLocationToString;
+    g_nu_vtable[7] = NU_ParsePingLocationString;
+    g_nu_vtable[8] = NU_CheckPingDataUpToDate;
+    g_nu_vtable[9] = NU_GetPingToDataCenter;
+    g_nu_vtable[10] = NU_GetDirectPingToPOP;
+    g_nu_vtable[11] = NU_GetPOPCount;
+    g_nu_vtable[12] = NU_GetPOPList;
+    g_nu_vtable[13] = NU_GetLocalTimestamp;
+    g_nu_vtable[14] = NU_SetDebugOutputFunction;
+    g_nu_vtable[15] = NU_IsFakeIPv4;
+    g_nu_vtable[16] = NU_GetIPv4FakeIPType;
+    g_nu_vtable[17] = NU_GetRealIdentityForFakeIP;
+    g_nu_vtable[18] = NU_SetConfigValue;
+    g_nu_vtable[19] = NU_GetConfigValue;
+    g_nu_vtable[20] = NU_GetConfigValueInfo;
+    g_nu_vtable[21] = NU_IterateGenericEditableConfigValues;
+    g_nu_vtable[22] = NU_SetGlobalConfigValueInt32;
+    g_nu_vtable[23] = NU_SetGlobalConfigValueFloat;
+    g_nu_vtable[24] = NU_SetGlobalConfigValueString;
+    g_nu_vtable[25] = NU_SetGlobalConfigValuePtr;
+    g_nu_vtable[26] = NU_SetConnectionConfigValueInt32;
+    g_nu_vtable[27] = NU_SetConnectionConfigValueFloat;
+    g_nu_vtable[28] = NU_SetConnectionConfigValueString;
+    g_nu_vtable[29] = NU_SetGlobalCallback_ConnectionStatus;
+    g_nu_vtable[30] = NU_SetGlobalCallback_AuthStatus;
+    g_nu_vtable[31] = NU_SetGlobalCallback_RelayStatus;
+    g_nu_vtable[32] = NU_SetGlobalCallback_MessagesRequest;
+    g_nu_vtable[33] = NU_SetGlobalCallback_MessagesFailed;
+    g_nu_vtable[34] = NU_SetGlobalCallback_FakeIPResult;
+    g_nu_vtable[35] = NU_SteamNetworkingIPAddr_ParseString;
+    g_nu_vtable[36] = NU_SteamNetworkingIPAddr_ToString;
+    g_nu_vtable[37] = NU_SteamNetworkingIPAddr_GetFakeIPType;
+    g_nu_vtable[38] = NU_SteamNetworkingIdentity_ParseString;
+    g_nu_vtable[39] = NU_SteamNetworkingIdentity_ToString;
+    g_nu_vtable[40] = NU_SetConfigValueStruct;
+    g_networking_utils.vtable = g_nu_vtable;
+
+    // ISteamNetworkingMessages vtable (v002)
+    memcpy(g_nm_vtable, g_default_vtable, sizeof(g_default_vtable));
+    g_nm_vtable[0] = NM_SendMessageToUser;
+    g_nm_vtable[1] = NM_ReceiveMessagesOnChannel;
+    g_nm_vtable[2] = NM_AcceptSessionWithUser;
+    g_nm_vtable[3] = NM_CloseSessionWithUser;
+    g_nm_vtable[4] = NM_CloseChannelWithUser;
+    g_nm_vtable[5] = NM_GetSessionConnectionInfo;
+    g_networking_messages.vtable = g_nm_vtable;
     g_remote_storage.vtable = g_rs_vtable;
-    g_screenshots.vtable = g_default_vtable;
-    g_http.vtable = g_default_vtable;
-    g_input.vtable = g_default_vtable;
+    g_screenshots.vtable = g_ss_vtable;
+    g_http.vtable = g_http_vtable;
+    g_input.vtable = g_input_vtable;
     g_ugc.vtable = g_ugc_vtable;
     g_inventory.vtable = g_inv_vtable;
-    g_video.vtable = g_default_vtable;
+    g_video.vtable = g_video_vtable;
     g_parental.vtable = g_default_vtable;
-    g_music.vtable = g_default_vtable;
+    g_music.vtable = g_music_vtable;
     g_music_remote.vtable = g_default_vtable;
+    g_game_search.vtable = g_default_vtable;
+    g_parties.vtable = g_parties_vtable;
+    g_remote_play.vtable = g_rp_vtable;
+    g_html_surface.vtable = g_default_vtable;
+    g_app_list.vtable = g_default_vtable;
+    g_timeline.vtable = g_timeline_vtable;
     g_game_server.vtable = g_gs_vtable;
     g_game_server_stats.vtable = g_default_vtable;
     g_app_ticket.vtable = g_appticket_vtable;
@@ -1444,6 +4406,18 @@ static void init_vtables(void) {{
 static void load_config(void) {{
     char ini_path[MAX_PATH];
     snprintf(ini_path, MAX_PATH, "%s\\\\OnlineFix.ini", g_our_path);
+    // Search up directory tree for OnlineFix.ini if not found next to DLL
+    if (GetFileAttributesA(ini_path) == INVALID_FILE_ATTRIBUTES) {{
+        char search[MAX_PATH];
+        strncpy(search, g_our_path, MAX_PATH);
+        for (int i = 0; i < 5; i++) {{
+            char* sl = strrchr(search, '\\\\');
+            if (!sl) break;
+            *sl = 0;
+            snprintf(ini_path, MAX_PATH, "%s\\\\OnlineFix.ini", search);
+            if (GetFileAttributesA(ini_path) != INVALID_FILE_ATTRIBUTES) break;
+        }}
+    }}
 
     char buf[256];
     // [Main]
@@ -1454,12 +4428,27 @@ static void load_config(void) {{
     GetPrivateProfileStringA("Main", "FakeAppId", "480", buf, sizeof(buf), ini_path);
     g_app_id = (UINT32)atoi(buf);
 
-    // Also write steam_appid.txt so Steam overlay picks up the right AppID
+    // Write steam_appid.txt with Spacewar (480) so Steam/overlay identify us as Spacewar
+    // Games that need real AppID get it from Utils_GetAppID()
     {{
         char appid_path[MAX_PATH];
         snprintf(appid_path, MAX_PATH, "%s\\\\steam_appid.txt", g_our_path);
         FILE* af = fopen(appid_path, "w");
         if (af) {{ fprintf(af, "%u", g_app_id); fclose(af); }}
+    }}
+
+    // SteamAppId/GameId = 480 (Spacewar) so overlay shows Spacewar
+    // SteamOverlayGameId = 480 too — changed to real AppID AFTER overlay loads in lazy_init
+    {{
+        char fake_str[32];
+        snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
+        SetEnvironmentVariableA("SteamAppId", fake_str);
+        SetEnvironmentVariableA("SteamGameId", fake_str);
+        SetEnvironmentVariableA("SteamOverlayGameId", fake_str);
+        SetEnvironmentVariableA("SteamClientLaunch", "1");
+        SetEnvironmentVariableA("SteamEnv", "1");
+        SetEnvironmentVariableA("EnableConfiguratorSupport", "0");
+        SetEnvironmentVariableA("SteamStreamingHWEncodingNVIDIA", "1");
     }}
 
     GetPrivateProfileStringA("Main", "Language", "english", g_language, sizeof(g_language), ini_path);
@@ -1477,24 +4466,159 @@ static void load_config(void) {{
     if (atoll(buf) > 0) g_steam_id = (uint64_t)atoll(buf);
 
     g_debug = GetPrivateProfileIntA("Misc", "Debug", 0, ini_path);
+
+    // OnlineFix-compatible config flags
+    g_emulate_ticket = GetPrivateProfileIntA("Misc", "EmulateTicket", 0, ini_path);
+    g_extra_protection = GetPrivateProfileIntA("Misc", "ExtraProtection", 0, ini_path);
+    int force_proxy = GetPrivateProfileIntA("Misc", "ForceProxy", 0, ini_path);
+    int disable_ll = GetPrivateProfileIntA("Misc", "DisableLLHooks", 0, ini_path);
+    int disable_gpa = GetPrivateProfileIntA("Misc", "DisableGPAHook", 0, ini_path);
+    int photon_integration = GetPrivateProfileIntA("Misc", "PhotonIntegration", 0, ini_path);
+    if (force_proxy || disable_ll || disable_gpa || g_emulate_ticket || g_extra_protection || photon_integration)
+        dlog("OnlineFix config: ForceProxy=%d DisableLLHooks=%d DisableGPAHook=%d EmulateTicket=%d ExtraProtection=%d PhotonIntegration=%d",
+            force_proxy, disable_ll, disable_gpa, g_emulate_ticket, g_extra_protection, photon_integration);
+
+    // Per-game overrides from [GameOverrides] section
+    int disable_overlay = GetPrivateProfileIntA("GameOverrides", "DisableOverlay", 0, ini_path);
+    int disable_networking = GetPrivateProfileIntA("GameOverrides", "DisableNetworking", 0, ini_path);
+    int force_offline = GetPrivateProfileIntA("GameOverrides", "ForceOffline", 0, ini_path);
+    int disable_lobby = GetPrivateProfileIntA("GameOverrides", "DisableLobby", 0, ini_path);
+    int use_old_p2p = GetPrivateProfileIntA("GameOverrides", "UseOldP2P", 0, ini_path);
+    int disable_rich_presence = GetPrivateProfileIntA("GameOverrides", "DisableRichPresence", 0, ini_path);
+    int custom_build_id = GetPrivateProfileIntA("GameOverrides", "CustomBuildId", 0, ini_path);
+    if (disable_overlay || disable_networking || force_offline || disable_lobby || use_old_p2p || disable_rich_presence || custom_build_id)
+        dlog("GameOverrides: DisableOverlay=%d DisableNetworking=%d ForceOffline=%d DisableLobby=%d UseOldP2P=%d DisableRichPresence=%d CustomBuildId=%d",
+            disable_overlay, disable_networking, force_offline, disable_lobby, use_old_p2p, disable_rich_presence, custom_build_id);
+
+    // Read [DLC] section — keys are appid, values are name
+    {{
+        char dlc_keys[4096];
+        DWORD n = GetPrivateProfileStringA("DLC", NULL, "", dlc_keys, sizeof(dlc_keys), ini_path);
+        if (n > 0) {{
+            char* k = dlc_keys;
+            while (*k && g_dlc_count < MAX_DLC) {{
+                UINT32 did = (UINT32)atoi(k);
+                if (did > 0) {{
+                    g_dlc_list[g_dlc_count].appid = did;
+                    GetPrivateProfileStringA("DLC", k, "", g_dlc_list[g_dlc_count].name, 128, ini_path);
+                    dlog("DLC[%d]: %u = %s", g_dlc_count, did, g_dlc_list[g_dlc_count].name);
+                    g_dlc_count++;
+                }}
+                k += strlen(k) + 1;
+            }}
+            dlog("Loaded %d DLC entries from config", g_dlc_count);
+        }}
+    }}
+
+    // Auto-detect DLCs from Steam's local DLC depot folders if no DLC config present
+    if (g_dlc_count == 0 && g_real_app_id != 480) {{
+        // Try reading Steam workshop appworkshop acf for DLC depot info
+        char steam_path[MAX_PATH] = {{0}};
+        DWORD sz = sizeof(steam_path);
+        HKEY hk;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\\\WOW6432Node\\\\Valve\\\\Steam", 0, KEY_READ, &hk) == 0 ||
+            RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\\\Valve\\\\Steam", 0, KEY_READ, &hk) == 0) {{
+            RegQueryValueExA(hk, "InstallPath", NULL, NULL, (LPBYTE)steam_path, &sz);
+            RegCloseKey(hk);
+        }}
+        // Try scanning steamapps for appmanifest and parse DLC depot info
+        if (steam_path[0]) {{
+            char acf_path[MAX_PATH];
+            _snprintf(acf_path, MAX_PATH, "%s\\\\steamapps\\\\appmanifest_%u.acf", steam_path, g_real_app_id);
+            FILE* acf = fopen(acf_path, "r");
+            if (acf) {{
+                dlog("Scanning DLC from: %s", acf_path);
+                char line[512];
+                int in_installed_depots = 0;
+                while (fgets(line, sizeof(line), acf) && g_dlc_count < MAX_DLC) {{
+                    char* p = line;
+                    while (*p == ' ' || *p == '\\t') p++;
+                    // Look for "InstalledDepots" section
+                    if (strstr(p, "InstalledDepots")) {{ in_installed_depots = 1; continue; }}
+                    if (in_installed_depots) {{
+                        if (*p == '}}') {{ in_installed_depots = 0; continue; }}
+                        // Parse depot IDs from ACF format
+                        if (*p == '"') {{
+                            p++;
+                            char* end = strchr(p, '"');
+                            if (end) {{
+                                *end = 0;
+                                UINT32 depot_id = (UINT32)atoi(p);
+                                // Depot IDs that differ from the base app by a small offset are likely DLCs
+                                if (depot_id > 0 && depot_id != g_real_app_id && depot_id != g_real_app_id + 1) {{
+                                    g_dlc_list[g_dlc_count].appid = depot_id;
+                                    _snprintf(g_dlc_list[g_dlc_count].name, 128, "DLC_%u", depot_id);
+                                    g_dlc_count++;
+                                }}
+                            }}
+                        }}
+                    }}
+                }}
+                fclose(acf);
+                if (g_dlc_count > 0) dlog("Auto-detected %d DLCs from Steam depot info", g_dlc_count);
+            }}
+            // Also try appinfo.vdf for extended DLC data (binary format, just check folder structure)
+            char dlc_folder[MAX_PATH];
+            _snprintf(dlc_folder, MAX_PATH, "%s\\\\steamapps\\\\common", steam_path);
+            // Scan for depot_ folders that might contain DLC
+        }}
+        if (g_dlc_count == 0) {{
+            dlog("No DLC list — BIsDlcInstalled returns true for all AppIDs");
+        }}
+    }}
+
+    // Read [Depots] section
+    {{
+        char depot_keys[1024];
+        DWORD n = GetPrivateProfileStringA("Depots", NULL, "", depot_keys, sizeof(depot_keys), ini_path);
+        if (n > 0) {{
+            char* k = depot_keys;
+            while (*k) {{
+                char val[64];
+                GetPrivateProfileStringA("Depots", k, "", val, sizeof(val), ini_path);
+                dlog("Depot[%s]: %s", k, val);
+                k += strlen(k) + 1;
+            }}
+        }}
+    }}
+
+    dlog("Config loaded from: %s", ini_path);
 }}
 
 // Forward declarations
 static void hook_curl_functions(void);
+static void hook_winhttp_functions(void);
+static DWORD WINAPI mono_bypass_thread(LPVOID param);
 static void lazy_init(void);
 
 // ==================== Old CSteamworks-era exports ====================
 // CSteamworks.dll (used by older Unity games like Cuphead) imports these
 static void* g_pSteamClientGameServer_ptr = NULL;
+static void queue_initial_callbacks(void);
 __declspec(dllexport) int __cdecl Steam_GetHSteamUserCurrent(void) {{ dlog("Steam_GetHSteamUserCurrent -> 1"); return 1; }}
 __declspec(dllexport) void __cdecl Steam_RegisterInterfaceFuncs(void* hModule) {{ dlog("Steam_RegisterInterfaceFuncs(%p)", hModule); }}
 __declspec(dllexport) void __cdecl Steam_RunCallbacks(int hSteamPipe, int bGameServerCallbacks) {{ dlog("Steam_RunCallbacks(pipe=%d, gs=%d)", hSteamPipe, bGameServerCallbacks); }}
 __declspec(dllexport) void __cdecl SteamAPI_SetBreakpadAppID(UINT32 unAppID) {{ dlog("SteamAPI_SetBreakpadAppID(%u)", unAppID); }}
 __declspec(dllexport) void __cdecl SteamAPI_UseBreakpadCrashHandler(char const *pchVersion, char const *pchDate, char const *pchTime, int bFullMemoryDumps, void *pvContext, void *m_pfnPreMinidumpCallback) {{ dlog("SteamAPI_UseBreakpadCrashHandler"); }}
-__declspec(dllexport) int __cdecl SteamAPI_InitSafe(void) {{ dlog("SteamAPI_InitSafe() -> true"); lazy_init(); g_initialized = 1; return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_InitSafe(void) {{ dlog("SteamAPI_InitSafe() -> true"); lazy_init(); g_initialized = 1; queue_initial_callbacks(); return 1; }}
 __declspec(dllexport) int __cdecl SteamGameServer_InitSafe(UINT32 unIP, UINT16 usSteamPort, UINT16 usGamePort, UINT16 usQueryPort, int eServerMode, const char* pchVersionString) {{
     dlog("SteamGameServer_InitSafe(ip=%u, game=%u, query=%u) -> true", unIP, usGamePort, usQueryPort);
     return 1;
+}}
+
+// ==================== Early identity claim via env vars (safe from DllMain) ====================
+static int g_identity_claimed = 0;
+static void claim_spacewar_identity(void) {{
+    if (g_identity_claimed) return;
+    g_identity_claimed = 1;
+    // Keep SteamAppId=480 (Spacewar) so overlay shows Spacewar
+    // Real AppID is set AFTER overlay loads in lazy_init
+    char fake_str[16];
+    snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
+    SetEnvironmentVariableA("SteamAppId", fake_str);
+    SetEnvironmentVariableA("SteamGameId", fake_str);
+    SetEnvironmentVariableA("SteamOverlayGameId", fake_str);
+    dlog("Env vars set: SteamAppId/GameId/OverlayGameId=%s (Spacewar)", fake_str);
 }}
 
 // ==================== Lazy initialization (runs once on first API call) ====================
@@ -1502,32 +4626,212 @@ static int g_lazy_done = 0;
 static void lazy_init(void) {{
     if (g_lazy_done) return;
     g_lazy_done = 1;
-    dlog("lazy_init: loading relay, overlay, curl hooks...");
+    dlog("lazy_init: connecting to Steam, then loading overlay...");
 
-    // Load relay DLL (optional)
-    __try {{
-        char relay_path[MAX_PATH];
-        snprintf(relay_path, MAX_PATH, "%s\\\\RelayClient{bits}.dll", g_our_path);
-        g_relay_dll = LoadLibraryA(relay_path);
-        if (g_relay_dll) {{
-            pfn_relay_pump = (pfn_relay_pump_t)GetProcAddress(g_relay_dll, "relay_pump");
-            dlog("Relay DLL loaded: pump=%p", pfn_relay_pump);
-        }} else {{
-            dlog("Relay DLL not found (optional)");
-        }}
-    }} __except(EXCEPTION_EXECUTE_HANDLER) {{
-        dlog("Relay DLL load crashed (0x%08X), continuing", GetExceptionCode());
+    // Check if Steam is actually running before attempting connection
+    HANDLE hSteamMutex = OpenMutexA(SYNCHRONIZE, FALSE, "SteamClientMutex");
+    int steam_running = (hSteamMutex != NULL);
+    if (hSteamMutex) CloseHandle(hSteamMutex);
+    if (!steam_running) {{
+        // Also check by looking for steam process
+        HWND hSteam = FindWindowA("vguiPopupWindow", NULL);
+        steam_running = (hSteam != NULL);
+    }}
+    if (!steam_running) {{
+        dlog("WARNING: Steam does not appear to be running — overlay and IPC will be unavailable");
+        dlog("  Game will work in offline/emulator-only mode");
     }}
 
-    // Load overlay DLL (optional)
+    // Phase 1: Let valve DLL init FIRST — it does full Steam registration
+    // SteamAppId is already 480 from DllMain, so valve init registers as Spacewar
+    valve_dll_init();
+
+    // Re-assert Spacewar env vars (valve init may change them)
+    claim_spacewar_identity();
+
+    // Phase 2: Load steamclient64 for manual IPC (fallback + overlay support)
+    HMODULE hSC = NULL;
+    void* client = NULL;
+    void** vtable = NULL;
+    __try {{
+        HKEY hKey = NULL;
+        char steam_path[MAX_PATH] = {{0}};
+        DWORD path_size = MAX_PATH;
+
+        if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\\\Valve\\\\Steam", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {{
+            RegQueryValueExA(hKey, "SteamPath", NULL, NULL, (LPBYTE)steam_path, &path_size);
+            RegCloseKey(hKey);
+        }}
+
+        if (steam_path[0]) {{
+            char sc_path[MAX_PATH];
+            snprintf(sc_path, MAX_PATH, "%s\\\\steamclient{bits}.dll", steam_path);
+            for (char* p = sc_path; *p; p++) if (*p == '/') *p = '\\\\';
+
+            SetDllDirectoryA(steam_path);
+            hSC = LoadLibraryA(sc_path);
+            SetDllDirectoryA(NULL);
+            if (hSC) {{
+                dlog("steamclient{bits}.dll loaded from: %s", sc_path);
+
+                typedef void* (__cdecl *pfn_ci)(const char*, int*);
+                pfn_ci ci = (pfn_ci)GetProcAddress(hSC, "CreateInterface");
+                if (ci) {{
+                    int err = 0;
+                    client = ci("SteamClient021", &err);
+                    if (!client) client = ci("SteamClient020", &err);
+                    if (!client) client = ci("SteamClient019", &err);
+                    dlog("ISteamClient = %p (err=%d)", client, err);
+
+                    typedef void (__cdecl *pfn_BpSetAppID)(UINT32);
+                    pfn_BpSetAppID fn_BpSetAppID = (pfn_BpSetAppID)GetProcAddress(hSC, "Breakpad_SteamSetAppID");
+                    if (fn_BpSetAppID) {{
+                        fn_BpSetAppID(g_app_id);
+                        dlog("Breakpad_SteamSetAppID(%u) called", g_app_id);
+                    }}
+                    if (client) vtable = *(void***)client;
+                }}
+            }} else {{
+                dlog("Failed to load steamclient{bits}.dll from: %s (err=%lu)", sc_path, GetLastError());
+            }}
+        }} else {{
+            dlog("Steam registry path not found");
+        }}
+    }} __except(EXCEPTION_EXECUTE_HANDLER) {{
+        dlog("Steam IPC phase 2 crashed (0x%08X), continuing without", GetExceptionCode());
+    }}
+
+    // Phase 3: Connect IPC pipe (adds to valve's connection)
+    __try {{
+        if (client && vtable) {{
+            char fake_str[16];
+            snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
+            SetEnvironmentVariableA("SteamAppId", fake_str);
+            SetEnvironmentVariableA("SteamGameId", fake_str);
+
+            typedef int  (__cdecl *pfn_CreateSteamPipe)(void*);
+            typedef int  (__cdecl *pfn_ConnectToGlobalUser)(void*, int);
+
+            pfn_CreateSteamPipe fn_CreateSteamPipe = (pfn_CreateSteamPipe)vtable[0];
+            pfn_ConnectToGlobalUser fn_ConnectToGlobalUser = (pfn_ConnectToGlobalUser)vtable[2];
+
+            int hPipe = fn_CreateSteamPipe(client);
+            dlog("CreateSteamPipe -> %d", hPipe);
+
+            if (hPipe) {{
+                int hUser = fn_ConnectToGlobalUser(client, hPipe);
+                dlog("ConnectToGlobalUser -> %d", hUser);
+
+                if (!hUser) {{
+                    for (int retry = 0; retry < 5 && !hUser; retry++) {{
+                        Sleep(1000);
+                        hUser = fn_ConnectToGlobalUser(client, hPipe);
+                        dlog("ConnectToGlobalUser retry %d -> %d", retry + 1, hUser);
+                    }}
+                }}
+
+                if (hUser) {{
+                    dlog("Steam IPC connected as Spacewar (AppID %u)", g_app_id);
+
+                    typedef void (__cdecl *pfn_RunFrame)(void*);
+                    pfn_RunFrame fn_RunFrame = (pfn_RunFrame)vtable[20];
+                    if (fn_RunFrame) {{
+                        fn_RunFrame(client);
+                        dlog("ISteamClient::RunFrame called");
+                    }}
+
+                    // Persona name now handled by valve DLL init path above
+                }} else {{
+                    dlog("ConnectToGlobalUser failed after retries — Steam may not be running, continuing anyway");
+                }}
+            }} else {{
+                dlog("CreateSteamPipe returned 0 — Steam IPC unavailable, continuing anyway");
+            }}
+
+            // Keep SteamAppId=480 for overlay loading below
+        }}
+    }} __except(EXCEPTION_EXECUTE_HANDLER) {{
+        dlog("Steam IPC phase 3 crashed (0x%08X), continuing without", GetExceptionCode());
+    }}
+
+    // NOW load overlay — Steam connection is active, SteamAppId still 480 (Spacewar)
     __try {{
         char overlay_path[MAX_PATH];
         snprintf(overlay_path, MAX_PATH, "%s\\\\SteamOverlay{bits}.dll", g_our_path);
         g_overlay_dll = LoadLibraryA(overlay_path);
-        if (g_overlay_dll) dlog("Overlay DLL loaded");
-        else dlog("Overlay DLL not found (optional)");
+        if (!g_overlay_dll) {{
+            // Unity fallback: try exe directory
+            char exe_dir_o[MAX_PATH];
+            GetModuleFileNameA(NULL, exe_dir_o, MAX_PATH);
+            char* sl_o = strrchr(exe_dir_o, '\\\\');
+            if (sl_o) *sl_o = 0;
+            snprintf(overlay_path, MAX_PATH, "%s\\\\SteamOverlay{bits}.dll", exe_dir_o);
+            g_overlay_dll = LoadLibraryA(overlay_path);
+            if (g_overlay_dll) dlog("Overlay found in exe dir: %s", overlay_path);
+        }}
+        if (g_overlay_dll) {{
+            dlog("Overlay DLL loaded (after IPC)");
+            typedef void (__cdecl *pfn_OFExport)(void);
+            pfn_OFExport fn_OF = (pfn_OFExport)GetProcAddress(g_overlay_dll, "OnlineFix");
+            if (fn_OF) {{
+                dlog("Calling SteamOverlay OnlineFix export...");
+                fn_OF();
+                dlog("SteamOverlay OnlineFix called");
+            }}
+        }} else {{
+            // No SteamOverlay DLL — try loading GOR directly from Steam
+            HKEY hKey2 = NULL;
+            char sp2[MAX_PATH] = {{0}};
+            DWORD ps2 = MAX_PATH;
+            if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\\\Valve\\\\Steam", 0, KEY_READ, &hKey2) == ERROR_SUCCESS) {{
+                RegQueryValueExA(hKey2, "SteamPath", NULL, NULL, (LPBYTE)sp2, &ps2);
+                RegCloseKey(hKey2);
+            }}
+            if (sp2[0]) {{
+                char gor_path2[MAX_PATH];
+                snprintf(gor_path2, MAX_PATH, "%s\\\\GameOverlayRenderer{bits}.dll", sp2);
+                for (char* pp = gor_path2; *pp; pp++) if (*pp == '/') *pp = '\\\\';
+                SetDllDirectoryA(sp2);
+                HMODULE hGOR2 = LoadLibraryA(gor_path2);
+                SetDllDirectoryA(NULL);
+                if (hGOR2) dlog("GOR loaded directly from Steam (no SteamOverlay DLL)");
+                else dlog("GOR not found (overlay won't work)");
+            }}
+        }}
     }} __except(EXCEPTION_EXECUTE_HANDLER) {{
         dlog("Overlay DLL load crashed (0x%08X), continuing", GetExceptionCode());
+    }}
+
+    // Load relay DLL (optional) — check DLL dir, then exe dir (for Unity games where DLL is in Plugins/x86_64)
+    __try {{
+        char relay_path[MAX_PATH];
+        snprintf(relay_path, MAX_PATH, "%s\\\\RelayClient{bits}.dll", g_our_path);
+        g_relay_dll = LoadLibraryA(relay_path);
+        if (!g_relay_dll) {{
+            // Unity fallback: try exe directory (game root)
+            char exe_dir_r[MAX_PATH];
+            GetModuleFileNameA(NULL, exe_dir_r, MAX_PATH);
+            char* sl_r = strrchr(exe_dir_r, '\\\\');
+            if (sl_r) *sl_r = 0;
+            snprintf(relay_path, MAX_PATH, "%s\\\\RelayClient{bits}.dll", exe_dir_r);
+            g_relay_dll = LoadLibraryA(relay_path);
+            if (g_relay_dll) dlog("Relay DLL found in exe dir: %s", relay_path);
+        }}
+        if (g_relay_dll) {{
+            pfn_relay_pump = (pfn_relay_pump_t)GetProcAddress(g_relay_dll, "relay_pump");
+            pfn_relay_send_p2p = (pfn_relay_send_p2p_t)GetProcAddress(g_relay_dll, "relay_send_p2p");
+            pfn_relay_recv_p2p = (pfn_relay_recv_p2p_t)GetProcAddress(g_relay_dll, "relay_recv_p2p");
+            pfn_relay_send_control = (pfn_relay_send_control_t)GetProcAddress(g_relay_dll, "relay_send_control");
+            pfn_relay_recv_control = (pfn_relay_recv_control_t)GetProcAddress(g_relay_dll, "relay_recv_control");
+            pfn_relay_is_connected = (pfn_relay_is_connected_t)GetProcAddress(g_relay_dll, "relay_is_connected");
+            pfn_relay_p2p_available = (pfn_relay_p2p_available_t)GetProcAddress(g_relay_dll, "relay_p2p_available");
+            pfn_relay_get_steam_id = (pfn_relay_get_steam_id_t)GetProcAddress(g_relay_dll, "relay_get_steam_id");
+            dlog("Relay DLL loaded: pump=%p send=%p recv=%p connected=%p p2p_avail=%p get_id=%p",
+                pfn_relay_pump, pfn_relay_send_p2p, pfn_relay_recv_p2p,
+                pfn_relay_is_connected, pfn_relay_p2p_available, pfn_relay_get_steam_id);
+        }} else dlog("Relay DLL not found (optional)");
+    }} __except(EXCEPTION_EXECUTE_HANDLER) {{
+        dlog("Relay DLL load crashed (0x%08X), continuing", GetExceptionCode());
     }}
 
     // Hook curl for auth server bypass
@@ -1537,86 +4841,104 @@ static void lazy_init(void) {{
         dlog("CURL hook crashed (0x%08X), continuing", GetExceptionCode());
     }}
 
-    // Register with real Steam as Spacewar (480) for overlay/MP invites
-    // Load steamclient64.dll directly from Steam's install path
+    // Hook WinHTTP for Unity games (PlayFab/Photon backend auth bypass)
     __try {{
-        HKEY hKey = NULL;
-        char steam_path[MAX_PATH] = {{0}};
-        DWORD path_size = MAX_PATH;
-
-        // Read Steam install path from registry
-        if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\\\Valve\\\\Steam", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {{
-            RegQueryValueExA(hKey, "SteamPath", NULL, NULL, (LPBYTE)steam_path, &path_size);
-            RegCloseKey(hKey);
-        }}
-
-        if (steam_path[0]) {{
-            char sc_path[MAX_PATH];
-            snprintf(sc_path, MAX_PATH, "%s\\\\steamclient{bits}.dll", steam_path);
-
-            // Convert forward slashes to backslashes
-            for (char* p = sc_path; *p; p++) if (*p == '/') *p = '\\\\';
-
-            // Add Steam dir to DLL search path so dependencies resolve
-            SetDllDirectoryA(steam_path);
-            HMODULE hSC = LoadLibraryA(sc_path);
-            SetDllDirectoryA(NULL);  // Reset
-            if (hSC) {{
-                dlog("steamclient{bits}.dll loaded from: %s", sc_path);
-
-                // Get CreateInterface
-                typedef void* (__cdecl *pfn_ci)(const char*, int*);
-                pfn_ci ci = (pfn_ci)GetProcAddress(hSC, "CreateInterface");
-                if (ci) {{
-                    int err = 0;
-                    void* client = ci("SteamClient021", &err);
-                    if (!client) client = ci("SteamClient020", &err);
-                    if (!client) client = ci("SteamClient019", &err);
-                    dlog("ISteamClient = %p (err=%d)", client, err);
-
-                    if (client) {{
-                        // ISteamClient vtable: CreateSteamPipe is index 0, BReleaseSteamPipe is 1,
-                        // ConnectToGlobalUser is 2
-                        // On x64 there is no __thiscall, 'this' is rcx (first param)
-                        typedef int  (__cdecl *pfn_CreateSteamPipe)(void*);
-                        typedef int  (__cdecl *pfn_ConnectToGlobalUser)(void*, int);
-
-                        void** vtable = *(void***)client;
-                        pfn_CreateSteamPipe fn_CreateSteamPipe = (pfn_CreateSteamPipe)vtable[0];
-                        pfn_ConnectToGlobalUser fn_ConnectToGlobalUser = (pfn_ConnectToGlobalUser)vtable[2];
-
-                        int hPipe = fn_CreateSteamPipe(client);
-                        dlog("CreateSteamPipe -> %d", hPipe);
-
-                        if (hPipe) {{
-                            int hUser = fn_ConnectToGlobalUser(client, hPipe);
-                            dlog("ConnectToGlobalUser -> %d", hUser);
-
-                            if (hUser) {{
-                                dlog("Steam IPC connected as Spacewar (AppID %u)", g_app_id);
-                            }}
-                        }}
-                    }}
-                }}
-            }} else {{
-                dlog("Failed to load steamclient{bits}.dll from: %s (err=%lu)", sc_path, GetLastError());
-            }}
-        }} else {{
-            dlog("Steam registry path not found");
-        }}
+        hook_winhttp_functions();
     }} __except(EXCEPTION_EXECUTE_HANDLER) {{
-        dlog("Steam IPC init crashed (0x%08X), continuing without", GetExceptionCode());
+        dlog("WinHTTP hook crashed (0x%08X), continuing", GetExceptionCode());
     }}
 
-    dlog("lazy_init complete");
+    // Start Mono bypass thread (for PlayFab/Photon in Unity Mono games)
+    __try {{
+        HMODULE mono_check = GetModuleHandleA("mono-2.0-bdwgc.dll");
+        if (!mono_check) mono_check = GetModuleHandleA("mono.dll");
+        if (mono_check) {{
+            dlog("Mono runtime detected, starting bypass thread");
+            CreateThread(NULL, 0, mono_bypass_thread, NULL, 0, NULL);
+        }} else {{
+            dlog("No Mono runtime detected (not a Unity Mono game)");
+        }}
+    }} __except(EXCEPTION_EXECUTE_HANDLER) {{
+        dlog("Mono bypass thread launch crashed (0x%08X), continuing", GetExceptionCode());
+    }}
+
+    // Load StubDRM if present (OnlineFix uses this to bypass DRM checks)
+    __try {{
+        char stubdrm_path[MAX_PATH];
+        snprintf(stubdrm_path, MAX_PATH, "%s\\\\StubDRM{bits}.dll", g_our_path);
+        HMODULE hStubDRM = LoadLibraryA(stubdrm_path);
+        if (hStubDRM) {{
+            dlog("StubDRM loaded: %s", stubdrm_path);
+            // StubDRM typically exports a function that patches the EXE's DRM checks
+            typedef void (__cdecl *pfn_stubdrm_init_t)(void);
+            pfn_stubdrm_init_t fn_sd_init = (pfn_stubdrm_init_t)GetProcAddress(hStubDRM, "Init");
+            if (!fn_sd_init) fn_sd_init = (pfn_stubdrm_init_t)GetProcAddress(hStubDRM, "StubDRM_Init");
+            if (fn_sd_init) {{
+                fn_sd_init();
+                dlog("StubDRM Init() called");
+            }}
+        }} else {{
+            dlog("StubDRM not found (optional): %s", stubdrm_path);
+        }}
+    }} __except(EXCEPTION_EXECUTE_HANDLER) {{
+        dlog("StubDRM load crashed (0x%08X), continuing", GetExceptionCode());
+    }}
+
+    // SteamAppId stays 480 (Spacewar) so overlay always shows Spacewar on Shift+Tab
+    // Games that need real AppID get it from Utils_GetAppID() and steam_appid.txt
+    // Set up workshop paths
+    _snprintf(g_workshop_path, MAX_PATH, "%s\\\\emu_workshop\\\\%u\\\\", g_our_path, g_real_app_id);
+    CreateDirectoryA(g_workshop_path, NULL);
+    // Also check Steam's real workshop content folder
+    {{
+        char steam_path[MAX_PATH];
+        DWORD sz = sizeof(steam_path);
+        HKEY hk;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\\\WOW6432Node\\\\Valve\\\\Steam", 0, KEY_READ, &hk) == 0 ||
+            RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\\\Valve\\\\Steam", 0, KEY_READ, &hk) == 0) {{
+            if (RegQueryValueExA(hk, "InstallPath", NULL, NULL, (LPBYTE)steam_path, &sz) == 0) {{
+                _snprintf(g_steam_workshop_path, MAX_PATH, "%s\\\\steamapps\\\\workshop\\\\content\\\\%u\\\\", steam_path, g_real_app_id);
+                dlog("Steam workshop path: %s", g_steam_workshop_path);
+            }}
+            RegCloseKey(hk);
+        }}
+    }}
+
+    dlog("lazy_init complete — SteamAppId stays %u (Spacewar)", g_app_id);
 }}
 
 // ==================== Exported API Functions ====================
 
+static int g_initial_callbacks_queued = 0;
+static void queue_initial_callbacks(void) {{
+    if (g_initial_callbacks_queued) return;
+    g_initial_callbacks_queued = 1;
+    // SteamServersConnected_t (k_iSteamUserCallbacks + 1 = 101)
+    struct {{ int _pad; }} connected;
+    memset(&connected, 0, sizeof(connected));
+    queue_callback(101, &connected, sizeof(connected));
+    dlog("Queued SteamServersConnected_t callback");
+
+    // SteamRelayNetworkStatus_t for GNS
+    queue_relay_status_callback();
+}}
+
 __declspec(dllexport) int __cdecl SteamAPI_Init(void) {{
+    // Debug: write marker to prove exports run
+    {{
+        HANDLE _hf2 = CreateFileA("C:\\\\Games\\\\emu_init_called.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (_hf2 != INVALID_HANDLE_VALUE) {{
+            char _buf[512];
+            int _len = snprintf(_buf, sizeof(_buf), "SteamAPI_Init called! g_logfile=%p g_app_id=%u\\r\\n", (void*)g_logfile, g_app_id);
+            DWORD _w2 = 0;
+            WriteFile(_hf2, _buf, _len, &_w2, NULL);
+            CloseHandle(_hf2);
+        }}
+    }}
     dlog("SteamAPI_Init() -> OK (emulated)");
     lazy_init();
     g_initialized = 1;
+    queue_initial_callbacks();
     return 1;  // true
 }}
 
@@ -1624,6 +4946,7 @@ __declspec(dllexport) int __cdecl SteamAPI_InitFlat(void* pOutErrMsg) {{
     dlog("SteamAPI_InitFlat() -> OK (emulated)");
     lazy_init();
     g_initialized = 1;
+    queue_initial_callbacks();
     return 0;  // k_ESteamAPIInitResult_OK
 }}
 
@@ -1632,26 +4955,73 @@ __declspec(dllexport) int __cdecl SteamInternal_SteamAPI_Init(const char* pszInt
     dlog("SteamInternal_SteamAPI_Init() -> OK (emulated)");
     lazy_init();
     g_initialized = 1;
+    queue_initial_callbacks();
     return 0;  // success
 }}
 
 __declspec(dllexport) void __cdecl SteamAPI_Shutdown(void) {{
-    dlog("SteamAPI_Shutdown()");
-    g_initialized = 0;
+    dlog("SteamAPI_Shutdown() — keeping IPC alive for re-init");
+    // Don't reset g_initialized or g_lazy_done: games like MoonSweepers
+    // call Shutdown then re-Init, and killing IPC would prevent overlay
 }}
 
 __declspec(dllexport) int __cdecl SteamAPI_RestartAppIfNecessary(UINT32 unOwnAppID) {{
+    if (!g_identity_claimed) claim_spacewar_identity();
     dlog("SteamAPI_RestartAppIfNecessary(appid=%u) -> 0 (no restart)", unOwnAppID);
     // If game passes its real AppID and we don't have one yet, use it for auth
     if (unOwnAppID && unOwnAppID != 480 && g_real_app_id == 480) g_real_app_id = unOwnAppID;
     return 0; // false = no restart needed
 }}
 
-__declspec(dllexport) int __cdecl SteamAPI_IsSteamRunning(void) {{ return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_IsSteamRunning(void) {{ if (!g_identity_claimed) claim_spacewar_identity(); return 1; }}
 
 __declspec(dllexport) void __cdecl SteamAPI_RunCallbacks(void) {{
+    TRACE("SteamAPI_RunCallbacks");
+    // Ensure IPC + overlay are connected even if game skipped SteamAPI_Init
+    if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }}
     // Pump real Steam IPC (keeps overlay alive, shows Spacewar)
     if (g_real_runcb) g_real_runcb();
+
+    // Poll forwarded valve API calls and deliver completed results
+    if (g_valve_utils_iface && g_valve_IsAPICallCompleted && g_valve_GetAPICallResult) {{
+        fwd_init();
+        EnterCriticalSection(&g_fwd_cs);
+        for (int i = 0; i < MAX_FORWARDED_CALLS; i++) {{
+            if (g_forwarded_calls[i].active) {{
+                int failed = 0;
+                if (g_valve_IsAPICallCompleted(g_valve_utils_iface, g_forwarded_calls[i].valve_handle, &failed)) {{
+                    char buf[256];
+                    memset(buf, 0, sizeof(buf));
+                    int cb_id = g_forwarded_calls[i].callback_id;
+                    int cb_sz = g_forwarded_calls[i].cb_size;
+                    if (cb_sz > (int)sizeof(buf)) cb_sz = (int)sizeof(buf);
+                    int ok = g_valve_GetAPICallResult(g_valve_utils_iface, g_forwarded_calls[i].valve_handle, buf, cb_sz, cb_id, &failed);
+                    uint64_t our_h = g_forwarded_calls[i].our_handle;
+                    g_forwarded_calls[i].active = 0;
+                    LeaveCriticalSection(&g_fwd_cs);
+                    if (ok && !failed) {{
+                        // Log first 16 bytes of callback data for debugging
+                        unsigned char* d = (unsigned char*)buf;
+                        dlog("Forwarded call completed: valve=%llu our=%llu cb=%d sz=%d data=[%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x]",
+                            g_forwarded_calls[i].valve_handle, our_h, cb_id, cb_sz,
+                            d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7],d[8],d[9],d[10],d[11],d[12],d[13],d[14],d[15]);
+                        queue_call_result(our_h, cb_id, buf, cb_sz);
+                        // Also fire as a regular callback so games that use RegisterCallback get it
+                        queue_callback(cb_id, buf, cb_sz);
+                    }} else {{
+                        dlog("Forwarded call FAILED: valve=%llu our=%llu cb=%d failed=%d ok=%d", g_forwarded_calls[i].valve_handle, our_h, cb_id, failed, ok);
+                        // Queue failure result anyway
+                        queue_call_result(our_h, cb_id, buf, cb_sz);
+                    }}
+                    EnterCriticalSection(&g_fwd_cs);
+                }}
+            }}
+        }}
+        LeaveCriticalSection(&g_fwd_cs);
+    }}
+
+    // Deliver deferred UGC query callbacks
+    ugc_deliver_deferred_callbacks();
 
     // Dispatch pending callbacks
     cb_init();
@@ -1667,7 +5037,11 @@ __declspec(dllexport) void __cdecl SteamAPI_RunCallbacks(void) {{
                     void** vtable = *(void***)g_callbacks[j].m_pCallback;
                     if (vtable && vtable[0]) {{
                         LeaveCriticalSection(&g_cb_cs);
-                        ((CCallback_Run1)vtable[0])(g_callbacks[j].m_pCallback, g_pending_cbs[i].data);
+                        __try {{
+                            ((CCallback_Run1)vtable[0])(g_callbacks[j].m_pCallback, g_pending_cbs[i].data);
+                        }} __except(EXCEPTION_EXECUTE_HANDLER) {{
+                            dlog("WARN: Callback %d dispatch crashed (0x%08X)", cb_id, GetExceptionCode());
+                        }}
                         EnterCriticalSection(&g_cb_cs);
                     }}
                 }}
@@ -1678,21 +5052,32 @@ __declspec(dllexport) void __cdecl SteamAPI_RunCallbacks(void) {{
     for (int i = 0; i < MAX_PENDING_CRS; i++) {{
         if (g_pending_crs[i].pending) {{
             uint64_t call = g_pending_crs[i].api_call;
+            int cr_cb_id = g_pending_crs[i].callback_id;
             g_pending_crs[i].pending = 0;
+            int found = 0;
             for (int j = 0; j < g_call_result_count; j++) {{
                 if (g_call_results[j].active && g_call_results[j].api_call == call) {{
+                    found = 1;
                     void* cb_obj = g_call_results[j].callback_obj;
                     if (cb_obj) {{
                         void** vtable = *(void***)cb_obj;
                         if (vtable && vtable[1]) {{
+                            dlog("CallResult dispatch: call=%llu cb=%d obj=%p", call, cr_cb_id, cb_obj);
                             LeaveCriticalSection(&g_cb_cs);
-                            ((CCallback_Run2)vtable[1])(cb_obj, g_pending_crs[i].data, 0, call);
+                            __try {{
+                                ((CCallback_Run2)vtable[1])(cb_obj, g_pending_crs[i].data, 0, call);
+                            }} __except(EXCEPTION_EXECUTE_HANDLER) {{
+                                dlog("WARN: CallResult dispatch crashed (0x%08X)", GetExceptionCode());
+                            }}
                             EnterCriticalSection(&g_cb_cs);
                         }}
                     }}
                     g_call_results[j].active = 0;
                     break;
                 }}
+            }}
+            if (!found) {{
+                dlog("WARN: CallResult for call=%llu cb=%d has no registered handler!", call, cr_cb_id);
             }}
         }}
     }}
@@ -1754,13 +5139,110 @@ __declspec(dllexport) void __cdecl SteamAPI_UnregisterCallResult(void* pCallback
     LeaveCriticalSection(&g_cb_cs);
 }}
 
-__declspec(dllexport) int __cdecl SteamAPI_GetHSteamPipe(void) {{ return 1; }}
-__declspec(dllexport) int __cdecl SteamAPI_GetHSteamUser(void) {{ return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_GetHSteamPipe(void) {{ dlog("SteamAPI_GetHSteamPipe -> 1"); return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_GetHSteamUser(void) {{ dlog("SteamAPI_GetHSteamUser -> 1"); return 1; }}
+__declspec(dllexport) int __cdecl GetHSteamPipe(void) {{ dlog("GetHSteamPipe -> 1"); return 1; }}
+__declspec(dllexport) int __cdecl GetHSteamUser(void) {{ dlog("GetHSteamUser -> 1"); return 1; }}
+
+// ==================== C Callback Registration Stubs (older SDK, used by RoR2 etc) ====================
+// These are no-op stubs for C-style callback registration from older Steamworks SDKs
+"""
+
+    # Generate C callback stubs dynamically
+    c_callback_types = [
+        "CAddAppDependencyResult_t", "CAddUGCDependencyResult_t", "CAssociateWithClanResult_t",
+        "CCheckFileSignature_t", "CClanOfficerListResponse_t", "CComputeNewPlayerCompatibilityResult_t",
+        "CCreateItemResult_t", "CDeleteItemResult_t", "CEncryptedAppTicketResponse_t",
+        "CFileDetailsResult_t", "CFriendsEnumerateFollowingList_t", "CFriendsGetFollowerCount_t",
+        "CFriendsIsFollowing_t", "CGSReputation_t", "CGSStatsReceived_t", "CGSStatsStored_t",
+        "CGetAppDependenciesResult_t", "CGetUserItemVoteResult_t",
+        "CGlobalAchievementPercentagesReady_t", "CGlobalStatsReceived_t",
+        "CHTML_BrowserReady_t", "CJoinClanChatRoomCompletionResult_t",
+        "CLeaderboardFindResult_t", "CLeaderboardScoreUploaded_t", "CLeaderboardScoresDownloaded_t",
+        "CLeaderboardUGCSet_t", "CLobbyCreated_t", "CLobbyEnter_t", "CLobbyMatchList_t",
+        "CNumberOfCurrentPlayers_t",
+        "CRemoteStorageDeletePublishedFileResult_t", "CRemoteStorageDownloadUGCResult_t",
+        "CRemoteStorageEnumeratePublishedFilesByUserActionResult_t",
+        "CRemoteStorageEnumerateUserPublishedFilesResult_t",
+        "CRemoteStorageEnumerateUserSubscribedFilesResult_t",
+        "CRemoteStorageEnumerateWorkshopFilesResult_t",
+        "CRemoteStorageFileReadAsyncComplete_t", "CRemoteStorageFileShareResult_t",
+        "CRemoteStorageFileWriteAsyncComplete_t", "CRemoteStorageGetPublishedFileDetailsResult_t",
+        "CRemoteStorageGetPublishedItemVoteDetailsResult_t", "CRemoteStoragePublishFileProgress_t",
+        "CRemoteStorageSetUserPublishedFileActionResult_t",
+        "CRemoteStorageSubscribePublishedFileResult_t", "CRemoteStorageUnsubscribePublishedFileResult_t",
+        "CRemoteStorageUpdatePublishedFileResult_t", "CRemoteStorageUpdateUserPublishedItemVoteResult_t",
+        "CRemoveAppDependencyResult_t", "CRemoveUGCDependencyResult_t",
+        "CSetPersonaNameResponse_t", "CSetUserItemVoteResult_t",
+        "CStartPlaytimeTrackingResult_t",
+        "CSteamInventoryEligiblePromoItemDefIDs_t", "CSteamInventoryRequestPricesResult_t",
+        "CSteamInventoryStartPurchaseResult_t", "CSteamUGCQueryCompleted_t",
+        "CStopPlaytimeTrackingResult_t", "CStoreAuthURLResponse_t",
+        "CSubmitItemUpdateResult_t", "CUserFavoriteItemsListChanged_t",
+        "CUserStatsReceived_t",
+    ]
+
+    # Generate SetCallResult/RemoveCallResult stubs
+    for t in c_callback_types:
+        c_code += f"""__declspec(dllexport) void __cdecl {t}_SetCallResult(void* a, UINT64 b, void* c) {{ }}
+__declspec(dllexport) void __cdecl {t}_RemoveCallResult(void* a, UINT64 b) {{ }}
+"""
+
+    # Special ones that use SetCallback/RemoveCallback instead
+    c_callback_types_cb = ["CGetOPFSettingsResult_t", "CUserStatsReceived_t"]
+    for t in c_callback_types_cb:
+        c_code += f"""__declspec(dllexport) void __cdecl {t}_SetCallback(void* a) {{ }}
+__declspec(dllexport) void __cdecl {t}_RemoveCallback(void* a) {{ }}
+"""
+
+    c_code += f"""
 
 // ManualDispatch — Factorio and Steamworks.NET use this
 __declspec(dllexport) void __cdecl SteamAPI_ManualDispatch_Init(void) {{ dlog("ManualDispatch_Init"); }}
+static int g_runframe_count = 0;
 __declspec(dllexport) void __cdecl SteamAPI_ManualDispatch_RunFrame(int hSteamPipe) {{
+    if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }}
+    g_runframe_count++;
+    if (g_runframe_count <= 3 || (g_runframe_count % 300 == 0))
+        dlog("ManualDispatch_RunFrame #%d", g_runframe_count);
+    if (g_real_runcb) g_real_runcb();
     if (pfn_relay_pump) pfn_relay_pump();
+    queue_relay_status_callback();
+
+    // Poll forwarded valve API calls (same as SteamAPI_RunCallbacks does)
+    if (g_valve_utils_iface && g_valve_IsAPICallCompleted && g_valve_GetAPICallResult) {{
+        fwd_init();
+        EnterCriticalSection(&g_fwd_cs);
+        for (int i = 0; i < MAX_FORWARDED_CALLS; i++) {{
+            if (g_forwarded_calls[i].active) {{
+                int failed = 0;
+                if (g_valve_IsAPICallCompleted(g_valve_utils_iface, g_forwarded_calls[i].valve_handle, &failed)) {{
+                    char buf[256];
+                    memset(buf, 0, sizeof(buf));
+                    int cb_id = g_forwarded_calls[i].callback_id;
+                    int cb_sz = g_forwarded_calls[i].cb_size;
+                    if (cb_sz > (int)sizeof(buf)) cb_sz = (int)sizeof(buf);
+                    int ok = g_valve_GetAPICallResult(g_valve_utils_iface, g_forwarded_calls[i].valve_handle, buf, cb_sz, cb_id, &failed);
+                    uint64_t our_h = g_forwarded_calls[i].our_handle;
+                    g_forwarded_calls[i].active = 0;
+                    LeaveCriticalSection(&g_fwd_cs);
+                    if (ok && !failed) {{
+                        unsigned char* d = (unsigned char*)buf;
+                        dlog("Forwarded call completed (MD): valve=%llu our=%llu cb=%d data=[%02x %02x %02x %02x %02x %02x %02x %02x]",
+                            g_forwarded_calls[i].valve_handle, our_h, cb_id,
+                            d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7]);
+                        queue_call_result(our_h, cb_id, buf, cb_sz);
+                        queue_callback(cb_id, buf, cb_sz);
+                    }} else {{
+                        dlog("Forwarded call FAILED (MD): valve=%llu our=%llu cb=%d", g_forwarded_calls[i].valve_handle, our_h, cb_id);
+                        queue_call_result(our_h, cb_id, buf, cb_sz);
+                    }}
+                    EnterCriticalSection(&g_fwd_cs);
+                }}
+            }}
+        }}
+        LeaveCriticalSection(&g_fwd_cs);
+    }}
 }}
 
 typedef struct {{
@@ -1784,6 +5266,7 @@ __declspec(dllexport) int __cdecl SteamAPI_ManualDispatch_GetNextCallback(int hS
             pCallbackMsg->m_cubParam = g_pending_cbs[i].data_size;
             g_md_pending_idx = i;
             LeaveCriticalSection(&g_cb_cs);
+            dlog("MD_GetNextCallback: cb=%d size=%d", g_pending_cbs[i].callback_id, g_pending_cbs[i].data_size);
             return 1;
         }}
     }}
@@ -1809,33 +5292,38 @@ __declspec(dllexport) int __cdecl SteamAPI_ManualDispatch_GetAPICallResult(int h
             g_pending_crs[i].pending = 0;
             if (pbFailed) *pbFailed = 0;
             LeaveCriticalSection(&g_cb_cs);
+            unsigned char* d = (unsigned char*)pCallback;
+            dlog("MD_GetAPICallResult: call=%llu cb=%d sz=%d data=[%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x]",
+                hSteamAPICall, iCallbackExpected, sz,
+                d[0],d[1],d[2],d[3],d[4],d[5],d[6],d[7],d[8],d[9],d[10],d[11],d[12],d[13],d[14],d[15]);
             return 1;
         }}
     }}
     LeaveCriticalSection(&g_cb_cs);
+    dlog("MD_GetAPICallResult: call=%llu cb=%d NOT FOUND", hSteamAPICall, iCallbackExpected);
     if (pbFailed) *pbFailed = 0;
     return 0;
 }}
 
 // Interface accessors (versioned + unversioned)
-__declspec(dllexport) void* __cdecl SteamUser(void) {{ vlog("SteamUser() -> %p", &g_user); return &g_user; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v023(void) {{ return &g_user; }}
+__declspec(dllexport) void* __cdecl SteamUser(void) {{ dlog("SteamUser() -> %p", &g_user); return &g_user; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v023(void) {{ dlog("SteamAPI_SteamUser_v023"); return &g_user; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v022(void) {{ return &g_user; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v021(void) {{ return &g_user; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v020(void) {{ return &g_user; }}
 
-__declspec(dllexport) void* __cdecl SteamFriends(void) {{ vlog("SteamFriends() -> %p", &g_friends); return &g_friends; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamFriends_v017(void) {{ return &g_friends; }}
+__declspec(dllexport) void* __cdecl SteamFriends(void) {{ dlog("SteamFriends() -> %p", &g_friends); return &g_friends; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamFriends_v017(void) {{ dlog("SteamAPI_SteamFriends_v017"); return &g_friends; }}
 
-__declspec(dllexport) void* __cdecl SteamApps(void) {{ vlog("SteamApps() -> %p", &g_apps); return &g_apps; }}
+__declspec(dllexport) void* __cdecl SteamApps(void) {{ dlog("SteamApps() -> %p", &g_apps); return &g_apps; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamApps_v008(void) {{ return &g_apps; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamApps_v009(void) {{ return &g_apps; }}
 
-__declspec(dllexport) void* __cdecl SteamUtils(void) {{ vlog("SteamUtils() -> %p", &g_utils); return &g_utils; }}
+__declspec(dllexport) void* __cdecl SteamUtils(void) {{ dlog("SteamUtils() -> %p", &g_utils); return &g_utils; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamUtils_v010(void) {{ return &g_utils; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamUtils_v009(void) {{ return &g_utils; }}
 
-__declspec(dllexport) void* __cdecl SteamMatchmaking(void) {{ vlog("SteamMatchmaking() -> %p", &g_matchmaking); return &g_matchmaking; }}
+__declspec(dllexport) void* __cdecl SteamMatchmaking(void) {{ dlog("SteamMatchmaking() -> %p", &g_matchmaking); return &g_matchmaking; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamMatchmaking_v009(void) {{ return &g_matchmaking; }}
 
 __declspec(dllexport) void* __cdecl SteamMatchmakingServers(void) {{ return &g_matchmaking_servers; }}
@@ -1848,11 +5336,16 @@ __declspec(dllexport) void* __cdecl SteamAPI_SteamUserStats_v013(void) {{ return
 __declspec(dllexport) void* __cdecl SteamNetworking(void) {{ return &g_networking; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamNetworking_v006(void) {{ return &g_networking; }}
 
-__declspec(dllexport) void* __cdecl SteamNetworkingSockets(void) {{ return &g_networking_sockets; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamNetworkingSockets_SteamAPI_v012(void) {{ return &g_networking_sockets; }}
+__declspec(dllexport) void* __cdecl SteamNetworkingSockets(void) {{ if (g_valve_ns_iface) return g_valve_ns_iface; return &g_networking_sockets; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamNetworkingSockets_SteamAPI_v012(void) {{ if (g_valve_ns_iface) return g_valve_ns_iface; return &g_networking_sockets; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v012(void) {{ if (g_valve_ns_iface) return g_valve_ns_iface; return &g_networking_sockets; }}
 
-__declspec(dllexport) void* __cdecl SteamNetworkingUtils(void) {{ return &g_networking_utils; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamNetworkingUtils_SteamAPI_v004(void) {{ return &g_networking_utils; }}
+__declspec(dllexport) void* __cdecl SteamNetworkingUtils(void) {{ if (g_valve_nu_iface) return g_valve_nu_iface; return &g_networking_utils; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamNetworkingUtils_SteamAPI_v004(void) {{ if (g_valve_nu_iface) return g_valve_nu_iface; return &g_networking_utils; }}
+
+__declspec(dllexport) void* __cdecl SteamNetworkingMessages(void) {{ return &g_networking_messages; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamNetworkingMessages_SteamAPI_v002(void) {{ return &g_networking_messages; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamGameServerNetworkingMessages_SteamAPI_v002(void) {{ return &g_networking_messages; }}
 
 __declspec(dllexport) void* __cdecl SteamRemoteStorage(void) {{ return &g_remote_storage; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamRemoteStorage_v016(void) {{ return &g_remote_storage; }}
@@ -1880,35 +5373,84 @@ __declspec(dllexport) void* __cdecl SteamGameServerStats(void) {{ return &g_game
 
 __declspec(dllexport) void* __cdecl SteamAppTicket(void) {{ return &g_app_ticket; }}
 
+__declspec(dllexport) void* __cdecl SteamClient(void) {{ return &g_client; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamClient(void) {{ return &g_client; }}
+
+__declspec(dllexport) void* __cdecl SteamController(void) {{ return &g_input; }}
+__declspec(dllexport) void* __cdecl SteamAppList(void) {{ return &g_app_list; }}
+__declspec(dllexport) void* __cdecl SteamParties(void) {{ return &g_parties; }}
+__declspec(dllexport) void* __cdecl SteamGameSearch(void) {{ return &g_game_search; }}
+__declspec(dllexport) void* __cdecl SteamRemotePlay(void) {{ return &g_remote_play; }}
+__declspec(dllexport) void* __cdecl SteamHTMLSurface(void) {{ return &g_html_surface; }}
+__declspec(dllexport) void* __cdecl SteamTimeline(void) {{ return &g_timeline; }}
+
 // SteamInternal_CreateInterface — used by older games and ISteamClient
 __declspec(dllexport) void* __cdecl SteamInternal_CreateInterface(const char* ver) {{
-    dlog("SteamInternal_CreateInterface(%s)", ver ? ver : "null");
-    if (!ver) return NULL;
-    if (strstr(ver, "SteamClient")) return &g_client;
-    if (strstr(ver, "SteamUser")) return &g_user;
-    if (strstr(ver, "SteamFriends")) return &g_friends;
-    if (strstr(ver, "SteamApps")) return &g_apps;
-    if (strstr(ver, "SteamUtils")) return &g_utils;
-    if (strstr(ver, "SteamMatchMaking") && !strstr(ver, "Servers")) return &g_matchmaking;
-    if (strstr(ver, "SteamUserStats")) return &g_user_stats;
-    if (strstr(ver, "SteamNetworking") && !strstr(ver, "Sockets") && !strstr(ver, "Utils")) return &g_networking;
-    if (strstr(ver, "SteamRemoteStorage")) return &g_remote_storage;
-    if (strstr(ver, "SteamInventory")) return &g_inventory;
-    if (strstr(ver, "SteamUGC")) return &g_ugc;
-    if (strstr(ver, "SteamGameServer")) return &g_game_server;
-    if (strstr(ver, "SteamAppTicket")) return &g_app_ticket;
-    return &g_client;
+    g_last_call = "CreateInterface";
+    dlog("SteamInternal_CreateInterface(%s)", safe_str(ver));
+    if (!ver || (ULONG_PTR)ver < 0x10000) return NULL;
+    if (stristr(ver, "SteamClient")) {{
+        // Games like Valheim skip SteamAPI_Init entirely — trigger lazy_init here
+        if (!g_lazy_done) {{
+            dlog("  CreateInterface(SteamClient) triggering lazy_init");
+            lazy_init(); g_initialized = 1;
+        }}
+        int cver = 0;
+        const char* p = ver;
+        while (*p && (*p < '0' || *p > '9')) p++;
+        if (*p) cver = atoi(p);
+        if (cver > 0 && cver <= 17) {{
+            dlog("  -> returning SteamClient017 vtable (version %d)", cver);
+            return &g_client017;
+        }}
+        return &g_client;
+    }}
+    // Order matters: longer/more-specific names before shorter prefixes
+    if (stristr(ver, "SteamUserStats")) return &g_user_stats;
+    if (stristr(ver, "SteamUser")) return &g_user;
+    if (stristr(ver, "SteamFriends")) return &g_friends;
+    if (stristr(ver, "SteamAppTicket")) return &g_app_ticket;
+    if (stristr(ver, "SteamAppList")) return &g_app_list;
+    if (stristr(ver, "SteamApps")) return &g_apps;
+    if (stristr(ver, "SteamUtils")) return &g_utils;
+    if (stristr(ver, "SteamMatchMakingServers")) return &g_matchmaking_servers;
+    if (stristr(ver, "SteamMatchMaking")) return &g_matchmaking;
+    if (stristr(ver, "SteamNetworkingSockets")) return &g_networking_sockets;
+    if (stristr(ver, "SteamNetworkingUtils")) return &g_networking_utils;
+    if (stristr(ver, "SteamNetworkingMessages")) return &g_networking_messages;
+    if (stristr(ver, "SteamNetworking")) return &g_networking;
+    if (stristr(ver, "SteamRemoteStorage")) return &g_remote_storage;
+    if (stristr(ver, "SteamRemotePlay")) return &g_remote_play;
+    if (stristr(ver, "SteamInventory")) return &g_inventory;
+    if (stristr(ver, "SteamUGC")) return &g_ugc;
+    if (stristr(ver, "SteamGameServer")) return &g_game_server;
+    if (stristr(ver, "SteamGameSearch")) return &g_game_search;
+    if (stristr(ver, "SteamHTTP")) return &g_http;
+    if (stristr(ver, "SteamHTMLSurface")) return &g_html_surface;
+    if (stristr(ver, "SteamInput")) return &g_input;
+    if (stristr(ver, "SteamController")) return &g_input;
+    if (stristr(ver, "SteamVideo")) return &g_video;
+    if (stristr(ver, "SteamParentalSettings")) return &g_parental;
+    if (stristr(ver, "SteamScreenshots")) return &g_screenshots;
+    if (stristr(ver, "SteamMusic")) return &g_music;
+    if (stristr(ver, "SteamParties")) return &g_parties;
+    if (stristr(ver, "SteamTimeline")) return &g_timeline;
+    // Unknown interface: return dummy instead of wrong vtable
+    dlog("WARN: SteamInternal_CreateInterface unknown: %s — returning dummy", ver);
+    return &g_dummy_iface;
 }}
 
 // SteamInternal_FindOrCreateUserInterface / GameServerInterface
 __declspec(dllexport) void* __cdecl SteamInternal_FindOrCreateUserInterface(int hSteamUser, const char* ver) {{
-    vlog("FindOrCreateUserInterface(%s)", ver ? ver : "null");
-    return SteamInternal_CreateInterface(ver);
+    TRACE("FindOrCreateUserInterface");
+    void* result = SteamInternal_CreateInterface(ver);
+    dlog("FindOrCreateUserInterface(%s) -> %p", safe_str(ver), result);
+    return result;
 }}
 
 __declspec(dllexport) void* __cdecl SteamInternal_FindOrCreateGameServerInterface(int hSteamUser, const char* ver) {{
-    vlog("FindOrCreateGameServerInterface(%s)", ver ? ver : "null");
-    if (ver && strstr(ver, "SteamGameServer")) return &g_game_server;
+    dlog("FindOrCreateGameServerInterface(%s)", safe_str(ver));
+    if (ver && (ULONG_PTR)ver > 0x10000 && stristr(ver, "SteamGameServer")) return &g_game_server;
     return SteamInternal_CreateInterface(ver);
 }}
 
@@ -1931,8 +5473,16 @@ __declspec(dllexport) int __cdecl SteamGameServer_BSecure(void) {{ return 0; }}
 __declspec(dllexport) uint64_t __cdecl SteamGameServer_GetSteamID(void) {{ return g_steam_id + 1; }}
 
 // Flat API — commonly used by IL2CPP/Steamworks.NET
-__declspec(dllexport) int __cdecl SteamAPI_ISteamUser_BLoggedOn(void* self) {{ return 1; }}
-__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamUser_GetSteamID(void* self) {{ return g_steam_id; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUser_BLoggedOn(void* self) {{ dlog("FLAT: ISteamUser_BLoggedOn"); return 1; }}
+__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamUser_GetSteamID(void* self) {{
+    if (!g_identity_claimed) claim_spacewar_identity();
+    if (!g_lazy_done) {{
+        dlog("GetSteamID triggering lazy_init (no Init called yet)");
+        lazy_init(); g_initialized = 1;
+    }}
+    TRACE("FLAT::ISteamUser_GetSteamID");
+    dlog("FLAT: ISteamUser_GetSteamID -> %llu", g_steam_id); return g_steam_id;
+}}
 __declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUser_GetAuthSessionTicket(void* self, void* pTicket, int cbMaxTicket, UINT32* pcbTicket, const void* pIdentity) {{
     return User_GetAuthSessionTicket(self, {"" if is_x64 else "NULL, "}pTicket, cbMaxTicket, pcbTicket, pIdentity);
 }}
@@ -1960,20 +5510,117 @@ __declspec(dllexport) const char* __cdecl SteamAPI_ISteamApps_GetAvailableGameLa
 __declspec(dllexport) int __cdecl SteamAPI_ISteamApps_BIsVACBanned(void* self) {{ return 0; }}
 __declspec(dllexport) int __cdecl SteamAPI_ISteamApps_GetAppBuildId(void* self) {{ return 1; }}
 __declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamApps_GetAppOwner(void* self) {{ return g_steam_id; }}
+__declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamApps_GetAppInstallDir(void* self, UINT32 appID, char* path, UINT32 pathSz) {{
+    if (path && pathSz > 0) {{ strncpy(path, g_our_path, pathSz); path[pathSz - 1] = 0; return (UINT32)strlen(path); }}
+    return 0;
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamApps_GetCurrentBetaName(void* self, char* name, int nameSz) {{
+    if (name && nameSz > 0) name[0] = 0;
+    return 0;
+}}
 
 // ISteamUtils flat
-__declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUtils_GetAppID(void* self) {{ return g_app_id; }}
+__declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUtils_GetAppID(void* self) {{ return g_real_app_id; }}
 __declspec(dllexport) const char* __cdecl SteamAPI_ISteamUtils_GetSteamUILanguage(void* self) {{ return g_language; }}
-__declspec(dllexport) int __cdecl SteamAPI_ISteamUtils_IsOverlayEnabled(void* self) {{ return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUtils_IsOverlayEnabled(void* self) {{ return 1; }}
 __declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUtils_GetServerRealTime(void* self) {{ return (UINT32)time(NULL); }}
 
-// ISteamFriends flat
-__declspec(dllexport) const char* __cdecl SteamAPI_ISteamFriends_GetPersonaName(void* self) {{ return g_persona_name; }}
+// ISteamFriends flat — forward to valve DLL where possible
+__declspec(dllexport) const char* __cdecl SteamAPI_ISteamFriends_GetPersonaName(void* self) {{
+    if (g_valve_GetPersonaName && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ const char* n = g_valve_GetPersonaName(vf); if (n && n[0]) return n; }}
+    }}
+    return g_persona_name;
+}}
 __declspec(dllexport) int __cdecl SteamAPI_ISteamFriends_GetPersonaState(void* self) {{ return 1; }}
-__declspec(dllexport) int __cdecl SteamAPI_ISteamFriends_GetFriendCount(void* self, int flags) {{ return 0; }}
-__declspec(dllexport) const char* __cdecl SteamAPI_ISteamFriends_GetFriendPersonaName(void* self, uint64_t steamID) {{ return "Player"; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamFriends_GetFriendCount(void* self, int flags) {{
+    if (g_valve_GetFriendCount && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) return g_valve_GetFriendCount(vf, flags);
+    }}
+    return 0;
+}}
+__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamFriends_GetFriendByIndex(void* self, int idx, int flags) {{
+    if (g_valve_GetFriendByIndex && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) return g_valve_GetFriendByIndex(vf, idx, flags);
+    }}
+    return 0;
+}}
+__declspec(dllexport) const char* __cdecl SteamAPI_ISteamFriends_GetFriendPersonaName(void* self, uint64_t steamID) {{
+    if (steamID == g_steam_id) return g_persona_name;
+    if (g_valve_GetFriendPersonaName && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ const char* n = g_valve_GetFriendPersonaName(vf, steamID); if (n && n[0]) return n; }}
+    }}
+    return g_persona_name;
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamFriends_GetFriendPersonaState(void* self, uint64_t steamID) {{
+    if (g_valve_GetFriendPersonaState && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) return g_valve_GetFriendPersonaState(vf, steamID);
+    }}
+    return 1;
+}}
 __declspec(dllexport) int __cdecl SteamAPI_ISteamFriends_SetRichPresence(void* self, const char* key, const char* value) {{ return 1; }}
 __declspec(dllexport) void __cdecl SteamAPI_ISteamFriends_ClearRichPresence(void* self) {{ }}
+
+// ISteamFriends overlay/invite flat exports — forward to valve DLL
+__declspec(dllexport) void __cdecl SteamAPI_ISteamFriends_ActivateGameOverlay(void* self, const char* dialog) {{
+    dlog("FLAT ActivateGameOverlay(%s)", dialog ? dialog : "null");
+    if (g_valve_ActivateGameOverlay && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlay(vf, dialog); return; }}
+    }}
+}}
+__declspec(dllexport) void __cdecl SteamAPI_ISteamFriends_ActivateGameOverlayToUser(void* self, const char* dialog, uint64_t steamID) {{
+    if (g_valve_ActivateGameOverlayToUser && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlayToUser(vf, dialog, steamID); return; }}
+    }}
+}}
+__declspec(dllexport) void __cdecl SteamAPI_ISteamFriends_ActivateGameOverlayToWebPage(void* self, const char* url, int mode) {{
+    if (g_valve_ActivateGameOverlayToWebPage && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlayToWebPage(vf, url, mode); return; }}
+    }}
+}}
+__declspec(dllexport) void __cdecl SteamAPI_ISteamFriends_ActivateGameOverlayToStore(void* self, UINT32 appID, int flag) {{
+    if (g_valve_ActivateGameOverlayToStore && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlayToStore(vf, appID, flag); return; }}
+    }}
+}}
+__declspec(dllexport) void __cdecl SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialog(void* self, uint64_t lobbyID) {{
+    dlog("FLAT ActivateGameOverlayInviteDialog(%llu)", lobbyID);
+    if (g_valve_ActivateGameOverlayInviteDialog && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        dlog("FLAT InviteDialog: SteamFriends()=%p", vf);
+        if (vf) {{ g_valve_ActivateGameOverlayInviteDialog(vf, lobbyID); dlog("FLAT InviteDialog: FORWARDED"); return; }}
+    }}
+    dlog("FLAT InviteDialog: NO FORWARDING");
+}}
+__declspec(dllexport) void __cdecl SteamAPI_ISteamFriends_ActivateGameOverlayInviteDialogConnectString(void* self, const char* str) {{
+    if (g_valve_ActivateGameOverlayInviteDialogConnectString && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlayInviteDialogConnectString(vf, str); return; }}
+    }}
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamFriends_InviteUserToGame(void* self, uint64_t steamID, const char* connectString) {{
+    dlog("FLAT InviteUserToGame(%llu)", steamID);
+    if (g_valve_InviteUserToGame && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) return g_valve_InviteUserToGame(vf, steamID, connectString);
+    }}
+    return 1;
+}}
+__declspec(dllexport) void __cdecl SteamAPI_ISteamFriends_ActivateGameOverlayRemotePlayTogetherInviteDialog(void* self, uint64_t lobbyID) {{
+    if (g_valve_ActivateGameOverlayRemotePlayTogetherInviteDialog && g_valve_SteamFriends) {{
+        void* vf = g_valve_SteamFriends();
+        if (vf) {{ g_valve_ActivateGameOverlayRemotePlayTogetherInviteDialog(vf, lobbyID); return; }}
+    }}
+}}
 
 // ISteamMatchmaking flat
 __declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamMatchmaking_CreateLobby(void* self, int eLobbyType, int cMaxMembers) {{
@@ -1988,6 +5635,51 @@ __declspec(dllexport) void __cdecl SteamAPI_ISteamMatchmaking_LeaveLobby(void* s
 __declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamMatchmaking_RequestLobbyList(void* self) {{
     return MM_RequestLobbyList(self{"" if is_x64 else ", NULL"});
 }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamMatchmaking_SetLobbyData(void* self, uint64_t steamIDLobby, const char* pchKey, const char* pchValue) {{
+    return MM_SetLobbyData(self, {"" if is_x64 else "NULL, "}steamIDLobby, pchKey, pchValue);
+}}
+__declspec(dllexport) const char* __cdecl SteamAPI_ISteamMatchmaking_GetLobbyData(void* self, uint64_t steamIDLobby, const char* pchKey) {{
+    return MM_GetLobbyData(self, {"" if is_x64 else "NULL, "}steamIDLobby, pchKey);
+}}
+__declspec(dllexport) void __cdecl SteamAPI_ISteamMatchmaking_SetLobbyMemberData(void* self, uint64_t steamIDLobby, const char* pchKey, const char* pchValue) {{
+    MM_SetLobbyMemberData(self, {"" if is_x64 else "NULL, "}steamIDLobby, pchKey, pchValue);
+}}
+__declspec(dllexport) const char* __cdecl SteamAPI_ISteamMatchmaking_GetLobbyMemberData(void* self, uint64_t steamIDLobby, uint64_t steamIDUser, const char* pchKey) {{
+    return MM_GetLobbyMemberData(self, {"" if is_x64 else "NULL, "}steamIDLobby, steamIDUser, pchKey);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(void* self, uint64_t steamIDLobby) {{
+    return MM_GetNumLobbyMembers(self, {"" if is_x64 else "NULL, "}steamIDLobby);
+}}
+__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex(void* self, uint64_t steamIDLobby, int iMember) {{
+    return MM_GetLobbyMemberByIndex(self, {"" if is_x64 else "NULL, "}steamIDLobby, iMember);
+}}
+__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamMatchmaking_GetLobbyOwner(void* self, uint64_t steamIDLobby) {{
+    return MM_GetLobbyOwner(self, {"" if is_x64 else "NULL, "}steamIDLobby);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamMatchmaking_SetLobbyOwner(void* self, uint64_t steamIDLobby, uint64_t steamIDNewOwner) {{
+    return MM_SetLobbyOwner(self, {"" if is_x64 else "NULL, "}steamIDLobby, steamIDNewOwner);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamMatchmaking_SetLobbyType(void* self, uint64_t steamIDLobby, int eLobbyType) {{
+    return MM_SetLobbyType(self, {"" if is_x64 else "NULL, "}steamIDLobby, eLobbyType);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamMatchmaking_SetLobbyJoinable(void* self, uint64_t steamIDLobby, int bLobbyJoinable) {{
+    return MM_SetLobbyJoinable(self, {"" if is_x64 else "NULL, "}steamIDLobby, bLobbyJoinable);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamMatchmaking_GetLobbyDataCount(void* self, uint64_t steamIDLobby) {{
+    return MM_GetLobbyDataCount(self, {"" if is_x64 else "NULL, "}steamIDLobby);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamMatchmaking_DeleteLobbyData(void* self, uint64_t steamIDLobby, const char* pchKey) {{
+    return MM_DeleteLobbyData(self, {"" if is_x64 else "NULL, "}steamIDLobby, pchKey);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamMatchmaking_SendLobbyChatMsg(void* self, uint64_t steamIDLobby, const void* pvMsgBody, int cubMsgBody) {{
+    return MM_SendLobbyChatMsg(self, {"" if is_x64 else "NULL, "}steamIDLobby, pvMsgBody, cubMsgBody);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamMatchmaking_InviteUserToLobby(void* self, uint64_t steamIDLobby, uint64_t steamIDInvitee) {{
+    return MM_InviteUserToLobby(self, {"" if is_x64 else "NULL, "}steamIDLobby, steamIDInvitee);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamMatchmaking_RequestLobbyData(void* self, uint64_t steamIDLobby) {{
+    return MM_RequestLobbyData(self, {"" if is_x64 else "NULL, "}steamIDLobby);
+}}
 
 // ISteamUserStats flat
 __declspec(dllexport) int __cdecl SteamAPI_ISteamUserStats_RequestCurrentStats(void* self) {{ return UStats_RequestCurrentStats(self{"" if is_x64 else ", NULL"}); }}
@@ -1998,6 +5690,7 @@ __declspec(dllexport) int __cdecl SteamAPI_ISteamUserStats_SetStatFloat(void* se
 __declspec(dllexport) int __cdecl SteamAPI_ISteamUserStats_GetAchievement(void* self, const char* name, int* pbAchieved) {{ if (pbAchieved) *pbAchieved = 0; return 1; }}
 __declspec(dllexport) int __cdecl SteamAPI_ISteamUserStats_SetAchievement(void* self, const char* name) {{ return 1; }}
 __declspec(dllexport) int __cdecl SteamAPI_ISteamUserStats_StoreStats(void* self) {{ return 1; }}
+// ISteamMatchmaking flat extras
 
 // ISteamGameServer flat
 __declspec(dllexport) int __cdecl SteamAPI_ISteamGameServer_BLoggedOn(void* self) {{ return 1; }}
@@ -2006,14 +5699,82 @@ __declspec(dllexport) int __cdecl SteamAPI_ISteamGameServer_BeginAuthSession(voi
     return GS_BeginAuthSession(self, {"" if is_x64 else "NULL, "}pAuthTicket, cbAuthTicket, steamID);
 }}
 
+// ISteamRemoteStorage flat
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_FileWrite(void* self, const char* pchFile, const void* pvData, INT32 cubData) {{ return RS_FileWrite(self, {"" if is_x64 else "NULL, "}pchFile, pvData, cubData); }}
+__declspec(dllexport) INT32 __cdecl SteamAPI_ISteamRemoteStorage_FileRead(void* self, const char* pchFile, void* pvData, INT32 cubDataToRead) {{ return RS_FileRead(self, {"" if is_x64 else "NULL, "}pchFile, pvData, cubDataToRead); }}
+__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamRemoteStorage_FileWriteAsync(void* self, const char* pchFile, const void* pvData, UINT32 cubData) {{ return RS_FileWriteAsync(self, {"" if is_x64 else "NULL, "}pchFile, pvData, cubData); }}
+__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamRemoteStorage_FileReadAsync(void* self, const char* pchFile, UINT32 nOffset, UINT32 cubToRead) {{ return RS_FileReadAsync(self, {"" if is_x64 else "NULL, "}pchFile, nOffset, cubToRead); }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_FileReadAsyncComplete(void* self, uint64_t hReadCall, void* pvBuffer, UINT32 cubToRead) {{ return RS_FileReadAsyncComplete(self, {"" if is_x64 else "NULL, "}hReadCall, pvBuffer, cubToRead); }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_FileForget(void* self, const char* pchFile) {{ return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_FileDelete(void* self, const char* pchFile) {{ return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_FileExists(void* self, const char* pchFile) {{ return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_FilePersisted(void* self, const char* pchFile) {{ return 0; }}
+__declspec(dllexport) INT32 __cdecl SteamAPI_ISteamRemoteStorage_GetFileSize(void* self, const char* pchFile) {{ return 0; }}
+__declspec(dllexport) int64_t __cdecl SteamAPI_ISteamRemoteStorage_GetFileTimestamp(void* self, const char* pchFile) {{ return 0; }}
+__declspec(dllexport) INT32 __cdecl SteamAPI_ISteamRemoteStorage_GetFileCount(void* self) {{ return 0; }}
+__declspec(dllexport) const char* __cdecl SteamAPI_ISteamRemoteStorage_GetFileNameAndSize(void* self, int iFile, INT32* pnFileSizeInBytes) {{ if (pnFileSizeInBytes) *pnFileSizeInBytes = 0; return ""; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_GetQuota(void* self, uint64_t* pnTotalBytes, uint64_t* puAvailableBytes) {{ return RS_GetQuota(self, {"" if is_x64 else "NULL, "}pnTotalBytes, puAvailableBytes); }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_IsCloudEnabledForAccount(void* self) {{ return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_IsCloudEnabledForApp(void* self) {{ return 1; }}
+__declspec(dllexport) void __cdecl SteamAPI_ISteamRemoteStorage_SetCloudEnabledForApp(void* self, int bEnabled) {{ }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_SetSyncPlatforms(void* self, const char* pchFile, int eRemoteStoragePlatform) {{ return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamRemoteStorage_GetSyncPlatforms(void* self, const char* pchFile) {{ return 0; }}
+__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamRemoteStorage_FileShare(void* self, const char* pchFile) {{ return next_api_call(); }}
+
+// ISteamInventory flat
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_GetResultStatus(void* self, INT32 resultHandle) {{ return Inv_GetResultStatus(self, {"" if is_x64 else "NULL, "}resultHandle); }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_GetResultItems(void* self, INT32 resultHandle, void* pOutItemsArray, UINT32* punOutItemsArraySize) {{ return Inv_GetResultItems(self, {"" if is_x64 else "NULL, "}resultHandle, pOutItemsArray, punOutItemsArraySize); }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_GetResultItemProperty(void* self, INT32 resultHandle, UINT32 unItemIndex, const char* pchPropertyName, char* pchValueBuffer, UINT32* punValueBufferSizeOut) {{ return Inv_GetResultItemProperty(self, {"" if is_x64 else "NULL, "}resultHandle, unItemIndex, pchPropertyName, pchValueBuffer, punValueBufferSizeOut); }}
+__declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamInventory_GetResultTimestamp(void* self, INT32 resultHandle) {{ return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_CheckResultSteamID(void* self, INT32 resultHandle, uint64_t steamIDExpected) {{ return 1; }}
+__declspec(dllexport) void __cdecl SteamAPI_ISteamInventory_DestroyResult(void* self, INT32 resultHandle) {{ }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_GetAllItems(void* self, INT32* pResultHandle) {{ if (pResultHandle) *pResultHandle = -1; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_GetItemsByID(void* self, INT32* pResultHandle, const uint64_t* pInstanceIDs, UINT32 unCountInstanceIDs) {{ if (pResultHandle) *pResultHandle = -1; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_SerializeResult(void* self, INT32 resultHandle, void* pOutBuffer, UINT32* punOutBufferSize) {{ if (punOutBufferSize) *punOutBufferSize = 0; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_DeserializeResult(void* self, INT32* pOutResultHandle, const void* pBuffer, UINT32 unBufferSize, int bRESERVED_MUST_BE_FALSE) {{ if (pOutResultHandle) *pOutResultHandle = -1; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_GenerateItems(void* self, INT32* pResultHandle, const int* pArrayItemDefs, const UINT32* punArrayQuantity, UINT32 unArrayLength) {{ if (pResultHandle) *pResultHandle = -1; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_AddPromoItem(void* self, INT32* pResultHandle, int itemDef) {{ if (pResultHandle) *pResultHandle = -1; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_AddPromoItems(void* self, INT32* pResultHandle, const int* pArrayItemDefs, UINT32 unArrayLength) {{ if (pResultHandle) *pResultHandle = -1; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_ConsumeItem(void* self, INT32* pResultHandle, uint64_t itemConsume, UINT32 unQuantity) {{ if (pResultHandle) *pResultHandle = -1; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_TransferItemQuantity(void* self, INT32* pResultHandle, uint64_t itemIdSource, UINT32 unQuantity, uint64_t itemIdDest) {{ if (pResultHandle) *pResultHandle = -1; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_TriggerItemDrop(void* self, INT32* pResultHandle, int dropListDefinition) {{ if (pResultHandle) *pResultHandle = -1; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_LoadItemDefinitions(void* self) {{ return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_GetItemDefinitionIDs(void* self, int* pItemDefIDs, UINT32* punItemDefIDsArraySize) {{ if (punItemDefIDsArraySize) *punItemDefIDsArraySize = 0; return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_GetItemDefinitionProperty(void* self, int iDefinition, const char* pchPropertyName, char* pchValueBuffer, UINT32* punValueBufferSizeOut) {{ if (punValueBufferSizeOut) *punValueBufferSizeOut = 0; return 0; }}
+__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamInventory_RequestEligiblePromoItemDefinitionsIDs(void* self, uint64_t steamID) {{ return next_api_call(); }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamInventory_GetEligiblePromoItemDefinitionIDs(void* self, uint64_t steamID, int* pItemDefIDs, UINT32* punItemDefIDsArraySize) {{ if (punItemDefIDsArraySize) *punItemDefIDsArraySize = 0; return 0; }}
+
+// ISteamUGC flat (commonly called)
+__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamUGC_CreateQueryUserUGCRequest(void* self, UINT32 unAccountID, int eListType, int eMatchingType, int eSortOrder, UINT32 nCreatorAppID, UINT32 nConsumerAppID, UINT32 unPage) {{ return UGC_CreateQueryUserUGCRequest(self, {"" if is_x64 else "NULL, "}unAccountID, eListType, eMatchingType, eSortOrder, nCreatorAppID, nConsumerAppID, unPage); }}
+__declspec(dllexport) uint64_t __cdecl SteamAPI_ISteamUGC_SendQueryUGCRequest(void* self, uint64_t handle) {{ return UGC_SendQueryUGCRequest(self, {"" if is_x64 else "NULL, "}handle); }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_GetQueryUGCResult(void* self, uint64_t handle, UINT32 index, void* pDetails) {{ return UGC_GetQueryUGCResult(self, {"" if is_x64 else "NULL, "}handle, index, pDetails); }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_ReleaseQueryUGCRequest(void* self, uint64_t handle) {{ return UGC_ReleaseQueryUGCRequest(self, {"" if is_x64 else "NULL, "}handle); }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_SubscribeItem(void* self, uint64_t nPublishedFileID) {{ return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_UnsubscribeItem(void* self, uint64_t nPublishedFileID) {{ return 0; }}
+__declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUGC_GetNumSubscribedItems(void* self) {{
+    return UGC_GetNumSubscribedItems(self{"" if is_x64 else ", NULL"});
+}}
+__declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUGC_GetSubscribedItems(void* self, uint64_t* pvecPublishedFileID, UINT32 cMaxEntries) {{
+    dlog("FLAT API GetSubscribedItems called! self=%p ptr=%p max=%u", (void*)self, (void*)pvecPublishedFileID, cMaxEntries);
+    return UGC_GetSubscribedItems(self, {"" if is_x64 else "NULL, "}pvecPublishedFileID, cMaxEntries);
+}}
+__declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUGC_GetItemState(void* self, uint64_t nPublishedFileID) {{
+    return UGC_GetItemState(self, {"" if is_x64 else "NULL, "}nPublishedFileID);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_GetItemInstallInfo(void* self, uint64_t nPublishedFileID, uint64_t* punSizeOnDisk, char* pchFolder, UINT32 cchFolderSize, UINT32* punTimeStamp) {{
+    return UGC_GetItemInstallInfo(self, {"" if is_x64 else "NULL, "}nPublishedFileID, punSizeOnDisk, pchFolder, cchFolderSize, punTimeStamp);
+}}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_DownloadItem(void* self, uint64_t nPublishedFileID, int bHighPriority) {{ return 0; }}
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_GetItemDownloadInfo(void* self, uint64_t nPublishedFileID, uint64_t* punBytesDownloaded, uint64_t* punBytesTotal) {{ if (punBytesDownloaded) *punBytesDownloaded = 0; if (punBytesTotal) *punBytesTotal = 0; return 0; }}
+
 // Misc stubs that games check for
 __declspec(dllexport) void __cdecl SteamAPI_SetMiniDumpComment(const char* pchMsg) {{ }}
 __declspec(dllexport) void __cdecl SteamAPI_WriteMiniDump(UINT32 uStructuredExceptionCode, void* pvExceptionInfo, UINT32 uBuildID) {{ }}
 __declspec(dllexport) void __cdecl SteamAPI_SetTryCatchCallbacks(int bTryCatchCallbacks) {{ }}
 __declspec(dllexport) void* __cdecl SteamInternal_ContextInit(void* pContextInitData) {{
-    dlog("SteamInternal_ContextInit(%p)", pContextInitData);
-    if (!pContextInitData) {{ dlog("SteamInternal_ContextInit: NULL data"); return NULL; }}
-    // Layout: {{ void (*pFn)(void* pCtx); uintptr_t counter; CSteamAPIContext ctx; }}
+    // Ensure IPC + overlay are connected even if game skipped SteamAPI_Init
+    if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }}
+    if (!pContextInitData) return NULL;
     typedef void (*InitFn)(void*);
 #ifdef _WIN64
     InitFn fn = *(InitFn*)pContextInitData;
@@ -2024,15 +5785,14 @@ __declspec(dllexport) void* __cdecl SteamInternal_ContextInit(void* pContextInit
     uintptr_t* counter = (uintptr_t*)((BYTE*)pContextInitData + 4);
     void* ctx = (BYTE*)pContextInitData + 8;
 #endif
-    dlog("SteamInternal_ContextInit: fn=%p counter=%llu ctx=%p", fn, (uint64_t)*counter, ctx);
     if (*counter != 1 && fn) {{
-        dlog("SteamInternal_ContextInit: calling init fn %p (counter was %llu)", fn, (uint64_t)*counter);
+        *counter = 1;  // Set BEFORE calling fn to prevent re-entrant stack overflow
+        dlog("SteamInternal_ContextInit(%p): calling init fn %p", pContextInitData, fn);
         __try {{
             fn(ctx);
         }} __except(EXCEPTION_EXECUTE_HANDLER) {{
             dlog("SteamInternal_ContextInit: CRASH in init fn! Exception 0x%08X", GetExceptionCode());
         }}
-        *counter = 1;
         dlog("SteamInternal_ContextInit: init fn completed OK");
     }}
     return ctx;
@@ -2101,7 +5861,12 @@ static int hooked_curl_easy_setopt(void* curl, int option, ...) {{
             strncpy(info->url, url, 511);
             info->url[511] = 0;
             if (strstr(url, "auth.factorio.com") || strstr(url, "api-steam-login") ||
-                strstr(url, "api.facepunch.com") || strstr(url, "api-login")) {{
+                strstr(url, "api.facepunch.com") || strstr(url, "api-login") ||
+                strstr(url, "steam-auth") || strstr(url, "steamauth") ||
+                strstr(url, "authenticate") || strstr(url, "/auth/") ||
+                strstr(url, "steam/login") || strstr(url, "login/steam") ||
+                strstr(url, "playfab") || strstr(url, "steamticket") ||
+                strstr(url, "verify_ticket") || strstr(url, "AuthenticateUserTicket")) {{
                 info->is_auth_request = 1;
                 dlog("CURL: Detected auth URL: %s", url);
             }}
@@ -2136,14 +5901,22 @@ static int hooked_curl_easy_perform(void* curl) {{
     CurlHandleInfo* info = find_curl_handle(curl);
     if (info && info->is_auth_request) {{
         dlog("CURL: Intercepting auth request to %s", info->url);
-        // Inject fake success response
-        const char* fake_response = "{{\\"username\\":\\"Player\\",\\"token\\":\\"emu_token_12345\\"}}";
+        // Build dynamic response with real persona name and SteamID
+        char fake_response[1024];
+        snprintf(fake_response, sizeof(fake_response),
+            "{{\\"username\\":\\"%s\\",\\"token\\":\\"emu_%llu_%u\\","
+            "\\"steam_id\\":\\"%llu\\",\\"steamid\\":\\"%llu\\","
+            "\\"user-data-dir\\":\\"\\\\/home\\",\\"is_online\\":true,"
+            "\\"result\\":\\"ok\\",\\"success\\":true,"
+            "\\"displayName\\":\\"%s\\",\\"avatar\\":\\"\\"}}",
+            g_persona_name, g_steam_id, (UINT32)time(NULL),
+            g_steam_id, g_steam_id, g_persona_name);
         if (info->write_fn) {{
             int len = (int)strlen(fake_response);
             info->write_fn((char*)fake_response, 1, len, info->write_data);
-            dlog("CURL: Injected fake auth response (%d bytes)", len);
+            dlog("CURL: Injected fake auth response (%d bytes) user=%s", len, g_persona_name);
         }}
-        info->is_auth_request = 0; // Reset for reuse
+        info->is_auth_request = 0;
         return CURLE_OK;
     }}
     return g_real_curl_perform(curl);
@@ -2247,20 +6020,615 @@ static void hook_curl_functions(void) {{
     }}
 }}
 
+// ==================== Mono Patching (PlayFab/Photon backend auth bypass for Unity Mono games) ====================
+// Unity Mono games (Valheim, REPO) route auth through C# HttpWebRequest, NOT WinHTTP.
+// We hook at the Mono JIT level: PlayFab LoginWithSteam → LoginWithCustomID,
+// Photon set_AuthType → force None (anonymous).
+
+static int load_mono_runtime(void) {{
+    if (g_mono_dll) return 1;
+    g_mono_dll = GetModuleHandleA("mono-2.0-bdwgc.dll");
+    if (!g_mono_dll) g_mono_dll = GetModuleHandleA("mono-2.0-sgen.dll");
+    if (!g_mono_dll) g_mono_dll = GetModuleHandleA("mono.dll");
+    if (!g_mono_dll) return 0;
+
+#define MONO_RESOLVE(name) p_##name = (fn_##name)GetProcAddress(g_mono_dll, #name); \\
+    if (!p_##name) {{ dlog("Mono: Missing: " #name); return 0; }}
+
+    MONO_RESOLVE(mono_get_root_domain);
+    MONO_RESOLVE(mono_thread_attach);
+    MONO_RESOLVE(mono_domain_assembly_open);
+    MONO_RESOLVE(mono_assembly_get_image);
+    MONO_RESOLVE(mono_class_from_name);
+    MONO_RESOLVE(mono_class_get_method_from_name);
+    MONO_RESOLVE(mono_compile_method);
+    MONO_RESOLVE(mono_string_new);
+    MONO_RESOLVE(mono_runtime_invoke);
+    MONO_RESOLVE(mono_domain_get);
+    MONO_RESOLVE(mono_assembly_foreach);
+    MONO_RESOLVE(mono_image_get_name);
+#undef MONO_RESOLVE
+    dlog("Mono: All API functions resolved");
+    return 1;
+}}
+
+// PlayFab: hooked_LoginWithSteam redirects to LoginWithCustomID
+static void __stdcall mono_hooked_LoginWithSteam(void* request, void* onSuccess,
+    void* onError, void* customData, void* extraHeaders)
+{{
+    MonoDomain_t domain;
+    MonoAssembly_t pfAsm;
+    MonoImage_t pfImg;
+    MonoClass_t reqClass;
+    MonoMethod_t ctor, setCustomId, setCreateAccount;
+    MonoObject_t exc = NULL;
+    MonoObject_t reqObj;
+    MonoString_t customId;
+    void* args[5];
+    char hwid[128];
+
+    dlog("Mono: LoginWithSteam intercepted! Redirecting to LoginWithCustomID");
+
+    if (!g_loginCustom_method || !g_mono_domain) {{
+        dlog("Mono: No LoginWithCustomID method, cannot redirect");
+        return;
+    }}
+
+    domain = p_mono_domain_get();
+    if (!domain) {{ dlog("Mono: No domain in hook"); return; }}
+    p_mono_thread_attach(domain);
+
+    pfAsm = (MonoAssembly_t)p_mono_domain_assembly_open(domain, "PlayFab");
+    if (!pfAsm) {{ dlog("Mono: Cannot open PlayFab assembly in hook"); return; }}
+    pfImg = (MonoImage_t)p_mono_assembly_get_image(pfAsm);
+
+    reqClass = (MonoClass_t)p_mono_class_from_name(pfImg, "PlayFab.ClientModels", "LoginWithCustomIDRequest");
+    if (!reqClass) {{ dlog("Mono: LoginWithCustomIDRequest class not found"); return; }}
+
+    ctor = (MonoMethod_t)p_mono_class_get_method_from_name(reqClass, ".ctor", 0);
+    if (!ctor) {{ dlog("Mono: .ctor not found"); return; }}
+
+    reqObj = (MonoObject_t)p_mono_runtime_invoke(ctor, NULL, NULL, &exc);
+    if (exc || !reqObj) {{ dlog("Mono: Failed to create request obj"); return; }}
+
+    // Use SteamID as CustomId for unique identity
+    snprintf(hwid, sizeof(hwid), "%llu_OFBypass", g_steam_id);
+    customId = (MonoString_t)p_mono_string_new(domain, hwid);
+
+    setCustomId = (MonoMethod_t)p_mono_class_get_method_from_name(reqClass, "set_CustomId", 1);
+    if (setCustomId) {{
+        args[0] = customId;
+        p_mono_runtime_invoke(setCustomId, reqObj, args, &exc);
+        dlog("Mono: Set CustomId = %s", hwid);
+    }}
+
+    setCreateAccount = (MonoMethod_t)p_mono_class_get_method_from_name(reqClass, "set_CreateAccount", 1);
+    if (setCreateAccount) {{
+        int bTrue = 1;
+        args[0] = &bTrue;
+        p_mono_runtime_invoke(setCreateAccount, reqObj, args, &exc);
+    }}
+
+    args[0] = reqObj;
+    args[1] = onSuccess;
+    args[2] = onError;
+    args[3] = customData;
+    args[4] = extraHeaders;
+    p_mono_runtime_invoke(g_loginCustom_method, NULL, args, &exc);
+    dlog("Mono: LoginWithCustomID called %s", exc ? "(threw exception)" : "successfully");
+}}
+
+// Photon assembly search context
+typedef struct {{
+    const char* target_name;
+    MonoImage_t found_image;
+}} MonoAssemblySearchCtx;
+
+static void mono_assembly_search_cb(MonoAssembly_t assembly, void* user_data) {{
+    MonoAssemblySearchCtx* ctx = (MonoAssemblySearchCtx*)user_data;
+    if (ctx->found_image) return;
+    MonoImage_t image = (MonoImage_t)p_mono_assembly_get_image(assembly);
+    if (!image) return;
+    const char* name = p_mono_image_get_name(image);
+    if (name && strstr(name, ctx->target_name)) {{
+        ctx->found_image = image;
+        dlog("Mono: Found assembly: %s", name);
+    }}
+}}
+
+static int try_hook_playfab(void) {{
+    MonoDomain_t domain;
+    MonoAssembly_t pfAsm;
+    MonoImage_t pfImg;
+    MonoClass_t clientApiClass;
+    MonoMethod_t loginSteam;
+    void* jit_addr;
+    DWORD old;
+    BYTE hook[14];
+
+    if (g_mono_playfab_hooked) return 1;
+
+    domain = p_mono_get_root_domain();
+    if (!domain) return 0;
+    p_mono_thread_attach(domain);
+    g_mono_domain = domain;
+
+    pfAsm = (MonoAssembly_t)p_mono_domain_assembly_open(domain, "PlayFab");
+    if (!pfAsm) return 0;
+
+    pfImg = (MonoImage_t)p_mono_assembly_get_image(pfAsm);
+    dlog("Mono: Found PlayFab assembly");
+
+    clientApiClass = (MonoClass_t)p_mono_class_from_name(pfImg, "PlayFab", "PlayFabClientAPI");
+    if (!clientApiClass) {{ dlog("Mono: PlayFabClientAPI class not found"); return 0; }}
+    dlog("Mono: Found PlayFabClientAPI class");
+
+    loginSteam = (MonoMethod_t)p_mono_class_get_method_from_name(clientApiClass, "LoginWithSteam", -1);
+    if (!loginSteam) {{
+        loginSteam = (MonoMethod_t)p_mono_class_get_method_from_name(clientApiClass, "LoginWithSteamAsync", -1);
+    }}
+    if (!loginSteam) {{ dlog("Mono: LoginWithSteam not found"); return 0; }}
+    dlog("Mono: Found LoginWithSteam method");
+
+    g_loginCustom_method = (MonoMethod_t)p_mono_class_get_method_from_name(clientApiClass, "LoginWithCustomID", -1);
+    if (g_loginCustom_method) dlog("Mono: Found LoginWithCustomID method");
+    else dlog("Mono: LoginWithCustomID not found, hook will log only");
+
+    jit_addr = p_mono_compile_method(loginSteam);
+    if (!jit_addr) {{ dlog("Mono: Failed to JIT LoginWithSteam"); return 0; }}
+    g_login_jit_addr = jit_addr;
+    dlog("Mono: LoginWithSteam JIT at %p", jit_addr);
+
+    memcpy(g_login_orig_bytes, jit_addr, 14);
+    VirtualProtect(jit_addr, 14, PAGE_EXECUTE_READWRITE, &old);
+{"    // 14-byte absolute JMP: mov rax, addr; jmp rax; nop; nop" if is_x64 else "    // 5-byte relative JMP"}
+{"    hook[0] = 0x48; hook[1] = 0xB8;" if is_x64 else "    hook[0] = 0xE9;"}
+{"    *(uint64_t*)(hook + 2) = (uint64_t)mono_hooked_LoginWithSteam;" if is_x64 else "    *(int*)(hook + 1) = (int)((BYTE*)mono_hooked_LoginWithSteam - (BYTE*)jit_addr - 5);"}
+{"    hook[10] = 0xFF; hook[11] = 0xE0;" if is_x64 else ""}
+{"    hook[12] = 0x90; hook[13] = 0x90;" if is_x64 else ""}
+{"    memcpy(jit_addr, hook, 14);" if is_x64 else "    memcpy(jit_addr, hook, 5);"}
+    VirtualProtect(jit_addr, 14, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), jit_addr, 14);
+
+    g_mono_playfab_hooked = 1;
+    dlog("Mono: PlayFab bypass installed — LoginWithSteam -> LoginWithCustomID");
+    return 1;
+}}
+
+static int try_hook_photon(void) {{
+    MonoDomain_t domain;
+    MonoClass_t klass;
+    MonoMethod_t method;
+    void* native;
+    DWORD old;
+
+    if (g_mono_photon_hooked) return 1;
+
+    domain = p_mono_get_root_domain();
+    if (!domain) return 0;
+    p_mono_thread_attach(domain);
+
+    // Search loaded assemblies for PhotonRealtime
+    MonoAssemblySearchCtx ctx = {{ "PhotonRealtime", NULL }};
+    p_mono_assembly_foreach(mono_assembly_search_cb, &ctx);
+    if (!ctx.found_image) return 0;
+
+    klass = (MonoClass_t)p_mono_class_from_name(ctx.found_image, "Photon.Realtime", "AuthenticationValues");
+    if (!klass) {{ dlog("Mono: AuthenticationValues class not found"); return 0; }}
+    dlog("Mono: Found AuthenticationValues class");
+
+    method = (MonoMethod_t)p_mono_class_get_method_from_name(klass, "set_AuthType", 1);
+    if (!method) {{ dlog("Mono: set_AuthType not found"); return 0; }}
+
+    native = p_mono_compile_method(method);
+    if (!native) {{ dlog("Mono: Failed to JIT set_AuthType"); return 0; }}
+    dlog("Mono: set_AuthType JIT at %p", native);
+
+    // Patch: insert "xor edx, edx" (force value = 0 = CustomAuthenticationType.None)
+    // then let original setter body run with value=0
+    VirtualProtect(native, 16, PAGE_EXECUTE_READWRITE, &old);
+    unsigned char patch[] = {{ 0x31, 0xD2 }}; // xor edx, edx
+    memcpy(native, patch, 2);
+    VirtualProtect(native, 16, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), native, 16);
+
+    g_mono_photon_hooked = 1;
+    dlog("Mono: Photon bypass installed — set_AuthType forced to None");
+    return 1;
+}}
+
+static DWORD WINAPI mono_bypass_thread(LPVOID param) {{
+    int waited = 0;
+    int need_playfab = 0, need_photon = 0;
+    char exe_dir[MAX_PATH];
+    char managed_path[MAX_PATH];
+    (void)param;
+
+    dlog("Mono: Bypass thread started");
+    Sleep(3000);
+
+    // Check if Mono runtime is present
+    if (!load_mono_runtime()) {{
+        dlog("Mono: Runtime not found, bypass thread exiting");
+        return 0;
+    }}
+
+    // Determine which bypass is needed by checking Managed folder
+    GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+    char* sl_m = strrchr(exe_dir, '\\\\');
+    if (sl_m) *sl_m = 0;
+
+    // Check for PlayFab.dll in common Unity managed paths
+    const char* managed_subdirs[] = {{
+        "Managed", "*_Data\\\\Managed", "..\\\\Managed", NULL
+    }};
+
+    // Simple check: look for assemblies via Mono
+    // We'll try both and let them fail gracefully
+    need_playfab = 1;
+    need_photon = 1;
+
+    waited = 0;
+    while (waited < 120 && (!g_mono_playfab_hooked || !g_mono_photon_hooked)) {{
+        if (need_playfab && !g_mono_playfab_hooked) {{
+            __try {{
+                if (try_hook_playfab()) need_playfab = 0;
+            }} __except(EXCEPTION_EXECUTE_HANDLER) {{
+                dlog("Mono: PlayFab hook crashed (0x%08X)", GetExceptionCode());
+                need_playfab = 0;
+            }}
+        }}
+        if (need_photon && !g_mono_photon_hooked) {{
+            __try {{
+                if (try_hook_photon()) need_photon = 0;
+            }} __except(EXCEPTION_EXECUTE_HANDLER) {{
+                dlog("Mono: Photon hook crashed (0x%08X)", GetExceptionCode());
+                need_photon = 0;
+            }}
+        }}
+        if (!need_playfab && !need_photon) break;
+        Sleep(2000);
+        waited += 2;
+        if (waited % 20 == 0) dlog("Mono: Still waiting for assemblies (%ds)...", waited);
+    }}
+
+    if (!g_mono_playfab_hooked && !g_mono_photon_hooked) {{
+        dlog("Mono: No PlayFab/Photon assemblies found after %ds, thread exiting", waited);
+    }}
+    return 0;
+}}
+
+// ==================== WinHTTP Hooking (for Unity games using PlayFab/Photon backend auth) ====================
+// Unity games use WinHTTP via UnityPlayer.dll for HTTP requests.
+// We intercept to detect PlayFab/Photon auth requests and return fake success responses.
+
+typedef void* HINTERNET_W;
+typedef unsigned short WCHAR_W;
+
+typedef HINTERNET_W (__stdcall *pfn_WinHttpConnect_t)(HINTERNET_W hSession, const WCHAR_W* pswzServerName, unsigned short nServerPort, unsigned int dwReserved);
+typedef HINTERNET_W (__stdcall *pfn_WinHttpOpenRequest_t)(HINTERNET_W hConnect, const WCHAR_W* pwszVerb, const WCHAR_W* pwszObjectName, const WCHAR_W* pwszVersion, const WCHAR_W* pwszReferrer, const WCHAR_W** ppwszAcceptTypes, unsigned int dwFlags);
+typedef int (__stdcall *pfn_WinHttpSendRequest_t)(HINTERNET_W hRequest, const WCHAR_W* lpszHeaders, unsigned int dwHeadersLength, void* lpOptional, unsigned int dwOptionalLength, unsigned int dwTotalLength, uintptr_t dwContext);
+typedef int (__stdcall *pfn_WinHttpReceiveResponse_t)(HINTERNET_W hRequest, void* lpReserved);
+typedef int (__stdcall *pfn_WinHttpReadData_t)(HINTERNET_W hRequest, void* lpBuffer, unsigned int dwNumberOfBytesToRead, unsigned int* lpdwNumberOfBytesRead);
+typedef int (__stdcall *pfn_WinHttpQueryDataAvailable_t)(HINTERNET_W hRequest, unsigned int* lpdwNumberOfBytesAvailable);
+
+static pfn_WinHttpConnect_t g_real_WinHttpConnect = NULL;
+static pfn_WinHttpOpenRequest_t g_real_WinHttpOpenRequest = NULL;
+static pfn_WinHttpSendRequest_t g_real_WinHttpSendRequest = NULL;
+static pfn_WinHttpReceiveResponse_t g_real_WinHttpReceiveResponse = NULL;
+static pfn_WinHttpReadData_t g_real_WinHttpReadData = NULL;
+static pfn_WinHttpQueryDataAvailable_t g_real_WinHttpQueryDataAvailable = NULL;
+
+// WinHTTP hook storage: original bytes + function pointers for unhook/rehook
+static BYTE g_winhttp_orig[6][HOOK_SIZE];
+static BYTE* g_winhttp_target[6];
+static CRITICAL_SECTION g_winhttp_cs;
+static void* g_winhttp_hooks[6];
+
+// Temporarily remove hook, call original, re-install hook
+static void winhttp_patch_jmp(BYTE* target, void* hook_fn) {{
+    target[0] = 0x48; target[1] = 0xB8;
+    memcpy(target + 2, &hook_fn, 8);
+    target[10] = 0xFF; target[11] = 0xE0;
+    target[12] = 0x90; target[13] = 0x90;
+}}
+
+#define CALL_REAL_WINHTTP(idx, fn_type, call_expr) {{ \\
+    EnterCriticalSection(&g_winhttp_cs); \\
+    DWORD _old; \\
+    VirtualProtect(g_winhttp_target[idx], HOOK_SIZE, PAGE_EXECUTE_READWRITE, &_old); \\
+    memcpy(g_winhttp_target[idx], g_winhttp_orig[idx], HOOK_SIZE); \\
+    FlushInstructionCache(GetCurrentProcess(), g_winhttp_target[idx], HOOK_SIZE); \\
+    VirtualProtect(g_winhttp_target[idx], HOOK_SIZE, _old, &_old); \\
+    result = call_expr; \\
+    VirtualProtect(g_winhttp_target[idx], HOOK_SIZE, PAGE_EXECUTE_READWRITE, &_old); \\
+    winhttp_patch_jmp(g_winhttp_target[idx], g_winhttp_hooks[idx]); \\
+    FlushInstructionCache(GetCurrentProcess(), g_winhttp_target[idx], HOOK_SIZE); \\
+    VirtualProtect(g_winhttp_target[idx], HOOK_SIZE, _old, &_old); \\
+    LeaveCriticalSection(&g_winhttp_cs); \\
+}}
+
+#define MAX_WINHTTP_HANDLES 64
+typedef struct {{
+    HINTERNET_W handle;
+    int is_auth;
+    char server[256];
+    char path[512];
+    char fake_response[2048];
+    int fake_response_len;
+    int fake_response_read;
+}} WinHttpHandleInfo;
+static WinHttpHandleInfo g_winhttp_handles[MAX_WINHTTP_HANDLES];
+
+static WinHttpHandleInfo* find_winhttp(HINTERNET_W h, int create) {{
+    for (int i = 0; i < MAX_WINHTTP_HANDLES; i++)
+        if (g_winhttp_handles[i].handle == h) return &g_winhttp_handles[i];
+    if (!create) return NULL;
+    for (int i = 0; i < MAX_WINHTTP_HANDLES; i++) {{
+        if (!g_winhttp_handles[i].handle) {{
+            memset(&g_winhttp_handles[i], 0, sizeof(g_winhttp_handles[i]));
+            g_winhttp_handles[i].handle = h;
+            return &g_winhttp_handles[i];
+        }}
+    }}
+    return NULL;
+}}
+
+static void wchar_to_char(const WCHAR_W* src, char* dst, int max) {{
+    int i = 0;
+    if (src) {{ while (src[i] && i < max - 1) {{ dst[i] = (char)src[i]; i++; }} }}
+    dst[i] = 0;
+}}
+
+static int is_auth_server(const char* server) {{
+    return (strstr(server, "playfab") || strstr(server, "photon") ||
+            strstr(server, "exitgames") || strstr(server, "authenticate") ||
+            strstr(server, "steam-auth") || strstr(server, "steamauth") ||
+            strstr(server, "ns.photonengine") || strstr(server, "api-login") ||
+            strstr(server, "facepunch"));
+}}
+
+static int is_auth_path(const char* path) {{
+    return (strstr(path, "LoginWithSteam") || strstr(path, "AuthenticateUser") ||
+            strstr(path, "authenticate") || strstr(path, "auth") ||
+            strstr(path, "steam/login") || strstr(path, "login/steam") ||
+            strstr(path, "verify_ticket") || strstr(path, "CustomAuth") ||
+            strstr(path, "LoginWithCustomID") || strstr(path, "RegisterPlayFabUser"));
+}}
+
+static HINTERNET_W __stdcall hooked_WinHttpConnect(HINTERNET_W hSession, const WCHAR_W* pswzServerName, unsigned short nServerPort, unsigned int dwReserved) {{
+    HINTERNET_W result;
+    CALL_REAL_WINHTTP(0, pfn_WinHttpConnect_t, ((pfn_WinHttpConnect_t)g_winhttp_target[0])(hSession, pswzServerName, nServerPort, dwReserved));
+    if (result && pswzServerName) {{
+        WinHttpHandleInfo* info = find_winhttp(result, 1);
+        if (info) {{
+            wchar_to_char(pswzServerName, info->server, sizeof(info->server));
+            info->is_auth = is_auth_server(info->server);
+            if (info->is_auth) dlog("WinHTTP: Auth server detected: %s:%d -> %p", info->server, nServerPort, result);
+        }}
+    }}
+    return result;
+}}
+
+static HINTERNET_W __stdcall hooked_WinHttpOpenRequest(HINTERNET_W hConnect, const WCHAR_W* pwszVerb, const WCHAR_W* pwszObjectName, const WCHAR_W* pwszVersion, const WCHAR_W* pwszReferrer, const WCHAR_W** ppwszAcceptTypes, unsigned int dwFlags) {{
+    HINTERNET_W result;
+    CALL_REAL_WINHTTP(1, pfn_WinHttpOpenRequest_t, ((pfn_WinHttpOpenRequest_t)g_winhttp_target[1])(hConnect, pwszVerb, pwszObjectName, pwszVersion, pwszReferrer, ppwszAcceptTypes, dwFlags));
+    WinHttpHandleInfo* conn_info = find_winhttp(hConnect, 0);
+    if (result && conn_info) {{
+        WinHttpHandleInfo* req_info = find_winhttp(result, 1);
+        if (req_info) {{
+            strncpy(req_info->server, conn_info->server, sizeof(req_info->server) - 1);
+            if (pwszObjectName) wchar_to_char(pwszObjectName, req_info->path, sizeof(req_info->path));
+            req_info->is_auth = conn_info->is_auth; // server is auth-related
+            dlog("WinHTTP: Request %s%s is_auth_server=%d is_auth_path=%d -> %p",
+                req_info->server, req_info->path, conn_info->is_auth, is_auth_path(req_info->path), result);
+        }}
+    }}
+    return result;
+}}
+
+static int __stdcall hooked_WinHttpSendRequest(HINTERNET_W hRequest, const WCHAR_W* lpszHeaders, unsigned int dwHeadersLength, void* lpOptional, unsigned int dwOptionalLength, unsigned int dwTotalLength, uintptr_t dwContext) {{
+    WinHttpHandleInfo* info = find_winhttp(hRequest, 0);
+    // Only intercept if BOTH server is auth-related AND path is a login/auth endpoint
+    if (info && info->is_auth && is_auth_path(info->path)) {{
+        dlog("WinHTTP: Intercepting auth SendRequest to %s%s (body=%u bytes)", info->server, info->path, dwOptionalLength);
+        // Build fake PlayFab/Photon success response
+        if (strstr(info->server, "playfab") || strstr(info->path, "LoginWithSteam") || strstr(info->path, "LoginWithCustomID")) {{
+            snprintf(info->fake_response, sizeof(info->fake_response),
+                "{{\\"code\\":200,\\"status\\":\\"OK\\",\\"data\\":{{"
+                "\\"SessionTicket\\":\\"emu-%llu-%u\\","
+                "\\"PlayFabId\\":\\"%llX\\","
+                "\\"NewlyCreated\\":false,"
+                "\\"EntityToken\\":{{\\"EntityToken\\":\\"emu-entity-%llu\\",\\"TokenExpiration\\":\\"2099-01-01T00:00:00Z\\",\\"Entity\\":{{\\"Id\\":\\"%llX\\",\\"Type\\":\\"title_player_account\\"}}}},"
+                "\\"SettingsForUser\\":{{\\"NeedsAttribution\\":false,\\"GatherDeviceInfo\\":false,\\"GatherFocusInfo\\":false}},"
+                "\\"LastLoginTime\\":\\"2026-01-01T00:00:00Z\\","
+                "\\"TreatmentAssignment\\":{{\\"Variants\\":[],\\"Variables\\":[]}}}}}}",
+                g_steam_id, (unsigned int)time(NULL), g_steam_id,
+                g_steam_id, g_steam_id);
+        }} else {{
+            snprintf(info->fake_response, sizeof(info->fake_response),
+                "{{\\"resultCode\\":1,\\"message\\":\\"ok\\",\\"userId\\":\\"%llu\\","
+                "\\"nickname\\":\\"%s\\",\\"authToken\\":\\"emu-%llu-%u\\"}}",
+                g_steam_id, g_persona_name, g_steam_id, (unsigned int)time(NULL));
+        }}
+        info->fake_response_len = (int)strlen(info->fake_response);
+        info->fake_response_read = 0;
+        dlog("WinHTTP: Fake auth response ready (%d bytes)", info->fake_response_len);
+        return 1; // Success without actually sending
+    }}
+    int result;
+    CALL_REAL_WINHTTP(2, pfn_WinHttpSendRequest_t, ((pfn_WinHttpSendRequest_t)g_winhttp_target[2])(hRequest, lpszHeaders, dwHeadersLength, lpOptional, dwOptionalLength, dwTotalLength, dwContext));
+    return result;
+}}
+
+static int __stdcall hooked_WinHttpReceiveResponse(HINTERNET_W hRequest, void* lpReserved) {{
+    WinHttpHandleInfo* info = find_winhttp(hRequest, 0);
+    if (info && info->is_auth && info->fake_response_len > 0) {{
+        dlog("WinHTTP: Fake ReceiveResponse for auth request");
+        return 1; // Fake success
+    }}
+    int result;
+    CALL_REAL_WINHTTP(3, pfn_WinHttpReceiveResponse_t, ((pfn_WinHttpReceiveResponse_t)g_winhttp_target[3])(hRequest, lpReserved));
+    return result;
+}}
+
+static int __stdcall hooked_WinHttpQueryDataAvailable(HINTERNET_W hRequest, unsigned int* lpdwNumberOfBytesAvailable) {{
+    WinHttpHandleInfo* info = find_winhttp(hRequest, 0);
+    if (info && info->is_auth && info->fake_response_len > 0) {{
+        int remaining = info->fake_response_len - info->fake_response_read;
+        if (lpdwNumberOfBytesAvailable) *lpdwNumberOfBytesAvailable = remaining > 0 ? remaining : 0;
+        return 1;
+    }}
+    int result;
+    CALL_REAL_WINHTTP(5, pfn_WinHttpQueryDataAvailable_t, ((pfn_WinHttpQueryDataAvailable_t)g_winhttp_target[5])(hRequest, lpdwNumberOfBytesAvailable));
+    return result;
+}}
+
+static int __stdcall hooked_WinHttpReadData(HINTERNET_W hRequest, void* lpBuffer, unsigned int dwNumberOfBytesToRead, unsigned int* lpdwNumberOfBytesRead) {{
+    WinHttpHandleInfo* info = find_winhttp(hRequest, 0);
+    if (info && info->is_auth && info->fake_response_len > 0) {{
+        int remaining = info->fake_response_len - info->fake_response_read;
+        if (remaining <= 0) {{
+            if (lpdwNumberOfBytesRead) *lpdwNumberOfBytesRead = 0;
+            return 1;
+        }}
+        int to_read = remaining < (int)dwNumberOfBytesToRead ? remaining : (int)dwNumberOfBytesToRead;
+        memcpy(lpBuffer, info->fake_response + info->fake_response_read, to_read);
+        info->fake_response_read += to_read;
+        if (lpdwNumberOfBytesRead) *lpdwNumberOfBytesRead = to_read;
+        dlog("WinHTTP: Served %d fake auth bytes (%d/%d)", to_read, info->fake_response_read, info->fake_response_len);
+        if (info->fake_response_read >= info->fake_response_len) {{
+            info->is_auth = 0;
+            info->handle = NULL; // Free slot
+        }}
+        return 1;
+    }}
+    int result;
+    CALL_REAL_WINHTTP(4, pfn_WinHttpReadData_t, ((pfn_WinHttpReadData_t)g_winhttp_target[4])(hRequest, lpBuffer, dwNumberOfBytesToRead, lpdwNumberOfBytesRead));
+    return result;
+}}
+
+static void hook_winhttp_functions(void) {{
+    HMODULE winhttp = GetModuleHandleA("winhttp.dll");
+    if (!winhttp) winhttp = LoadLibraryA("winhttp.dll");
+    if (!winhttp) {{ dlog("WinHTTP: DLL not loaded/found"); return; }}
+    memset(g_winhttp_handles, 0, sizeof(g_winhttp_handles));
+    InitializeCriticalSection(&g_winhttp_cs);
+
+    g_winhttp_target[0] = (BYTE*)GetProcAddress(winhttp, "WinHttpConnect");
+    g_winhttp_target[1] = (BYTE*)GetProcAddress(winhttp, "WinHttpOpenRequest");
+    g_winhttp_target[2] = (BYTE*)GetProcAddress(winhttp, "WinHttpSendRequest");
+    g_winhttp_target[3] = (BYTE*)GetProcAddress(winhttp, "WinHttpReceiveResponse");
+    g_winhttp_target[4] = (BYTE*)GetProcAddress(winhttp, "WinHttpReadData");
+    g_winhttp_target[5] = (BYTE*)GetProcAddress(winhttp, "WinHttpQueryDataAvailable");
+
+    if (!g_winhttp_target[0] || !g_winhttp_target[2] || !g_winhttp_target[3] || !g_winhttp_target[4]) {{
+        dlog("WinHTTP: Missing exports"); return;
+    }}
+
+    g_winhttp_hooks[0] = (void*)hooked_WinHttpConnect;
+    g_winhttp_hooks[1] = (void*)hooked_WinHttpOpenRequest;
+    g_winhttp_hooks[2] = (void*)hooked_WinHttpSendRequest;
+    g_winhttp_hooks[3] = (void*)hooked_WinHttpReceiveResponse;
+    g_winhttp_hooks[4] = (void*)hooked_WinHttpReadData;
+    g_winhttp_hooks[5] = (void*)hooked_WinHttpQueryDataAvailable;
+
+    int ok = 0;
+    for (int i = 0; i < 6; i++) {{
+        if (!g_winhttp_target[i]) continue;
+        install_hook(g_winhttp_target[i], g_winhttp_hooks[i], g_winhttp_orig[i]);
+        ok++;
+        dlog("WinHTTP: Hooked [%d] %p -> %p", i, g_winhttp_target[i], g_winhttp_hooks[i]);
+    }}
+    dlog("WinHTTP: %d/6 hooks installed (unhook-call-rehook method)", ok);
+}}
+
 // ==================== DLL Entry ====================
+// Crash handler — only logs stack overflow and heap corruption, skips all AVs
+static LONG WINAPI emu_crash_handler(EXCEPTION_POINTERS* ep) {{
+    if (!g_logfile || !ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code == 0xC0000005 || code == 0xC00000FD || code == 0xC0000374 || code == 0xC0000409) {{
+        void* crash_addr = ep->ExceptionRecord->ExceptionAddress;
+        ULONG_PTR dll_base = (ULONG_PTR)g_hinstDLL;
+        ULONG_PTR crash_off = (ULONG_PTR)crash_addr - dll_base;
+        int in_our_dll = (crash_off < 0x100000);
+        // Find which module the crash is in
+        char crash_module[128] = "unknown";
+        HMODULE hMods[256];
+        DWORD cbNeeded;
+        if (EnumProcessModules(GetCurrentProcess(), hMods, sizeof(hMods), &cbNeeded)) {{
+            DWORD count = cbNeeded / sizeof(HMODULE);
+            for (DWORD i = 0; i < count && i < 256; i++) {{
+                MODULEINFO mi;
+                if (GetModuleInformation(GetCurrentProcess(), hMods[i], &mi, sizeof(mi))) {{
+                    ULONG_PTR base = (ULONG_PTR)mi.lpBaseOfDll;
+                    if ((ULONG_PTR)crash_addr >= base && (ULONG_PTR)crash_addr < base + mi.SizeOfImage) {{
+                        GetModuleFileNameA(hMods[i], crash_module, sizeof(crash_module));
+                        char* bs = strrchr(crash_module, '\\\\');
+                        if (bs) memmove(crash_module, bs + 1, strlen(bs));
+                        break;
+                    }}
+                }}
+            }}
+        }}
+        emu_log("CRASH: code=0x%08X at=%p in=%s %s",
+            code, crash_addr, crash_module, in_our_dll ? "IN_EMU" : "EXTERNAL");
+        emu_log("  last_call=%s dll_base=%p", g_last_call, (void*)dll_base);
+        if (code == 0xC0000005 && ep->ExceptionRecord->NumberParameters >= 2) {{
+            emu_log("  AccessViolation: %s addr=%p",
+                ep->ExceptionRecord->ExceptionInformation[0] ? "WRITE" : "READ",
+                (void*)ep->ExceptionRecord->ExceptionInformation[1]);
+        }}
+        if (code == 0xC00000FD) {{
+            emu_log("  StackOverflow!");
+        }}
+        fflush(g_logfile);
+    }}
+    return EXCEPTION_CONTINUE_SEARCH;
+}}
+
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
     if (fdwReason == DLL_PROCESS_ATTACH) {{
+        // Ultra-early debug: write marker using raw Win32 API (no CRT needed)
+        {{
+            HANDLE _hf = CreateFileA("C:\\\\Games\\\\emu_dllmain.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (_hf != INVALID_HANDLE_VALUE) {{
+                const char _msg[] = "DllMain RUNNING\\r\\n";
+                DWORD _w = 0;
+                WriteFile(_hf, _msg, sizeof(_msg)-1, &_w, NULL);
+                CloseHandle(_hf);
+            }}
+        }}
+
         DisableThreadLibraryCalls(hinstDLL);
+        g_hinstDLL = hinstDLL;
 
         // Get our DLL path
         GetModuleFileNameA(hinstDLL, g_our_path, MAX_PATH);
         char* sl = strrchr(g_our_path, '\\\\');
         if (sl) *sl = 0;
 
-        // Open log
+        // Open log (try DLL dir first, then fallback to game root)
         char log_path[MAX_PATH];
         snprintf(log_path, MAX_PATH, "%s\\\\emu.log", g_our_path);
         g_logfile = fopen(log_path, "w");
+        if (!g_logfile) {{
+            // Fallback: write to exe directory
+            char exe_dir[MAX_PATH];
+            GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+            char* exsl = strrchr(exe_dir, '\\\\');
+            if (exsl) *exsl = 0;
+            snprintf(log_path, MAX_PATH, "%s\\\\emu.log", exe_dir);
+            g_logfile = fopen(log_path, "w");
+        }}
+        if (!g_logfile) {{
+            // Last resort: fixed path
+            g_logfile = fopen("C:\\\\Games\\\\emu_debug.log", "w");
+        }}
+
+        // Install crash handler (priority 1 = first handler)
+        AddVectoredExceptionHandler(1, emu_crash_handler);
 
         // Load config
         load_config();
@@ -2269,9 +6637,21 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
         // Init vtables
         init_vtables();
         dlog("Vtables initialized");
-        // NOTE: LoadLibrary calls are deferred to lazy_init() to avoid loader-lock issues.
-        // DllMain must NOT call LoadLibrary — it can deadlock or crash.
-        dlog("DllMain complete — API calls will trigger lazy init");
+        // Keep SteamAppId=480 (Spacewar) during init so overlay sees Spacewar
+        // Real AppID is set AFTER overlay loads in lazy_init
+        {{
+            char _fake[16];
+            snprintf(_fake, sizeof(_fake), "%u", g_app_id);
+            SetEnvironmentVariableA("SteamAppId", _fake);
+            SetEnvironmentVariableA("SteamGameId", _fake);
+            SetEnvironmentVariableA("SteamOverlayGameId", _fake);
+            dlog("DllMain: env SteamAppId/GameId/OverlayGameId=%s (Spacewar)", _fake);
+        }}
+        dlog("DllMain complete, API calls will trigger lazy init");
+    }}
+    if (fdwReason == DLL_PROCESS_DETACH) {{
+        dlog("DLL_PROCESS_DETACH (lpReserved=%p)", lpReserved);
+        if (g_logfile) {{ fflush(g_logfile); fclose(g_logfile); g_logfile = NULL; }}
     }}
     return TRUE;
 }}
@@ -2297,6 +6677,8 @@ def generate_def(arch="x64"):
         "SteamAPI_UnregisterCallResult",
         "SteamAPI_GetHSteamPipe",
         "SteamAPI_GetHSteamUser",
+        "GetHSteamPipe",
+        "GetHSteamUser",
         "SteamAPI_ManualDispatch_Init",
         "SteamAPI_ManualDispatch_RunFrame",
         "SteamAPI_ManualDispatch_GetNextCallback",
@@ -2321,7 +6703,10 @@ def generate_def(arch="x64"):
         "SteamUserStats", "SteamAPI_SteamUserStats_v012", "SteamAPI_SteamUserStats_v013",
         "SteamNetworking", "SteamAPI_SteamNetworking_v006",
         "SteamNetworkingSockets", "SteamAPI_SteamNetworkingSockets_SteamAPI_v012",
+        "SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v012",
         "SteamNetworkingUtils", "SteamAPI_SteamNetworkingUtils_SteamAPI_v004",
+        "SteamNetworkingMessages", "SteamAPI_SteamNetworkingMessages_SteamAPI_v002",
+        "SteamAPI_SteamGameServerNetworkingMessages_SteamAPI_v002",
         "SteamRemoteStorage", "SteamAPI_SteamRemoteStorage_v016",
         "SteamScreenshots", "SteamHTTP", "SteamInput", "SteamAPI_SteamInput_v006",
         "SteamUGC", "SteamAPI_SteamUGC_v018", "SteamAPI_SteamUGC_v016",
@@ -2329,6 +6714,9 @@ def generate_def(arch="x64"):
         "SteamVideo", "SteamParentalSettings", "SteamMusic", "SteamMusicRemote",
         "SteamGameServer", "SteamAPI_SteamGameServer_v015", "SteamGameServerStats",
         "SteamAppTicket",
+        "SteamClient", "SteamAPI_SteamClient",
+        "SteamController", "SteamAppList", "SteamParties", "SteamGameSearch",
+        "SteamRemotePlay", "SteamHTMLSurface", "SteamTimeline",
         # CSteamworks-era (old Unity games like Cuphead)
         "Steam_GetHSteamUserCurrent",
         "Steam_RegisterInterfaceFuncs",
@@ -2361,6 +6749,8 @@ def generate_def(arch="x64"):
         "SteamAPI_ISteamApps_BIsVACBanned",
         "SteamAPI_ISteamApps_GetAppBuildId",
         "SteamAPI_ISteamApps_GetAppOwner",
+        "SteamAPI_ISteamApps_GetAppInstallDir",
+        "SteamAPI_ISteamApps_GetCurrentBetaName",
         # Flat API - ISteamUtils
         "SteamAPI_ISteamUtils_GetAppID",
         "SteamAPI_ISteamUtils_GetSteamUILanguage",
@@ -2378,6 +6768,21 @@ def generate_def(arch="x64"):
         "SteamAPI_ISteamMatchmaking_JoinLobby",
         "SteamAPI_ISteamMatchmaking_LeaveLobby",
         "SteamAPI_ISteamMatchmaking_RequestLobbyList",
+        "SteamAPI_ISteamMatchmaking_SetLobbyData",
+        "SteamAPI_ISteamMatchmaking_GetLobbyData",
+        "SteamAPI_ISteamMatchmaking_SetLobbyMemberData",
+        "SteamAPI_ISteamMatchmaking_GetLobbyMemberData",
+        "SteamAPI_ISteamMatchmaking_GetNumLobbyMembers",
+        "SteamAPI_ISteamMatchmaking_GetLobbyMemberByIndex",
+        "SteamAPI_ISteamMatchmaking_GetLobbyOwner",
+        "SteamAPI_ISteamMatchmaking_SetLobbyOwner",
+        "SteamAPI_ISteamMatchmaking_SetLobbyType",
+        "SteamAPI_ISteamMatchmaking_SetLobbyJoinable",
+        "SteamAPI_ISteamMatchmaking_GetLobbyDataCount",
+        "SteamAPI_ISteamMatchmaking_DeleteLobbyData",
+        "SteamAPI_ISteamMatchmaking_SendLobbyChatMsg",
+        "SteamAPI_ISteamMatchmaking_InviteUserToLobby",
+        "SteamAPI_ISteamMatchmaking_RequestLobbyData",
         # Flat API - ISteamUserStats
         "SteamAPI_ISteamUserStats_RequestCurrentStats",
         "SteamAPI_ISteamUserStats_GetStatInt32",
@@ -2391,7 +6796,104 @@ def generate_def(arch="x64"):
         "SteamAPI_ISteamGameServer_BLoggedOn",
         "SteamAPI_ISteamGameServer_GetSteamID",
         "SteamAPI_ISteamGameServer_BeginAuthSession",
+        # Flat API - ISteamRemoteStorage
+        "SteamAPI_ISteamRemoteStorage_FileWrite",
+        "SteamAPI_ISteamRemoteStorage_FileRead",
+        "SteamAPI_ISteamRemoteStorage_FileWriteAsync",
+        "SteamAPI_ISteamRemoteStorage_FileReadAsync",
+        "SteamAPI_ISteamRemoteStorage_FileReadAsyncComplete",
+        "SteamAPI_ISteamRemoteStorage_FileForget",
+        "SteamAPI_ISteamRemoteStorage_FileDelete",
+        "SteamAPI_ISteamRemoteStorage_FileExists",
+        "SteamAPI_ISteamRemoteStorage_FilePersisted",
+        "SteamAPI_ISteamRemoteStorage_GetFileSize",
+        "SteamAPI_ISteamRemoteStorage_GetFileTimestamp",
+        "SteamAPI_ISteamRemoteStorage_GetFileCount",
+        "SteamAPI_ISteamRemoteStorage_GetFileNameAndSize",
+        "SteamAPI_ISteamRemoteStorage_GetQuota",
+        "SteamAPI_ISteamRemoteStorage_IsCloudEnabledForAccount",
+        "SteamAPI_ISteamRemoteStorage_IsCloudEnabledForApp",
+        "SteamAPI_ISteamRemoteStorage_SetCloudEnabledForApp",
+        "SteamAPI_ISteamRemoteStorage_SetSyncPlatforms",
+        "SteamAPI_ISteamRemoteStorage_GetSyncPlatforms",
+        "SteamAPI_ISteamRemoteStorage_FileShare",
+        # Flat API - ISteamInventory
+        "SteamAPI_ISteamInventory_GetResultStatus",
+        "SteamAPI_ISteamInventory_GetResultItems",
+        "SteamAPI_ISteamInventory_GetResultItemProperty",
+        "SteamAPI_ISteamInventory_GetResultTimestamp",
+        "SteamAPI_ISteamInventory_CheckResultSteamID",
+        "SteamAPI_ISteamInventory_DestroyResult",
+        "SteamAPI_ISteamInventory_GetAllItems",
+        "SteamAPI_ISteamInventory_GetItemsByID",
+        "SteamAPI_ISteamInventory_SerializeResult",
+        "SteamAPI_ISteamInventory_DeserializeResult",
+        "SteamAPI_ISteamInventory_GenerateItems",
+        "SteamAPI_ISteamInventory_AddPromoItem",
+        "SteamAPI_ISteamInventory_AddPromoItems",
+        "SteamAPI_ISteamInventory_ConsumeItem",
+        "SteamAPI_ISteamInventory_TransferItemQuantity",
+        "SteamAPI_ISteamInventory_TriggerItemDrop",
+        "SteamAPI_ISteamInventory_LoadItemDefinitions",
+        "SteamAPI_ISteamInventory_GetItemDefinitionIDs",
+        "SteamAPI_ISteamInventory_GetItemDefinitionProperty",
+        "SteamAPI_ISteamInventory_RequestEligiblePromoItemDefinitionsIDs",
+        "SteamAPI_ISteamInventory_GetEligiblePromoItemDefinitionIDs",
+        # Flat API - ISteamUGC
+        "SteamAPI_ISteamUGC_CreateQueryUserUGCRequest",
+        "SteamAPI_ISteamUGC_SendQueryUGCRequest",
+        "SteamAPI_ISteamUGC_GetQueryUGCResult",
+        "SteamAPI_ISteamUGC_ReleaseQueryUGCRequest",
+        "SteamAPI_ISteamUGC_SubscribeItem",
+        "SteamAPI_ISteamUGC_UnsubscribeItem",
+        "SteamAPI_ISteamUGC_GetNumSubscribedItems",
+        "SteamAPI_ISteamUGC_GetSubscribedItems",
+        "SteamAPI_ISteamUGC_GetItemState",
+        "SteamAPI_ISteamUGC_GetItemInstallInfo",
+        "SteamAPI_ISteamUGC_DownloadItem",
+        "SteamAPI_ISteamUGC_GetItemDownloadInfo",
     ]
+
+    # Add C callback registration stubs (older SDK, used by Risk of Rain 2 etc)
+    c_callback_types = [
+        "CAddAppDependencyResult_t", "CAddUGCDependencyResult_t", "CAssociateWithClanResult_t",
+        "CCheckFileSignature_t", "CClanOfficerListResponse_t", "CComputeNewPlayerCompatibilityResult_t",
+        "CCreateItemResult_t", "CDeleteItemResult_t", "CEncryptedAppTicketResponse_t",
+        "CFileDetailsResult_t", "CFriendsEnumerateFollowingList_t", "CFriendsGetFollowerCount_t",
+        "CFriendsIsFollowing_t", "CGSReputation_t", "CGSStatsReceived_t", "CGSStatsStored_t",
+        "CGetAppDependenciesResult_t", "CGetUserItemVoteResult_t",
+        "CGlobalAchievementPercentagesReady_t", "CGlobalStatsReceived_t",
+        "CHTML_BrowserReady_t", "CJoinClanChatRoomCompletionResult_t",
+        "CLeaderboardFindResult_t", "CLeaderboardScoreUploaded_t", "CLeaderboardScoresDownloaded_t",
+        "CLeaderboardUGCSet_t", "CLobbyCreated_t", "CLobbyEnter_t", "CLobbyMatchList_t",
+        "CNumberOfCurrentPlayers_t",
+        "CRemoteStorageDeletePublishedFileResult_t", "CRemoteStorageDownloadUGCResult_t",
+        "CRemoteStorageEnumeratePublishedFilesByUserActionResult_t",
+        "CRemoteStorageEnumerateUserPublishedFilesResult_t",
+        "CRemoteStorageEnumerateUserSubscribedFilesResult_t",
+        "CRemoteStorageEnumerateWorkshopFilesResult_t",
+        "CRemoteStorageFileReadAsyncComplete_t", "CRemoteStorageFileShareResult_t",
+        "CRemoteStorageFileWriteAsyncComplete_t", "CRemoteStorageGetPublishedFileDetailsResult_t",
+        "CRemoteStorageGetPublishedItemVoteDetailsResult_t", "CRemoteStoragePublishFileProgress_t",
+        "CRemoteStorageSetUserPublishedFileActionResult_t",
+        "CRemoteStorageSubscribePublishedFileResult_t", "CRemoteStorageUnsubscribePublishedFileResult_t",
+        "CRemoteStorageUpdatePublishedFileResult_t", "CRemoteStorageUpdateUserPublishedItemVoteResult_t",
+        "CRemoveAppDependencyResult_t", "CRemoveUGCDependencyResult_t",
+        "CSetPersonaNameResponse_t", "CSetUserItemVoteResult_t",
+        "CStartPlaytimeTrackingResult_t",
+        "CSteamInventoryEligiblePromoItemDefIDs_t", "CSteamInventoryRequestPricesResult_t",
+        "CSteamInventoryStartPurchaseResult_t", "CSteamUGCQueryCompleted_t",
+        "CStopPlaytimeTrackingResult_t", "CStoreAuthURLResponse_t",
+        "CSubmitItemUpdateResult_t", "CUserFavoriteItemsListChanged_t",
+        "CUserStatsReceived_t",
+    ]
+    for t in c_callback_types:
+        exports.append(f"{t}_SetCallResult")
+        exports.append(f"{t}_RemoveCallResult")
+    # Special ones with SetCallback/RemoveCallback
+    for t in ["CGetOPFSettingsResult_t", "CUserStatsReceived_t"]:
+        exports.append(f"{t}_SetCallback")
+        exports.append(f"{t}_RemoveCallback")
 
     # Also include all real exports
     real_exports_file = os.path.join(BUILD_DIR, "real_exports.txt")
@@ -2439,26 +6941,188 @@ def generate_smart_stub(name):
         'SteamAPI_ISteamClient_GetISteamParentalSettings': '&g_parental',
         'SteamAPI_ISteamClient_GetISteamGameServerStats': '&g_game_server_stats',
         'SteamAPI_ISteamClient_GetISteamMatchmakingServers': '&g_matchmaking_servers',
-        'SteamAPI_ISteamClient_GetISteamRemotePlay': '&g_client',
-        'SteamAPI_ISteamClient_GetISteamParties': '&g_client',
+        'SteamAPI_ISteamClient_GetISteamRemotePlay': '&g_remote_play',
+        'SteamAPI_ISteamClient_GetISteamParties': '&g_parties',
         'SteamAPI_ISteamClient_GetISteamController': '&g_input',
-        'SteamAPI_ISteamClient_GetISteamAppList': '&g_apps',
-        'SteamAPI_ISteamClient_GetISteamHTMLSurface': '&g_client',
-        'SteamAPI_ISteamClient_GetISteamGameSearch': '&g_client',
+        'SteamAPI_ISteamClient_GetISteamAppList': '&g_app_list',
+        'SteamAPI_ISteamClient_GetISteamHTMLSurface': '&g_html_surface',
+        'SteamAPI_ISteamClient_GetISteamGameSearch': '&g_game_search',
         'SteamAPI_ISteamClient_GetISteamGenericInterface': '&g_client',
+        'SteamAPI_ISteamClient_GetISteamNetworkingSockets': '&g_networking_sockets',
+        'SteamAPI_ISteamClient_GetISteamNetworkingUtils': '&g_networking_utils',
+        'SteamAPI_ISteamClient_GetISteamNetworkingMessages': '&g_networking_messages',
+    }
+    # ISteamClient getters that DON'T take hSteamUser (only hSteamPipe + version)
+    client_no_user = {
+        'SteamAPI_ISteamClient_GetISteamUtils',
+        'SteamAPI_ISteamClient_GetISteamNetworkingUtils',
     }
     if name in client_getters:
         vtable = client_getters[name]
+        if name in client_no_user:
+            return (f'__declspec(dllexport) void* __cdecl {name}'
+                    f'(void* self, int hSteamPipe, const char* pchVersion) '
+                    f'{{ dlog("{name}(%s)", pchVersion ? pchVersion : "NULL"); return (void*){vtable}; }}')
         return (f'__declspec(dllexport) void* __cdecl {name}'
                 f'(void* self, int hSteamUser, int hSteamPipe, const char* pchVersion) '
                 f'{{ dlog("{name}(%s)", pchVersion ? pchVersion : "NULL"); return (void*){vtable}; }}')
+
+    # GNS flat API — route through our vtable implementations
+    gns_flat_map = {
+        # ISteamNetworkingSockets flat API
+        'SteamAPI_ISteamNetworkingSockets_InitAuthentication': ('int', '(void* self)', 'return 2;'),
+        'SteamAPI_ISteamNetworkingSockets_GetAuthenticationStatus': ('int', '(void* self, void* pDetails)', 'return 2;'),
+        'SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P': ('UINT32', '(void* self, int vport, int nOpt, void* pOpt)', 'dlog("NS_CreateListenSocketP2P(port=%d)", vport); return g_next_listen++;'),
+        'SteamAPI_ISteamNetworkingSockets_ConnectP2P': ('UINT32', '(void* self, void* id, int vport, int nOpt, void* pOpt)', 'dlog("NS_ConnectP2P(port=%d)", vport); return g_next_conn++;'),
+        'SteamAPI_ISteamNetworkingSockets_AcceptConnection': ('int', '(void* self, UINT32 hConn)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_CloseConnection': ('int', '(void* self, UINT32 hConn, int nReason, const char* pszDebug, int bLinger)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingSockets_CloseListenSocket': ('int', '(void* self, UINT32 h)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingSockets_SendMessageToConnection': ('int', '(void* self, UINT32 hConn, const void* pData, UINT32 cbData, int nSendFlags, int64_t* pOut)', 'if (pOut) *pOut = 0; return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_FlushMessagesOnConnection': ('int', '(void* self, UINT32 hConn)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection': ('int', '(void* self, UINT32 hConn, void** ppOut, int nMax)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_GetConnectionInfo': ('int', '(void* self, UINT32 hConn, void* pInfo)', 'if (pInfo) memset(pInfo, 0, 696); return 1;'),
+        'SteamAPI_ISteamNetworkingSockets_GetIdentity': ('int', '(void* self, void* pIdentity)', 'if (pIdentity) { memset(pIdentity, 0, 136); int t=16; memcpy(pIdentity, &t, 4); int s=8; memcpy((char*)pIdentity+4, &s, 4); memcpy((char*)pIdentity+8, &g_steam_id, 8); } return 1;'),
+        'SteamAPI_ISteamNetworkingSockets_CreatePollGroup': ('UINT32', '(void* self)', 'return g_next_poll++;'),
+        'SteamAPI_ISteamNetworkingSockets_DestroyPollGroup': ('int', '(void* self, UINT32 h)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingSockets_SetConnectionPollGroup': ('int', '(void* self, UINT32 hConn, UINT32 hPoll)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnPollGroup': ('int', '(void* self, UINT32 hPoll, void** ppOut, int nMax)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_RunCallbacks': ('void', '(void* self)', ''),
+        'SteamAPI_ISteamNetworkingSockets_SendMessages': ('void', '(int nMessages, void* const* pMessages, int64_t* pOut)', ''),
+        'SteamAPI_ISteamNetworkingSockets_GetConnectionRealTimeStatus': ('int', '(void* self, UINT32 hConn, void* pStatus, int nLanes, void* pLanes)', 'if (pStatus) memset(pStatus, 0, 64); return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_CreateSocketPair': ('int', '(void* self, UINT32* p1, UINT32* p2, int bNet, void* id1, void* id2)', 'if (p1) *p1 = g_next_conn++; if (p2) *p2 = g_next_conn++; return 1;'),
+        'SteamAPI_ISteamNetworkingSockets_ConfigureConnectionLanes': ('int', '(void* self, UINT32 hConn, int nLanes, void* pPri, void* pW)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_GetListenSocketAddress': ('int', '(void* self, UINT32 hSocket, void* address)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_SetConnectionUserData': ('int', '(void* self, UINT32 hPeer, int64_t nUserData)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingSockets_GetConnectionUserData': ('int64_t', '(void* self, UINT32 hPeer)', 'return -1;'),
+        'SteamAPI_ISteamNetworkingSockets_SetConnectionName': ('void', '(void* self, UINT32 hPeer, const char* pszName)', ''),
+        'SteamAPI_ISteamNetworkingSockets_GetConnectionName': ('int', '(void* self, UINT32 hPeer, char* pszName, int nMaxLen)', 'if (pszName && nMaxLen > 0) pszName[0] = 0; return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_GetDetailedConnectionStatus': ('int', '(void* self, UINT32 hConn, char* pszBuf, int cbBuf)', 'if (pszBuf && cbBuf > 0) pszBuf[0] = 0; return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_BeginAsyncRequestFakeIP': ('int', '(void* self, int nNumPorts)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingSockets_GetFakeIP': ('void', '(void* self, int idx, void* pInfo)', 'if (pInfo) memset(pInfo, 0, 32);'),
+        # ISteamNetworkingUtils flat API
+        'SteamAPI_ISteamNetworkingUtils_AllocateMessage': ('void*', '(void* self, int cbAllocateBuffer)', 'if (cbAllocateBuffer <= 0) return NULL; void* msg = calloc(1, 256 + cbAllocateBuffer); return msg;'),
+        'SteamAPI_ISteamNetworkingUtils_InitRelayNetworkAccess': ('void', '(void* self)', 'dlog("NU_InitRelayNetworkAccess");'),
+        'SteamAPI_ISteamNetworkingUtils_GetRelayNetworkStatus': ('int', '(void* self, void* pDetails)', 'if (pDetails) memset(pDetails, 0, 512); return 3;'),
+        'SteamAPI_ISteamNetworkingUtils_GetLocalTimestamp': ('int64_t', '(void* self)', 'LARGE_INTEGER freq, ctr; QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&ctr); return (int64_t)(ctr.QuadPart * 1000000 / freq.QuadPart);'),
+        'SteamAPI_ISteamNetworkingUtils_SetDebugOutputFunction': ('void', '(void* self, int eDetailLevel, void* pfnFunc)', 'dlog("NU_SetDebugOutputFunction(level=%d)", eDetailLevel);'),
+        'SteamAPI_ISteamNetworkingUtils_SetConfigValue': ('int', '(void* self, int eValue, int eScopeType, intptr_t scopeObj, int eDataType, const void* pArg)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_GetConfigValue': ('int', '(void* self, int eValue, int eScopeType, intptr_t scopeObj, int* pOutDataType, void* pResult, size_t* cbResult)', 'return -3;'),
+        'SteamAPI_ISteamNetworkingUtils_GetConfigValueInfo': ('const char*', '(void* self, int eValue, int* pOutDataType, int* pOutScope)', 'return "";'),
+        'SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32': ('int', '(void* self, int eValue, int val)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat': ('int', '(void* self, int eValue, float val)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueString': ('int', '(void* self, int eValue, const char* val)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValuePtr': ('int', '(void* self, int eValue, void* val)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetConnectionConfigValueInt32': ('int', '(void* self, UINT32 hConn, int eValue, int val)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetConnectionConfigValueFloat': ('int', '(void* self, UINT32 hConn, int eValue, float val)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetConnectionConfigValueString': ('int', '(void* self, UINT32 hConn, int eValue, const char* val)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamNetConnectionStatusChanged': ('int', '(void* self, void* fn)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamNetAuthenticationStatusChanged': ('int', '(void* self, void* fn)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_SteamRelayNetworkStatusChanged': ('int', '(void* self, void* fn)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_MessagesSessionRequest': ('int', '(void* self, void* fn)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_MessagesSessionFailed': ('int', '(void* self, void* fn)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_SetGlobalCallback_FakeIPResult': ('int', '(void* self, void* fn)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_GetLocalPingLocation': ('float', '(void* self, void* result)', 'if (result) memset(result, 0, 512); return -1.0f;'),
+        'SteamAPI_ISteamNetworkingUtils_EstimatePingTimeBetweenTwoLocations': ('int', '(void* self, void* loc1, void* loc2)', 'return -1;'),
+        'SteamAPI_ISteamNetworkingUtils_EstimatePingTimeFromLocalHost': ('int', '(void* self, void* remoteLoc)', 'return -1;'),
+        'SteamAPI_ISteamNetworkingUtils_ConvertPingLocationToString': ('void', '(void* self, void* location, char* pszBuf, int cchBufSize)', 'if (pszBuf && cchBufSize > 0) pszBuf[0] = 0;'),
+        'SteamAPI_ISteamNetworkingUtils_ParsePingLocationString': ('int', '(void* self, const char* pszString, void* result)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingUtils_CheckPingDataUpToDate': ('int', '(void* self, float flMaxAgeSeconds)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingUtils_IsFakeIPv4': ('int', '(void* self, UINT32 nIPv4)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingUtils_GetIPv4FakeIPType': ('int', '(void* self, UINT32 nIPv4)', 'return 0;'),
+        # ISteamNetworkingMessages flat API
+        'SteamAPI_ISteamNetworkingMessages_SendMessageToUser': ('int', '(void* self, void* id, const void* pubData, UINT32 cubData, int nSendFlags, int nChannel)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel': ('int', '(void* self, int nChannel, void** ppOut, int nMax)', 'return 0;'),
+        'SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser': ('int', '(void* self, void* id)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingMessages_CloseSessionWithUser': ('int', '(void* self, void* id)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingMessages_CloseChannelWithUser': ('int', '(void* self, void* id, int nChannel)', 'return 1;'),
+        'SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo': ('int', '(void* self, void* id, void* pInfo, void* pStatus)', 'return 0;'),
+    }
+    if name in gns_flat_map:
+        ret_type, params, body = gns_flat_map[name]
+        return f'__declspec(dllexport) {ret_type} __cdecl {name}{params} {{ dlog("GNS: {name}"); {body} }}'
+
+    # GNS helper flat API (SteamNetworkingIPAddr, SteamNetworkingIdentity, SteamNetworkingMessage)
+    if 'SteamAPI_SteamNetworkingIPAddr' in name or 'SteamAPI_SteamNetworkingIdentity' in name:
+        if 'ToString' in name:
+            return f'__declspec(dllexport) void __cdecl {name}(void* self, char* buf, size_t cbBuf) {{ if (buf && cbBuf) buf[0] = 0; }}'
+        if 'ParseString' in name:
+            return f'__declspec(dllexport) int __cdecl {name}(void* self, const char* psz) {{ return 0; }}'
+        if 'SetSteamID' in name:
+            return f'__declspec(dllexport) void __cdecl {name}(void* self, uint64_t steamID) {{ if (self) memcpy(((char*)self)+8, &steamID, 8); }}'
+        if 'GetSteamID' in name:
+            return f'__declspec(dllexport) uint64_t __cdecl {name}(void* self) {{ if (!self) return 0; uint64_t id = 0; memcpy(&id, ((char*)self)+8, 8); return id; }}'
+        if 'Clear' in name:
+            return f'__declspec(dllexport) void __cdecl {name}(void* self) {{ if (self) memset(self, 0, 128); }}'
+        if 'IsInvalid' in name or 'IsLocalHost' in name or 'IsEqualTo' in name or 'IsFakeIP' in name:
+            return f'__declspec(dllexport) int __cdecl {name}(void) {{ return 0; }}'
+        if 'GetFakeIPType' in name:
+            return f'__declspec(dllexport) int __cdecl {name}(void) {{ return 0; }}'
+        if 'SetIPv4' in name or 'SetIPv6' in name or 'SetLocalHost' in name:
+            return f'__declspec(dllexport) void __cdecl {name}(void) {{ }}'
+        if 'GetIPv4' in name:
+            return f'__declspec(dllexport) UINT32 __cdecl {name}(void) {{ return 0; }}'
+        return f'__declspec(dllexport) void __cdecl {name}(void) {{ }}'
+
+    if 'SteamAPI_SteamNetworkingMessage_t_Release' in name:
+        return f'__declspec(dllexport) void __cdecl {name}(void* self) {{ if (self) free(self); }}'
+
+    # Versioned accessor pattern: SteamAPI_SteamXxx_vNNN or SteamAPI_SteamXxxYyy_SteamAPI_vNNN
+    # Must return proper interface pointer for ANY version, not just the ones we hardcoded
+    import re
+    accessor_match = re.match(r'^SteamAPI_(Steam\w+?)(?:_SteamAPI)?_v(\d+)$', name)
+    if accessor_match:
+        iface_name = accessor_match.group(1)
+        accessor_map = {
+            'SteamUser': '&g_user',
+            'SteamFriends': '&g_friends',
+            'SteamApps': '&g_apps',
+            'SteamUtils': '&g_utils',
+            'SteamMatchmaking': '&g_matchmaking',
+            'SteamMatchmakingServers': '&g_matchmaking_servers',
+            'SteamUserStats': '&g_user_stats',
+            'SteamNetworking': '&g_networking',
+            'SteamRemoteStorage': '&g_remote_storage',
+            'SteamScreenshots': '&g_screenshots',
+            'SteamHTTP': '&g_http',
+            'SteamInput': '&g_input',
+            'SteamController': '&g_input',
+            'SteamUGC': '&g_ugc',
+            'SteamInventory': '&g_inventory',
+            'SteamVideo': '&g_video',
+            'SteamMusic': '&g_music',
+            'SteamMusicRemote': '&g_music_remote',
+            'SteamParentalSettings': '&g_parental',
+            'SteamParties': '&g_parties',
+            'SteamGameSearch': '&g_game_search',
+            'SteamRemotePlay': '&g_remote_play',
+            'SteamHTMLSurface': '&g_html_surface',
+            'SteamTimeline': '&g_timeline',
+            'SteamAppList': '&g_app_list',
+            'SteamClient': '&g_client',
+            'SteamGameServer': '&g_game_server',
+            'SteamGameServerHTTP': '&g_http',
+            'SteamGameServerInventory': '&g_inventory',
+            'SteamGameServerNetworking': '&g_networking',
+            'SteamGameServerStats': '&g_game_server_stats',
+            'SteamGameServerUGC': '&g_ugc',
+            'SteamGameServerUtils': '&g_utils',
+            'SteamNetworkingSockets': '&g_networking_sockets',
+            'SteamNetworkingUtils': '&g_networking_utils',
+            'SteamNetworkingMessages': '&g_networking_messages',
+            'SteamGameServerNetworkingSockets': '&g_networking_sockets',
+            'SteamGameServerNetworkingMessages': '&g_networking_messages',
+            'SteamGameServerApps': '&g_apps',
+            'SteamTV': '&g_client',
+        }
+        ptr = accessor_map.get(iface_name, None)
+        if ptr:
+            return f'__declspec(dllexport) void* __cdecl {name}(void) {{ dlog("Accessor: {name} -> {ptr}"); return (void*){ptr}; }}'
 
     # Functions that return interface pointers (void*)
     if any(pat in name for pat in [
         'GetISteam', 'CreateInterface', 'FindOrCreate',
         'SteamAPI_SteamClient', 'SteamClient',
     ]):
-        # Interface getters - return NULL (safe, game should check)
         return f'__declspec(dllexport) void* __cdecl {name}(void) {{ vlog("STUB: {name}"); return NULL; }}'
 
     # Functions that return const char*
@@ -2598,7 +7262,7 @@ def build(arch="x64", debug=False):
         f'"{c_path}" '
         f'/Fe"{dll_path}" '
         f'/link /DEF:"{def_path}" '
-        f'kernel32.lib user32.lib advapi32.lib ws2_32.lib msvcrt.lib '
+        f'kernel32.lib user32.lib advapi32.lib ws2_32.lib msvcrt.lib gdi32.lib '
         f'> "{log_path}" 2>&1'
     )
 
@@ -2619,11 +7283,226 @@ def build(arch="x64", debug=False):
         return False
 
 
+def build_encrypted_app_ticket_dll(arch="x64"):
+    """Build sdkencryptedappticket.dll — games that call SteamEncryptedAppTicket_BDecryptTicket need this."""
+    is_x64 = arch == "x64"
+    bits = "64" if is_x64 else ""
+    dll_name = f"sdkencryptedappticket{bits}"
+    out_dir = os.path.join(os.path.dirname(__file__), "build", arch)
+    os.makedirs(out_dir, exist_ok=True)
+    c_path = os.path.join(out_dir, f"{dll_name}.c")
+    dll_path = os.path.join(out_dir, f"{dll_name}.dll")
+    def_path = os.path.join(out_dir, f"{dll_name}.def")
+    log_path = os.path.join(out_dir, f"{dll_name}_build.log")
+
+    c_code = r"""
+#include <windows.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdio.h>
+
+#pragma comment(lib, "kernel32.lib")
+
+static void sdk_log(const char* fmt, ...) {
+    char buf[512];
+    va_list args; va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    OutputDebugStringA(buf);
+}
+
+// SteamEncryptedAppTicket_BDecryptTicket
+// Decrypts an encrypted app ticket. We just pass it through since our tickets aren't actually encrypted.
+__declspec(dllexport) int __cdecl SteamEncryptedAppTicket_BDecryptTicket(
+    const unsigned char* rgubTicketEncrypted, uint32_t cubTicketEncrypted,
+    unsigned char* rgubTicketDecrypted, uint32_t* pcubTicketDecrypted,
+    const unsigned char rgubKey[32], int cubKey)
+{
+    sdk_log("BDecryptTicket(enc=%p, encLen=%u, dec=%p)", rgubTicketEncrypted, cubTicketEncrypted, rgubTicketDecrypted);
+    if (!rgubTicketEncrypted || !rgubTicketDecrypted || !pcubTicketDecrypted) return 0;
+    // Copy encrypted data as-is (our tickets are not really encrypted)
+    uint32_t copy_size = cubTicketEncrypted;
+    if (copy_size > *pcubTicketDecrypted) copy_size = *pcubTicketDecrypted;
+    memcpy(rgubTicketDecrypted, rgubTicketEncrypted, copy_size);
+    *pcubTicketDecrypted = copy_size;
+    return 1;
+}
+
+// SteamEncryptedAppTicket_BIsTicketForApp
+__declspec(dllexport) int __cdecl SteamEncryptedAppTicket_BIsTicketForApp(
+    unsigned char* rgubTicketDecrypted, uint32_t cubTicketDecrypted, uint32_t nAppID)
+{
+    sdk_log("BIsTicketForApp(appid=%u)", nAppID);
+    return 1; // Always valid
+}
+
+// SteamEncryptedAppTicket_GetTicketIssueTime
+__declspec(dllexport) uint32_t __cdecl SteamEncryptedAppTicket_GetTicketIssueTime(
+    unsigned char* rgubTicketDecrypted, uint32_t cubTicketDecrypted)
+{
+    return (uint32_t)time(NULL);
+}
+
+// SteamEncryptedAppTicket_GetTicketSteamID
+__declspec(dllexport) void __cdecl SteamEncryptedAppTicket_GetTicketSteamID(
+    unsigned char* rgubTicketDecrypted, uint32_t cubTicketDecrypted, uint64_t* pSteamID)
+{
+    if (pSteamID && cubTicketDecrypted >= 16) {
+        *pSteamID = *(uint64_t*)(rgubTicketDecrypted + 8);
+    }
+}
+
+// SteamEncryptedAppTicket_GetTicketAppID
+__declspec(dllexport) uint32_t __cdecl SteamEncryptedAppTicket_GetTicketAppID(
+    unsigned char* rgubTicketDecrypted, uint32_t cubTicketDecrypted)
+{
+    if (cubTicketDecrypted >= 8) return *(uint32_t*)(rgubTicketDecrypted + 4);
+    return 0;
+}
+
+// SteamEncryptedAppTicket_BUserOwnsAppInTicket
+__declspec(dllexport) int __cdecl SteamEncryptedAppTicket_BUserOwnsAppInTicket(
+    unsigned char* rgubTicketDecrypted, uint32_t cubTicketDecrypted, uint32_t nAppID)
+{
+    return 1; // Always owns
+}
+
+// SteamEncryptedAppTicket_BUserIsVacBanned
+__declspec(dllexport) int __cdecl SteamEncryptedAppTicket_BUserIsVacBanned(
+    unsigned char* rgubTicketDecrypted, uint32_t cubTicketDecrypted)
+{
+    return 0; // Not banned
+}
+
+// SteamEncryptedAppTicket_GetUserVariableData
+__declspec(dllexport) const unsigned char* __cdecl SteamEncryptedAppTicket_GetUserVariableData(
+    unsigned char* rgubTicketDecrypted, uint32_t cubTicketDecrypted, uint32_t* pcubUserData)
+{
+    if (pcubUserData) *pcubUserData = 0;
+    return NULL;
+}
+
+BOOL WINAPI DllMain(HINSTANCE hInst, DWORD reason, LPVOID reserved) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(hInst);
+        sdk_log("sdkencryptedappticket loaded");
+    }
+    return TRUE;
+}
+"""
+
+    # Write C
+    with open(c_path, "w") as f:
+        f.write(c_code)
+
+    # Write DEF
+    def_code = f"LIBRARY {dll_name}\nEXPORTS\n"
+    exports = [
+        "SteamEncryptedAppTicket_BDecryptTicket",
+        "SteamEncryptedAppTicket_BIsTicketForApp",
+        "SteamEncryptedAppTicket_GetTicketIssueTime",
+        "SteamEncryptedAppTicket_GetTicketSteamID",
+        "SteamEncryptedAppTicket_GetTicketAppID",
+        "SteamEncryptedAppTicket_BUserOwnsAppInTicket",
+        "SteamEncryptedAppTicket_BUserIsVacBanned",
+        "SteamEncryptedAppTicket_GetUserVariableData",
+    ]
+    for i, exp in enumerate(exports):
+        def_code += f"    {exp} @{i+1}\n"
+    with open(def_path, "w") as f:
+        f.write(def_code)
+
+    # Compile
+    vc_arch = "amd64" if is_x64 else "x86"
+    cmd = (
+        f'"{VCVARSALL}" {vc_arch} && '
+        f'cl /nologo /O2 /LD /W3 /GS- /D_CRT_SECURE_NO_WARNINGS '
+        f'"{c_path}" /Fe"{dll_path}" /link /DEF:"{def_path}" '
+        f'kernel32.lib > "{log_path}" 2>&1'
+    )
+    print(f"[*] Building {dll_name}.dll ({arch})...")
+    subprocess.run(cmd, shell=True)
+    if os.path.exists(dll_path):
+        sz = os.path.getsize(dll_path)
+        print(f"[+] Built {dll_path} ({sz:,} bytes)")
+        return dll_path
+    else:
+        print(f"[!] Failed to build {dll_name}.dll — check {log_path}")
+        return None
+
+
+def generate_manifest(app_id, app_name, install_dir, steamapps_path=None):
+    """Generate a Steam appmanifest ACF file for workshop/achievement support.
+
+    This creates a minimal appmanifest that makes Steam think the game is installed,
+    enabling Workshop downloads and achievement tracking for the real AppID.
+    """
+    import winreg
+    if not steamapps_path:
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam")
+            steam_path = winreg.QueryValueEx(key, "InstallPath")[0]
+            winreg.CloseKey(key)
+            steamapps_path = os.path.join(steam_path, "steamapps")
+        except Exception:
+            try:
+                key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam")
+                steam_path = winreg.QueryValueEx(key, "InstallPath")[0]
+                winreg.CloseKey(key)
+                steamapps_path = os.path.join(steam_path, "steamapps")
+            except Exception:
+                print("[!] Cannot find Steam install path")
+                return False
+
+    manifest_path = os.path.join(steamapps_path, f"appmanifest_{app_id}.acf")
+
+    manifest = f'''"AppState"
+{{
+\t"appid"\t\t"{app_id}"
+\t"Universe"\t\t"1"
+\t"name"\t\t"{app_name}"
+\t"StateFlags"\t\t"4"
+\t"installdir"\t\t"{install_dir}"
+\t"LastUpdated"\t\t"0"
+\t"SizeOnDisk"\t\t"0"
+\t"buildid"\t\t"0"
+\t"LastOwner"\t\t"0"
+\t"BytesToDownload"\t\t"0"
+\t"BytesDownloaded"\t\t"0"
+\t"AutoUpdateBehavior"\t\t"1"
+\t"AllowOtherDownloadsWhileRunning"\t\t"0"
+}}
+'''
+
+    with open(manifest_path, "w") as f:
+        f.write(manifest)
+    print(f"[+] Generated manifest: {manifest_path}")
+    print(f"    AppID: {app_id}, Name: {app_name}")
+    print(f"    Restart Steam to pick up the manifest")
+    return True
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Build custom Steam emulator DLL")
     parser.add_argument("--arch", choices=["x64", "x86"], default="x64")
     parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--manifest", nargs=3, metavar=("APPID", "NAME", "DIR"),
+                       help="Generate Steam manifest for workshop support: --manifest 548430 'Deep Rock Galactic' Deep_Rock_Galactic")
+    parser.add_argument("--encrypted-ticket", action="store_true",
+                       help="Also build sdkencryptedappticket.dll alongside main DLL")
+    parser.add_argument("--all", action="store_true",
+                       help="Build both x64 and x86 DLLs plus encrypted ticket DLLs")
     args = parser.parse_args()
 
-    build(args.arch, args.debug)
+    if args.manifest:
+        generate_manifest(int(args.manifest[0]), args.manifest[1], args.manifest[2])
+    elif args.all:
+        build("x64", args.debug)
+        build("x86", args.debug)
+        build_encrypted_app_ticket_dll("x64")
+        build_encrypted_app_ticket_dll("x86")
+    else:
+        build(args.arch, args.debug)
+        if args.encrypted_ticket:
+            build_encrypted_app_ticket_dll(args.arch)

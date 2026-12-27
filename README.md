@@ -6,6 +6,7 @@ An open-source Steam patch tool for enabling multiplayer on games. Reconstructed
 
 - **Hook Mode**: Injects into games via `winmm.dll` proxy, loads `OnlineFix64.dll` which hooks Steam API to fake AppID as Spacewar (480) for multiplayer
 - **Proxy Mode**: Replaces `steam_api.dll` directly, proxying all exports to the original DLL while intercepting key functions
+- **Custom Emu Mode**: Full `steam_api64.dll` replacement — 1337 exports, Steam IPC via steamclient64.dll, callback system, auth tickets, Mono patching for PlayFab/Photon backend auth bypass
 - **Emulator Mode**: Uses Goldberg Steam Emulator (GBE) for LAN-only play without Steam
 - **Relay Multiplayer**: Custom relay server for public lobby discovery + real Steam P2P for game networking
 
@@ -90,6 +91,7 @@ Enabled=1
 ├── build_gdk_proxy.py        # GDK/Xbox xsapi.dll proxy builder (47 exports)
 ├── build_unity_auth_proxy.py # Unity Cloud Auth bypass (winhttp.dll proxy, 92 exports)
 ├── build_system_native.py    # System.Native.dll stub for Unity 6 games
+├── build_custom_emu.py       # Custom Steam emulator DLL (full steam_api64.dll replacement, 1337 exports)
 ├── build_photon_auth_bypass.py # Photon Auth bypass for Mono games (R.E.P.O, PEAK)
 ├── build_playfab_bypass.py   # PlayFab auth bypass (native Mono hook, LoginWithSteam→LoginWithCustomID)
 ├── build_playfab_harmony.py  # PlayFab Harmony bypass (managed C# DLL, requires 0Harmony.dll)
@@ -199,6 +201,41 @@ All patching decisions are **fully scan-based** — the tool detects injection m
 | Killing Floor 2 | x64 | UE3, online co-op |
 | Ultimate Chicken Horse | x64 | Unity, online party |
 | Hearts of Iron IV | x64 | Paradox Clausewitz engine |
+
+## Custom Emu Mode
+
+The custom emulator (`build_custom_emu.py`) generates a complete `steam_api64.dll` replacement:
+
+```powershell
+python build_custom_emu.py              # Build x64
+python build_custom_emu.py --arch x86   # Build x86
+python build_custom_emu.py --all        # Build both + encrypted ticket DLLs
+```
+
+**How it works:**
+1. Python generates ~530KB of C code implementing all Steam interfaces
+2. MSVC compiles it to a DLL with 1337 exports (matching real steam_api64.dll via stristr name matching)
+3. Connects to real Steam client via IPC (steamclient64.dll → `CreateInterface("SteamClient021")`)
+4. Registers as Spacewar (FakeAppId=480) for overlay/MP invites, uses RealAppId for auth
+
+**Key features:**
+- Full callback system (regular + ManualDispatch)
+- Auth ticket generation (fake tickets that pass common validation)
+- WinHTTP hooks for C++ backend auth bypass (unhook-call-rehook method)
+- Curl hooks for auth server bypass
+- **Mono JIT patching**: Auto-detects Unity Mono games and hooks PlayFab (`LoginWithSteam` → `LoginWithCustomID`) or Photon (`set_AuthType` → force None) at the JIT level
+- Relay DLL integration (all 10 exports wired into ISteamNetworking P2P)
+- Steam overlay loading (SteamOverlay DLL or direct GOR from Steam install)
+
+**Deploy:**
+```
+GameDir/
+├── steam_api64.dll         ← our custom emu
+├── steam_api64_valve.dll   ← real valve DLL (for Steam IPC)
+└── OnlineFix.ini           ← config (RealAppId, FakeAppId=480)
+```
+
+**Custom Emu test results (21+ games working):** See `WORKER_TASK.md` for full per-game results.
 
 ## Third-Party Backend Support
 
