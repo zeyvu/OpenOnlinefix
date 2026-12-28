@@ -4460,13 +4460,13 @@ static void load_config(void) {{
     GetPrivateProfileStringA("Main", "FakeAppId", "480", buf, sizeof(buf), ini_path);
     g_app_id = (UINT32)atoi(buf);
 
-    // Write steam_appid.txt with Spacewar (480) so Steam/overlay identify us as Spacewar
-    // Games that need real AppID get it from Utils_GetAppID()
+    // Write steam_appid.txt with RealAppId so games don't try to restart via Steam
+    // (writing 480/Spacewar here causes "application load error 65432" on some games)
     {{
         char appid_path[MAX_PATH];
         snprintf(appid_path, MAX_PATH, "%s\\\\steam_appid.txt", g_our_path);
         FILE* af = fopen(appid_path, "w");
-        if (af) {{ fprintf(af, "%u", g_app_id); fclose(af); }}
+        if (af) {{ fprintf(af, "%u", g_real_app_id); fclose(af); }}
     }}
 
     // SteamAppId/GameId = 480 (Spacewar) so overlay shows Spacewar
@@ -4654,10 +4654,9 @@ static void claim_spacewar_identity(void) {{
 }}
 
 // ==================== Lazy initialization (runs once on first API call) ====================
-static int g_lazy_done = 0;
+static volatile LONG g_lazy_done = 0;
 static void lazy_init(void) {{
-    if (g_lazy_done) return;
-    g_lazy_done = 1;
+    if (InterlockedCompareExchange(&g_lazy_done, 1, 0) != 0) return;
     dlog("lazy_init: connecting to Steam, then loading overlay...");
 
     // Check if Steam is actually running before attempting connection
