@@ -4461,21 +4461,33 @@ static void load_config(void) {{
     g_app_id = (UINT32)atoi(buf);
 
     // Write steam_appid.txt with RealAppId so games don't try to restart via Steam
-    // (writing 480/Spacewar here causes "application load error 65432" on some games)
+    // Write to BOTH DLL dir and exe dir (Unity games load DLL from plugin dir but
+    // read steam_appid.txt from exe dir)
     {{
         char appid_path[MAX_PATH];
         snprintf(appid_path, MAX_PATH, "%s\\\\steam_appid.txt", g_our_path);
         FILE* af = fopen(appid_path, "w");
         if (af) {{ fprintf(af, "%u", g_real_app_id); fclose(af); }}
+
+        char exe_dir[MAX_PATH];
+        GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+        char* sl = strrchr(exe_dir, '\\\\');
+        if (sl) *sl = 0;
+        if (_stricmp(exe_dir, g_our_path) != 0) {{
+            snprintf(appid_path, MAX_PATH, "%s\\\\steam_appid.txt", exe_dir);
+            af = fopen(appid_path, "w");
+            if (af) {{ fprintf(af, "%u", g_real_app_id); fclose(af); }}
+        }}
     }}
 
-    // SteamAppId/GameId = 480 (Spacewar) so overlay shows Spacewar
-    // SteamOverlayGameId = 480 too — changed to real AppID AFTER overlay loads in lazy_init
+    // Set SteamAppId to REAL AppID so games don't reject 480
+    // OverlayGameId stays 480 (Spacewar) for overlay identity
     {{
-        char fake_str[32];
+        char real_str[32], fake_str[32];
+        snprintf(real_str, sizeof(real_str), "%u", g_real_app_id);
         snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
-        SetEnvironmentVariableA("SteamAppId", fake_str);
-        SetEnvironmentVariableA("SteamGameId", fake_str);
+        SetEnvironmentVariableA("SteamAppId", real_str);
+        SetEnvironmentVariableA("SteamGameId", real_str);
         SetEnvironmentVariableA("SteamOverlayGameId", fake_str);
         SetEnvironmentVariableA("SteamClientLaunch", "1");
         SetEnvironmentVariableA("SteamEnv", "1");
@@ -4643,14 +4655,14 @@ static int g_identity_claimed = 0;
 static void claim_spacewar_identity(void) {{
     if (g_identity_claimed) return;
     g_identity_claimed = 1;
-    // Keep SteamAppId=480 (Spacewar) so overlay shows Spacewar
-    // Real AppID is set AFTER overlay loads in lazy_init
+    // Set all env vars to 480 for valve DLL init + Steam IPC + overlay
+    // Restored to real AppID after overlay loads (games check env var late, not during DLL init)
     char fake_str[16];
     snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
     SetEnvironmentVariableA("SteamAppId", fake_str);
     SetEnvironmentVariableA("SteamGameId", fake_str);
     SetEnvironmentVariableA("SteamOverlayGameId", fake_str);
-    dlog("Env vars set: SteamAppId/GameId/OverlayGameId=%s (Spacewar)", fake_str);
+    dlog("Env vars set to %s (Spacewar) for valve+IPC+overlay", fake_str);
 }}
 
 // ==================== Lazy initialization (runs once on first API call) ====================
@@ -4673,12 +4685,13 @@ static void lazy_init(void) {{
         dlog("  Game will work in offline/emulator-only mode");
     }}
 
-    // Phase 1: Let valve DLL init FIRST — it does full Steam registration
-    // SteamAppId is already 480 from DllMain, so valve init registers as Spacewar
-    valve_dll_init();
-
-    // Re-assert Spacewar env vars (valve init may change them)
+    // Switch to Spacewar (480) for valve DLL init + Steam IPC
+    // DllMain set SteamAppId to real AppID so games don't reject it at startup
+    // Now we need 480 for valve DLL + steamclient connection
     claim_spacewar_identity();
+
+    // Phase 1: Let valve DLL init — SteamAppId is now 480 (Spacewar)
+    valve_dll_init();
 
     // Phase 2: Load steamclient64 for manual IPC (fallback + overlay support)
     HMODULE hSC = NULL;
@@ -4735,10 +4748,13 @@ static void lazy_init(void) {{
     // Phase 3: Connect IPC pipe (adds to valve's connection)
     __try {{
         if (client && vtable) {{
-            char fake_str[16];
-            snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
-            SetEnvironmentVariableA("SteamAppId", fake_str);
-            SetEnvironmentVariableA("SteamGameId", fake_str);
+            // Temporarily set SteamAppId=480 for IPC connection (ConnectToGlobalUser reads env)
+            char real_str_save[16];
+            snprintf(real_str_save, sizeof(real_str_save), "%u", g_real_app_id);
+            char fake_str_ipc[16];
+            snprintf(fake_str_ipc, sizeof(fake_str_ipc), "%u", g_app_id);
+            SetEnvironmentVariableA("SteamAppId", fake_str_ipc);
+            SetEnvironmentVariableA("SteamGameId", fake_str_ipc);
 
             typedef int  (__cdecl *pfn_CreateSteamPipe)(void*);
             typedef int  (__cdecl *pfn_ConnectToGlobalUser)(void*, int);
@@ -4779,13 +4795,13 @@ static void lazy_init(void) {{
                 dlog("CreateSteamPipe returned 0 — Steam IPC unavailable, continuing anyway");
             }}
 
-            // Keep SteamAppId=480 for overlay loading below
+            // SteamAppId stays real — overlay uses SteamOverlayGameId for identity
         }}
     }} __except(EXCEPTION_EXECUTE_HANDLER) {{
         dlog("Steam IPC phase 3 crashed (0x%08X), continuing without", GetExceptionCode());
     }}
 
-    // NOW load overlay — Steam connection is active, SteamAppId still 480 (Spacewar)
+    // NOW load overlay — Steam IPC is active, SteamAppId temporarily 480 for overlay
     __try {{
         char overlay_path[MAX_PATH];
         snprintf(overlay_path, MAX_PATH, "%s\\\\SteamOverlay{bits}.dll", g_our_path);
@@ -4831,6 +4847,16 @@ static void lazy_init(void) {{
         }}
     }} __except(EXCEPTION_EXECUTE_HANDLER) {{
         dlog("Overlay DLL load crashed (0x%08X), continuing", GetExceptionCode());
+    }}
+
+    // Restore SteamAppId to real AppID after IPC+overlay loading
+    // Games check this env var and reject 480 (Valheim: "Invalid APPID")
+    {{
+        char real_str_restore[16];
+        snprintf(real_str_restore, sizeof(real_str_restore), "%u", g_real_app_id);
+        SetEnvironmentVariableA("SteamAppId", real_str_restore);
+        SetEnvironmentVariableA("SteamGameId", real_str_restore);
+        dlog("Restored SteamAppId/GameId to %u (real) after IPC+overlay", g_real_app_id);
     }}
 
     // Load relay DLL (optional) — check DLL dir, then exe dir (for Unity games where DLL is in Plugins/x86_64)
@@ -4915,8 +4941,7 @@ static void lazy_init(void) {{
         dlog("StubDRM load crashed (0x%08X), continuing", GetExceptionCode());
     }}
 
-    // SteamAppId stays 480 (Spacewar) so overlay always shows Spacewar on Shift+Tab
-    // Games that need real AppID get it from Utils_GetAppID() and steam_appid.txt
+    // SteamAppId/GameId stay as real AppID throughout — only SteamOverlayGameId is 480
     // Set up workshop paths
     _snprintf(g_workshop_path, MAX_PATH, "%s\\\\emu_workshop\\\\%u\\\\", g_our_path, g_real_app_id);
     CreateDirectoryA(g_workshop_path, NULL);
@@ -4935,7 +4960,7 @@ static void lazy_init(void) {{
         }}
     }}
 
-    dlog("lazy_init complete — SteamAppId stays %u (Spacewar)", g_app_id);
+    dlog("lazy_init complete — SteamAppId=%u (real throughout), OverlayGameId=%u (Spacewar)", g_real_app_id, g_app_id);
 }}
 
 // ==================== Exported API Functions ====================
@@ -6687,15 +6712,19 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
         // Init vtables
         init_vtables();
         dlog("Vtables initialized");
-        // Keep SteamAppId=480 (Spacewar) during init so overlay sees Spacewar
-        // Real AppID is set AFTER overlay loads in lazy_init
+        // Set SteamAppId to REAL AppID so games that check env var don't reject us
+        // (Valheim reads this and exits with "Invalid APPID" if it's 480)
+        // We switch to 480 only temporarily during Steam IPC connection in lazy_init
         {{
-            char _fake[16];
+            char _real[16], _fake[16];
+            snprintf(_real, sizeof(_real), "%u", g_real_app_id);
             snprintf(_fake, sizeof(_fake), "%u", g_app_id);
-            SetEnvironmentVariableA("SteamAppId", _fake);
-            SetEnvironmentVariableA("SteamGameId", _fake);
+            SetEnvironmentVariableA("SteamAppId", _real);
+            SetEnvironmentVariableA("SteamGameId", _real);
             SetEnvironmentVariableA("SteamOverlayGameId", _fake);
-            dlog("DllMain: env SteamAppId/GameId/OverlayGameId=%s (Spacewar)", _fake);
+            SetEnvironmentVariableA("SteamClientLaunch", "1");
+            SetEnvironmentVariableA("SteamEnv", "1");
+            dlog("DllMain: env SteamAppId/GameId=%s (real), OverlayGameId=%s (Spacewar)", _real, _fake);
         }}
         dlog("DllMain complete, API calls will trigger lazy init");
 
