@@ -4420,9 +4420,41 @@ static void load_config(void) {{
     }}
 
     char buf[256];
-    // [Main]
-    GetPrivateProfileStringA("Main", "RealAppId", "480", buf, sizeof(buf), ini_path);
+    // [Main] — try RealAppId first, fall back to AppId (old OnlineFix format)
+    GetPrivateProfileStringA("Main", "RealAppId", "0", buf, sizeof(buf), ini_path);
     g_real_app_id = (UINT32)atoi(buf);
+    if (g_real_app_id == 0) {{
+        GetPrivateProfileStringA("Main", "AppId", "0", buf, sizeof(buf), ini_path);
+        g_real_app_id = (UINT32)atoi(buf);
+    }}
+    // Auto-detect from steam_appid.txt if still no RealAppId
+    if (g_real_app_id == 0 || g_real_app_id == 480) {{
+        char appid_txt[MAX_PATH];
+        // Check next to DLL
+        snprintf(appid_txt, MAX_PATH, "%s\\\\steam_appid.txt", g_our_path);
+        FILE* af = fopen(appid_txt, "r");
+        if (!af) {{
+            // Check exe directory
+            char exe_dir[MAX_PATH];
+            GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+            char* exsl = strrchr(exe_dir, '\\\\');
+            if (exsl) *exsl = 0;
+            snprintf(appid_txt, MAX_PATH, "%s\\\\steam_appid.txt", exe_dir);
+            af = fopen(appid_txt, "r");
+        }}
+        if (af) {{
+            char appid_buf[32] = {{0}};
+            if (fgets(appid_buf, sizeof(appid_buf), af)) {{
+                UINT32 detected = (UINT32)atoi(appid_buf);
+                if (detected > 0 && detected != 480) {{
+                    dlog("Auto-detected RealAppId=%u from %s", detected, appid_txt);
+                    g_real_app_id = detected;
+                }}
+            }}
+            fclose(af);
+        }}
+    }}
+    if (g_real_app_id == 0) g_real_app_id = 480;
 
     // FakeAppId: what the game/overlay/Steam sees (default: 480 = Spacewar for MP)
     GetPrivateProfileStringA("Main", "FakeAppId", "480", buf, sizeof(buf), ini_path);
@@ -4973,7 +5005,7 @@ __declspec(dllexport) int __cdecl SteamAPI_RestartAppIfNecessary(UINT32 unOwnApp
     return 0; // false = no restart needed
 }}
 
-__declspec(dllexport) int __cdecl SteamAPI_IsSteamRunning(void) {{ if (!g_identity_claimed) claim_spacewar_identity(); return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_IsSteamRunning(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} if (!g_identity_claimed) claim_spacewar_identity(); return 1; }}
 
 __declspec(dllexport) void __cdecl SteamAPI_RunCallbacks(void) {{
     TRACE("SteamAPI_RunCallbacks");
@@ -5139,10 +5171,10 @@ __declspec(dllexport) void __cdecl SteamAPI_UnregisterCallResult(void* pCallback
     LeaveCriticalSection(&g_cb_cs);
 }}
 
-__declspec(dllexport) int __cdecl SteamAPI_GetHSteamPipe(void) {{ dlog("SteamAPI_GetHSteamPipe -> 1"); return 1; }}
-__declspec(dllexport) int __cdecl SteamAPI_GetHSteamUser(void) {{ dlog("SteamAPI_GetHSteamUser -> 1"); return 1; }}
-__declspec(dllexport) int __cdecl GetHSteamPipe(void) {{ dlog("GetHSteamPipe -> 1"); return 1; }}
-__declspec(dllexport) int __cdecl GetHSteamUser(void) {{ dlog("GetHSteamUser -> 1"); return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_GetHSteamPipe(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} dlog("SteamAPI_GetHSteamPipe -> 1"); return 1; }}
+__declspec(dllexport) int __cdecl SteamAPI_GetHSteamUser(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} dlog("SteamAPI_GetHSteamUser -> 1"); return 1; }}
+__declspec(dllexport) int __cdecl GetHSteamPipe(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} dlog("GetHSteamPipe -> 1"); return 1; }}
+__declspec(dllexport) int __cdecl GetHSteamUser(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} dlog("GetHSteamUser -> 1"); return 1; }}
 
 // ==================== C Callback Registration Stubs (older SDK, used by RoR2 etc) ====================
 // These are no-op stubs for C-style callback registration from older Steamworks SDKs
@@ -5305,25 +5337,25 @@ __declspec(dllexport) int __cdecl SteamAPI_ManualDispatch_GetAPICallResult(int h
     return 0;
 }}
 
-// Interface accessors (versioned + unversioned)
-__declspec(dllexport) void* __cdecl SteamUser(void) {{ dlog("SteamUser() -> %p", &g_user); return &g_user; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v023(void) {{ dlog("SteamAPI_SteamUser_v023"); return &g_user; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v022(void) {{ return &g_user; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v021(void) {{ return &g_user; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v020(void) {{ return &g_user; }}
+// Interface accessors (versioned + unversioned) — trigger lazy_init on first call
+__declspec(dllexport) void* __cdecl SteamUser(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} dlog("SteamUser() -> %p", &g_user); return &g_user; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v023(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_user; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v022(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_user; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v021(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_user; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUser_v020(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_user; }}
 
-__declspec(dllexport) void* __cdecl SteamFriends(void) {{ dlog("SteamFriends() -> %p", &g_friends); return &g_friends; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamFriends_v017(void) {{ dlog("SteamAPI_SteamFriends_v017"); return &g_friends; }}
+__declspec(dllexport) void* __cdecl SteamFriends(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} dlog("SteamFriends() -> %p", &g_friends); return &g_friends; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamFriends_v017(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_friends; }}
 
-__declspec(dllexport) void* __cdecl SteamApps(void) {{ dlog("SteamApps() -> %p", &g_apps); return &g_apps; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamApps_v008(void) {{ return &g_apps; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamApps_v009(void) {{ return &g_apps; }}
+__declspec(dllexport) void* __cdecl SteamApps(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} dlog("SteamApps() -> %p", &g_apps); return &g_apps; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamApps_v008(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_apps; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamApps_v009(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_apps; }}
 
-__declspec(dllexport) void* __cdecl SteamUtils(void) {{ dlog("SteamUtils() -> %p", &g_utils); return &g_utils; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamUtils_v010(void) {{ return &g_utils; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamUtils_v009(void) {{ return &g_utils; }}
+__declspec(dllexport) void* __cdecl SteamUtils(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} dlog("SteamUtils() -> %p", &g_utils); return &g_utils; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUtils_v010(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_utils; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUtils_v009(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_utils; }}
 
-__declspec(dllexport) void* __cdecl SteamMatchmaking(void) {{ dlog("SteamMatchmaking() -> %p", &g_matchmaking); return &g_matchmaking; }}
+__declspec(dllexport) void* __cdecl SteamMatchmaking(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} dlog("SteamMatchmaking() -> %p", &g_matchmaking); return &g_matchmaking; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamMatchmaking_v009(void) {{ return &g_matchmaking; }}
 
 __declspec(dllexport) void* __cdecl SteamMatchmakingServers(void) {{ return &g_matchmaking_servers; }}
@@ -5336,12 +5368,12 @@ __declspec(dllexport) void* __cdecl SteamAPI_SteamUserStats_v013(void) {{ return
 __declspec(dllexport) void* __cdecl SteamNetworking(void) {{ return &g_networking; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamNetworking_v006(void) {{ return &g_networking; }}
 
-__declspec(dllexport) void* __cdecl SteamNetworkingSockets(void) {{ if (g_valve_ns_iface) return g_valve_ns_iface; return &g_networking_sockets; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamNetworkingSockets_SteamAPI_v012(void) {{ if (g_valve_ns_iface) return g_valve_ns_iface; return &g_networking_sockets; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v012(void) {{ if (g_valve_ns_iface) return g_valve_ns_iface; return &g_networking_sockets; }}
+__declspec(dllexport) void* __cdecl SteamNetworkingSockets(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} if (g_valve_ns_iface) return g_valve_ns_iface; return &g_networking_sockets; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamNetworkingSockets_SteamAPI_v012(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} if (g_valve_ns_iface) return g_valve_ns_iface; return &g_networking_sockets; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamGameServerNetworkingSockets_SteamAPI_v012(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} if (g_valve_ns_iface) return g_valve_ns_iface; return &g_networking_sockets; }}
 
-__declspec(dllexport) void* __cdecl SteamNetworkingUtils(void) {{ if (g_valve_nu_iface) return g_valve_nu_iface; return &g_networking_utils; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamNetworkingUtils_SteamAPI_v004(void) {{ if (g_valve_nu_iface) return g_valve_nu_iface; return &g_networking_utils; }}
+__declspec(dllexport) void* __cdecl SteamNetworkingUtils(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} if (g_valve_nu_iface) return g_valve_nu_iface; return &g_networking_utils; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamNetworkingUtils_SteamAPI_v004(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} if (g_valve_nu_iface) return g_valve_nu_iface; return &g_networking_utils; }}
 
 __declspec(dllexport) void* __cdecl SteamNetworkingMessages(void) {{ return &g_networking_messages; }}
 __declspec(dllexport) void* __cdecl SteamAPI_SteamNetworkingMessages_SteamAPI_v002(void) {{ return &g_networking_messages; }}
@@ -5373,8 +5405,8 @@ __declspec(dllexport) void* __cdecl SteamGameServerStats(void) {{ return &g_game
 
 __declspec(dllexport) void* __cdecl SteamAppTicket(void) {{ return &g_app_ticket; }}
 
-__declspec(dllexport) void* __cdecl SteamClient(void) {{ return &g_client; }}
-__declspec(dllexport) void* __cdecl SteamAPI_SteamClient(void) {{ return &g_client; }}
+__declspec(dllexport) void* __cdecl SteamClient(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_client; }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamClient(void) {{ if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }} return &g_client; }}
 
 __declspec(dllexport) void* __cdecl SteamController(void) {{ return &g_input; }}
 __declspec(dllexport) void* __cdecl SteamAppList(void) {{ return &g_app_list; }}
@@ -5440,6 +5472,13 @@ __declspec(dllexport) void* __cdecl SteamInternal_CreateInterface(const char* ve
     return &g_dummy_iface;
 }}
 
+// CreateInterface — old C API, used by Teardown and older games
+__declspec(dllexport) void* __cdecl CreateInterface(const char* ver, int* pReturnCode) {{
+    dlog("CreateInterface(%s)", safe_str(ver));
+    if (pReturnCode) *pReturnCode = 0;
+    return SteamInternal_CreateInterface(ver);
+}}
+
 // SteamInternal_FindOrCreateUserInterface / GameServerInterface
 __declspec(dllexport) void* __cdecl SteamInternal_FindOrCreateUserInterface(int hSteamUser, const char* ver) {{
     TRACE("FindOrCreateUserInterface");
@@ -5456,6 +5495,7 @@ __declspec(dllexport) void* __cdecl SteamInternal_FindOrCreateGameServerInterfac
 
 // GameServer lifecycle
 __declspec(dllexport) int __cdecl SteamGameServer_Init(UINT32 unIP, UINT16 usSteamPort, UINT16 usGamePort, UINT16 usQueryPort, int eServerMode, const char* pchVersionString) {{
+    if (!g_lazy_done) {{ lazy_init(); g_initialized = 1; }}
     dlog("SteamGameServer_Init(ip=%u, gamePort=%u, queryPort=%u) -> true", unIP, usGamePort, usQueryPort);
     return 1;
 }}
@@ -6588,6 +6628,17 @@ static LONG WINAPI emu_crash_handler(EXCEPTION_POINTERS* ep) {{
     return EXCEPTION_CONTINUE_SEARCH;
 }}
 
+static DWORD WINAPI deferred_lazy_init_thread(LPVOID param) {{
+    (void)param;
+    Sleep(2000);
+    if (!g_lazy_done) {{
+        dlog("deferred_lazy_init_thread: no API call in 2s, forcing lazy_init");
+        lazy_init();
+        g_initialized = 1;
+    }}
+    return 0;
+}}
+
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
     if (fdwReason == DLL_PROCESS_ATTACH) {{
         // Ultra-early debug: write marker using raw Win32 API (no CRT needed)
@@ -6648,6 +6699,10 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
             dlog("DllMain: env SteamAppId/GameId/OverlayGameId=%s (Spacewar)", _fake);
         }}
         dlog("DllMain complete, API calls will trigger lazy init");
+
+        // Fallback: if no API call triggers lazy_init within 2 seconds, do it from a thread
+        // This catches games that use vtable methods directly or have unusual init patterns
+        CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)deferred_lazy_init_thread, NULL, 0, NULL);
     }}
     if (fdwReason == DLL_PROCESS_DETACH) {{
         dlog("DLL_PROCESS_DETACH (lpReserved=%p)", lpReserved);
