@@ -66,53 +66,53 @@ All patching is **fully automatic** — the tool detects injection method, archi
 
 ### Online Working (22) — Overlay + Lobby Confirmed
 
-| # | Game | Arch | Engine | Patch Mode | Notes |
-|---|------|------|--------|------------|-------|
-| 1 | Lethal Company | x64 | Unity | Hook | ManualDispatch, overlay works |
-| 2 | Stardew Valley | x64 | MonoGame | Hook | |
-| 3 | Gamble With Friends | x64 | Unity | Hook | Overlay + invites confirmed |
-| 4 | Teardown | x64 | Custom | Hook | SteamStub DRM bypass |
-| 5 | Stick Fight | x64 | Unity | Proxy | Old steam_api |
-| 6 | Dome Keeper | x64 | Godot | Hook | |
-| 7 | RV There Yet | x64 | UE5 | Hook (version.dll) | EOS |
-| 8 | Satisfactory | x64 | UE5 | Hook (version.dll) | EOS |
-| 9 | Barotrauma | x64 | Custom | Hook | UGC queries working |
-| 10 | REPO | x64 | Unity Mono | Hook | Photon auth bypass |
-| 11 | Risk of Rain 2 | x64 | Unity Mono | Proxy | EOS |
-| 12 | Ravenswatch | x64 | Custom | Hook | SteamStub DRM bypass, EOS |
-| 13 | Defilade | x64 | Godot 4.7 | Hook | |
-| 14 | Moon Sweepers | x64 | Unity | Hook | |
-| 15 | Golf With Friends | x64 | Unity | Hook | UGC AppID rewriting |
-| 16 | Bread & Fred | x86 | Unity+EOS | Proxy | Old steam_api |
-| 17 | Valheim | x64 | Unity Mono | Hook | PlayFab bypass |
-| 18 | Core Keeper | x64 | Unity Mono | Hook | PlayFab bypass |
-| 19 | Project Zomboid | x64 | Java | Proxy | |
-| 20 | Necesse | x64 | Java/LWJGL | Hook | JAR-patched steamworks4j |
-| 21 | Deep Rock Galactic | x64 | UE4 | Hook | DisableLLHooks=1 |
-| 22 | Portal 2 | x86 | Source | Proxy | x86 proxy in bin/ |
+| # | Game | Arch | Engine |
+|---|------|------|--------|
+| 1 | Lethal Company | x64 | Unity |
+| 2 | Stardew Valley | x64 | MonoGame |
+| 3 | Gamble With Friends | x64 | Unity |
+| 4 | Teardown | x64 | Custom |
+| 5 | Stick Fight | x64 | Unity |
+| 6 | Dome Keeper | x64 | Godot |
+| 7 | RV There Yet | x64 | UE5 |
+| 8 | Satisfactory | x64 | UE5 |
+| 9 | Barotrauma | x64 | Custom |
+| 10 | REPO | x64 | Unity Mono |
+| 11 | Risk of Rain 2 | x64 | Unity Mono |
+| 12 | Ravenswatch | x64 | Custom |
+| 13 | Defilade | x64 | Godot |
+| 14 | Moon Sweepers | x64 | Unity |
+| 15 | Golf With Friends | x64 | Unity |
+| 16 | Bread & Fred | x86 | Unity |
+| 17 | Valheim | x64 | Unity Mono |
+| 18 | Core Keeper | x64 | Unity Mono |
+| 19 | Project Zomboid | x64 | Java |
+| 20 | Necesse | x64 | Java/LWJGL |
+| 21 | Deep Rock Galactic | x64 | UE4 |
+| 22 | Portal 2 | x86 | Source |
 
 ### Lobby Works / MP Not Tested with 2 Players (8)
 
 Overlay and lobby creation work, but we haven't tested actual 2-player multiplayer yet.
 
-| Game | Arch | Engine | Patch Mode | Notes |
-|------|------|--------|------------|-------|
-| PlateUp | x64 | Unity Mono | Hook | |
-| Bodycam | x64 | UE5 | Hook | EOS proxy, EAC bypass |
-| Cuphead | x64 | Custom | Proxy | Old steam_api |
-| Rivals of Aether | x64 | GameMaker | Proxy | Online versus |
-| Gang Beasts | x64 | Unity | Proxy | Online brawler |
-| Killing Floor 2 | x64 | UE3 | Hook | Online co-op |
-| Ultimate Chicken Horse | x64 | Unity | Proxy | Online party |
-| Hearts of Iron IV | x64 | Paradox Clausewitz | Hook | Grand strategy MP |
+| Game | Arch | Engine |
+|------|------|--------|
+| PlateUp | x64 | Unity Mono |
+| Bodycam | x64 | UE5 |
+| Cuphead | x64 | Custom |
+| Rivals of Aether | x64 | GameMaker |
+| Gang Beasts | x64 | Unity |
+| Killing Floor 2 | x64 | UE3 |
+| Ultimate Chicken Horse | x64 | Unity |
+| Hearts of Iron IV | x64 | Paradox Clausewitz |
 
 ### Not Tested / Old Patches (3)
 
 | Game | Arch | Notes |
 |------|------|-------|
-| Factorio | x64 | Old patch, never launched |
-| Meccha Chameleon | x64 | Old patch, empty log |
-| Terraria | x86 | XNA, freezes after 11s of Steam init — ManualDispatch works but game hangs |
+| Factorio | x64 | Never launched |
+| Meccha Chameleon | x64 | Empty log |
+| Terraria | x86 | Freezes after Steam init, game hangs |
 
 ### Broken / Needs Fix (5)
 
