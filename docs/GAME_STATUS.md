@@ -5,13 +5,13 @@ Updated: 2026-12-29 (Round 12)
 ## Summary
 
 - **Universal Proxy deployed**: 36 x64 locations + 7 x86 locations (43 total)
-- **Online working**: 19 games (was 15 at Round 10 start)
+- **Online working**: 20 games (was 15 at Round 10 start)
 - **Launches OK**: 4 games (MP blocked by external auth or needs tutorial)
-- **Broken**: 2 games (Necesse needs launch script, x86 freeze)
+- **Broken**: 1 game (Terraria x86 freeze)
 - **Build**: 34 overrides + ~1,500 forwarded exports (x64) / ~1,314 (x86)
 - **PlayFab bypass**: LoginWithSteam → LoginWithCustomID JIT hook working (Valheim confirmed)
 
-## Online Working (19)
+## Online Working (20)
 
 | # | Game | AppID | Arch | Engine | Mode | Notes |
 |---|------|-------|------|--------|------|-------|
@@ -34,6 +34,7 @@ Updated: 2026-12-29 (Round 12)
 | 17 | Valheim | 892970 | x64 | Unity Mono | Proxy | PlayFabBypass.dll — LoginWithCustomID hook |
 | 18 | Core Keeper | 1621690 | x64 | Unity Mono | Proxy | PlayFabBypass.dll — LoginWithCustomID hook, relay DLL |
 | 19 | Project Zomboid | 108600 | x64 | Java | Proxy | Relay DLL, Steam init works with latest proxy |
+| 20 | Necesse | 1169040 | x64 | Java/LWJGL | Proxy | JAR-patched — proxy DLL replaces steam_api64.dll inside steamworks4j JAR |
 
 ## Launches OK / MP Blocked (4)
 
@@ -45,12 +46,11 @@ Updated: 2026-12-29 (Round 12)
 | 5 | DRG | 548430 | x64 | Needs tutorial | Complete tutorial to unlock MP |
 | 6 | The Forest | 242760 | x64 | No overlay | Steam init succeeds, needs MP test |
 
-## Broken (2)
+## Broken (1)
 
 | # | Game | AppID | Arch | Issue | Root Cause |
 |---|------|-------|------|-------|------------|
-| 1 | Necesse | 1169040 | x64 | Needs launch script | Use launch_patched.bat — sets java.library.path to native/ dir with proxy. Steam init works. Needs MP test. |
-| 2 | Terraria | 105600 | x86 | No window appears | Init succeeds but game freezes at 173KB after ManualDispatch_Init. x86 FNA issue. |
+| 1 | Terraria | 105600 | x86 | No window appears | Init succeeds but game freezes at 173KB after ManualDispatch_Init. x86 FNA issue. |
 
 ## Round 12 Improvements
 

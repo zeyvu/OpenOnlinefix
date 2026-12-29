@@ -480,7 +480,12 @@ __declspec(dllexport) int __cdecl SteamInternal_GameServer_Init_V2(UINT32 unIP, 
 
 __declspec(dllexport) int __cdecl SteamGameServer_InitSafe(UINT32 unIP, UINT16 usSteamPort, UINT16 usGamePort, UINT16 usQueryPort, int eServerMode, const char* pchVersionString) {{
     pfn_gs_init_t fn = (pfn_gs_init_t)GetProcAddress(g_valve_dll, "SteamGameServer_InitSafe");
-    if (fn) return fn(unIP, usSteamPort, usGamePort, usQueryPort, eServerMode, pchVersionString);
+    if (fn) {{
+        int ret = fn(unIP, usSteamPort, usGamePort, usQueryPort, eServerMode, pchVersionString);
+        emu_log("SteamGameServer_InitSafe -> %d (forwarded)", ret);
+        return ret;
+    }}
+    emu_log("SteamGameServer_InitSafe -> 1 (stub)");
     return 1;
 }}
 
@@ -692,7 +697,12 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
         // Load config
         load_config();
         emu_log("Universal Proxy v1.0 ({"x64" if is_x64 else "x86"}, build %s)", __DATE__);
-        emu_log("Steam Transparent Proxy loaded. FakeAppID=%u RealAppID=%u", g_app_id, g_real_app_id);
+        {{
+            char exe_name[MAX_PATH];
+            GetModuleFileNameA(NULL, exe_name, MAX_PATH);
+            char* exn = strrchr(exe_name, '\\\\');
+            emu_log("Game: %s | FakeAppID=%u RealAppID=%u", exn ? exn+1 : exe_name, g_app_id, g_real_app_id);
+        }}
 
         // Write steam_appid.txt with RealAppId EARLY -- games read this before calling init
         {{
