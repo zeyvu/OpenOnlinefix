@@ -81,6 +81,7 @@ static char g_our_path[MAX_PATH];
 static HINSTANCE g_hinstDLL = NULL;
 static volatile int g_initialized = 0;
 static int g_disable_manual_dispatch = 0;
+static int g_achievement_popups = 0;
 static volatile int g_valve_ever_inited = 0;  // tracks if valve DLL was ever successfully initialized
 
 // ==================== Valve DLL ====================
@@ -108,6 +109,152 @@ static HMODULE g_relay_dll = NULL;
 typedef void (__cdecl *pfn_relay_pump_t)(void);
 static pfn_relay_pump_t pfn_relay_pump = NULL;
 static DWORD g_last_relay_pump = 0;
+
+// ==================== Achievement Popup Overlay ====================
+// Mimics Steam's achievement notification: dark rounded toast in bottom-right
+#define ACHV_WM_SHOW (WM_USER + 100)
+#define ACHV_WIDTH 340
+#define ACHV_HEIGHT 80
+#define ACHV_MARGIN 20
+#define ACHV_DISPLAY_MS 5000
+#define ACHV_FADE_STEPS 15
+#define ACHV_FADE_MS 30
+
+static HWND g_achv_hwnd = NULL;
+static HANDLE g_achv_thread = NULL;
+static char g_achv_name[256] = {{0}};
+static CRITICAL_SECTION g_achv_cs;
+static int g_achv_cs_init = 0;
+
+static LRESULT CALLBACK AchvWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {{
+    switch (msg) {{
+    case WM_CREATE:
+        return 0;
+    case WM_PAINT: {{
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+
+        // Dark background
+        HBRUSH bg = CreateSolidBrush(RGB(30, 30, 30));
+        FillRect(hdc, &rc, bg);
+        DeleteObject(bg);
+
+        // Green accent bar on left
+        RECT accent = {{0, 0, 4, rc.bottom}};
+        HBRUSH green = CreateSolidBrush(RGB(166, 227, 161));
+        FillRect(hdc, &accent, green);
+        DeleteObject(green);
+
+        SetBkMode(hdc, TRANSPARENT);
+
+        // "Achievement Unlocked" title
+        HFONT titleFont = CreateFontA(16, 0, 0, 0, FW_BOLD, 0, 0, 0,
+            DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        HFONT old = (HFONT)SelectObject(hdc, titleFont);
+        SetTextColor(hdc, RGB(166, 227, 161));
+        RECT titleRc = {{16, 12, rc.right - 12, 32}};
+        DrawTextA(hdc, "Achievement Unlocked", -1, &titleRc, DT_LEFT | DT_SINGLELINE);
+        SelectObject(hdc, old);
+        DeleteObject(titleFont);
+
+        // Achievement name
+        HFONT nameFont = CreateFontA(14, 0, 0, 0, FW_NORMAL, 0, 0, 0,
+            DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        old = (HFONT)SelectObject(hdc, nameFont);
+        SetTextColor(hdc, RGB(220, 220, 220));
+        EnterCriticalSection(&g_achv_cs);
+        RECT nameRc = {{16, 38, rc.right - 12, rc.bottom - 8}};
+        DrawTextA(hdc, g_achv_name, -1, &nameRc, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+        LeaveCriticalSection(&g_achv_cs);
+        SelectObject(hdc, old);
+        DeleteObject(nameFont);
+
+        EndPaint(hwnd, &ps);
+        return 0;
+    }}
+    case ACHV_WM_SHOW: {{
+        // Position at bottom-right of primary monitor
+        int sw = GetSystemMetrics(SM_CXSCREEN);
+        int sh = GetSystemMetrics(SM_CYSCREEN);
+        int x = sw - ACHV_WIDTH - ACHV_MARGIN;
+        int y = sh - ACHV_HEIGHT - ACHV_MARGIN - 50;  // above taskbar
+        SetWindowPos(hwnd, HWND_TOPMOST, x, y, ACHV_WIDTH, ACHV_HEIGHT, SWP_NOACTIVATE);
+
+        // Fade in
+        SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        for (int i = 1; i <= ACHV_FADE_STEPS; i++) {{
+            SetLayeredWindowAttributes(hwnd, 0, (BYTE)(255 * i / ACHV_FADE_STEPS), LWA_ALPHA);
+            InvalidateRect(hwnd, NULL, TRUE);
+            UpdateWindow(hwnd);
+            Sleep(ACHV_FADE_MS);
+        }}
+
+        // Hold
+        Sleep(ACHV_DISPLAY_MS);
+
+        // Fade out
+        for (int i = ACHV_FADE_STEPS; i >= 0; i--) {{
+            SetLayeredWindowAttributes(hwnd, 0, (BYTE)(255 * i / ACHV_FADE_STEPS), LWA_ALPHA);
+            Sleep(ACHV_FADE_MS);
+        }}
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
+    }}
+    default:
+        return DefWindowProcA(hwnd, msg, wp, lp);
+    }}
+}}
+
+static DWORD WINAPI AchvThreadProc(LPVOID param) {{
+    (void)param;
+    WNDCLASSEXA wc = {{0}};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = AchvWndProc;
+    wc.hInstance = g_hinstDLL;
+    wc.lpszClassName = "SteamProxyAchvPopup";
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    RegisterClassExA(&wc);
+
+    g_achv_hwnd = CreateWindowExA(
+        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        "SteamProxyAchvPopup", "", WS_POPUP,
+        0, 0, ACHV_WIDTH, ACHV_HEIGHT,
+        NULL, NULL, g_hinstDLL, NULL);
+
+    // Message loop
+    MSG msg;
+    while (GetMessageA(&msg, NULL, 0, 0)) {{
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }}
+    return 0;
+}}
+
+static void achv_show_popup(const char* name) {{
+    if (!g_achv_cs_init) {{
+        InitializeCriticalSection(&g_achv_cs);
+        g_achv_cs_init = 1;
+    }}
+    EnterCriticalSection(&g_achv_cs);
+    strncpy(g_achv_name, name ? name : "???", sizeof(g_achv_name) - 1);
+    g_achv_name[sizeof(g_achv_name) - 1] = 0;
+    // Make display name: replace underscores with spaces, capitalize first letter
+    for (int i = 0; g_achv_name[i]; i++) {{
+        if (g_achv_name[i] == '_') g_achv_name[i] = ' ';
+    }}
+    LeaveCriticalSection(&g_achv_cs);
+
+    if (!g_achv_thread) {{
+        g_achv_thread = CreateThread(NULL, 0, AchvThreadProc, NULL, 0, NULL);
+        Sleep(100);  // let window create
+    }}
+    if (g_achv_hwnd) {{
+        PostMessageA(g_achv_hwnd, ACHV_WM_SHOW, 0, 0);
+    }}
+}}
 
 static void load_valve_functions(void) {{
     char valve_path[MAX_PATH];
@@ -191,6 +338,7 @@ static void load_config(void) {{
         g_app_id = GetPrivateProfileIntA("Main", "FakeAppId", 480, use_path);
         if (g_app_id == 0) g_app_id = 480;
         g_disable_manual_dispatch = GetPrivateProfileIntA("Misc", "DisableManualDispatch", 0, use_path);
+        g_achievement_popups = GetPrivateProfileIntA("Main", "AchievementPopups", 0, use_path);
         if (nobom) DeleteFileA(nobom);
         emu_log("Config: FakeAppId=%u RealAppId=%u (from %s)", g_app_id, g_real_app_id, ini_path);
     }} else {{
@@ -382,6 +530,8 @@ __declspec(dllexport) void __cdecl SteamAPI_Shutdown(void) {{
     // Keep everything alive.
 }}
 
+static int g_runcb_count = 0;
+
 __declspec(dllexport) void __cdecl SteamAPI_RunCallbacks(void) {{
     if (!g_initialized) {{
         prepare_env();
@@ -390,6 +540,10 @@ __declspec(dllexport) void __cdecl SteamAPI_RunCallbacks(void) {{
             if (r) g_valve_ever_inited = 1;
         }}
         post_init(1);
+    }}
+    g_runcb_count++;
+    if (g_runcb_count <= 3 || g_runcb_count == 10 || g_runcb_count == 100 || g_runcb_count == 1000) {{
+        emu_log("RunCallbacks #%d", g_runcb_count);
     }}
     if (fn_valve_RunCallbacks) fn_valve_RunCallbacks();
     if (pfn_relay_pump) {{
@@ -448,6 +602,53 @@ __declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUtils_GetAppID(void* self) {
 
 __declspec(dllexport) int __cdecl SteamAPI_ISteamApps_BIsSubscribedFromFreeWeekend(void* self) {{
     return 0;
+}}
+
+// ISteamUserStats -- achievement logging and popup forwarding
+// Forward SetAchievement to valve (Spacewar) so Steam overlay shows popup
+typedef int (__cdecl *pfn_set_achievement_t)(void*, const char*);
+typedef int (__cdecl *pfn_store_stats_t)(void*);
+typedef void* (__cdecl *pfn_get_userstats_t)(void);
+
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUserStats_SetAchievement(void* self, const char* pchName) {{
+    emu_log("SetAchievement: %s", pchName ? pchName : "(null)");
+    // Show custom popup notification
+    if (g_achievement_popups && pchName) {{
+        achv_show_popup(pchName);
+    }}
+    // Also forward to valve (may trigger Spacewar achievement if name matches)
+    if (g_valve_dll) {{
+        pfn_set_achievement_t fn = (pfn_set_achievement_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_SetAchievement");
+        if (fn) {{
+            int r = fn(self, pchName);
+            emu_log("SetAchievement forwarded to valve: %d", r);
+            return r;
+        }}
+    }}
+    return 1;
+}}
+
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUserStats_StoreStats(void* self) {{
+    if (g_valve_dll && g_achievement_popups) {{
+        pfn_store_stats_t fn = (pfn_store_stats_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_StoreStats");
+        if (fn) return fn(self);
+    }}
+    return 1;
+}}
+
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUserStats_ClearAchievement(void* self, const char* pchName) {{
+    emu_log("ClearAchievement: %s", pchName ? pchName : "(null)");
+    return 1;
+}}
+
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUserStats_GetAchievement(void* self, const char* pchName, int* pbAchieved) {{
+    if (pbAchieved) *pbAchieved = 0;
+    if (g_valve_dll) {{
+        typedef int (__cdecl *fn_t)(void*, const char*, int*);
+        fn_t fn = (fn_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUserStats_GetAchievement");
+        if (fn) return fn(self, pchName, pbAchieved);
+    }}
+    return 1;
 }}
 
 // GameServer -- forward to valve DLL for real server hosting

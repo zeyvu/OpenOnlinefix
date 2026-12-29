@@ -79,9 +79,10 @@ APPID_CACHE = {
     "rust": 252490,
     "portal 2": 620, "portal2": 620,
     "rivals of aether": 383980, "rivals of aether 1": 383980,
-    "gang beasts": 467930, "gangbeasts": 467930,
+    "rivals of aether 2": 2217000, "rivalsofaether2": 2217000, "roa2": 2217000,
+    "gang beasts": 467530, "gangbeasts": 467530, "gang_beasts": 467530,
     "killing floor 2": 232090, "killingfloor2": 232090, "kf2": 232090,
-    "ultimate chicken horse": 386940,
+    "ultimate chicken horse": 386940, "ultimatechickenhorse": 386940, "uch": 386940,
 }
 
 
@@ -843,6 +844,39 @@ class PatchBuilderApp:
         self.disable_networking = tk.BooleanVar(value=False)
         ttk.Checkbutton(erow3, text="Disable Networking", variable=self.disable_networking).pack(side="left", padx=(20, 0))
 
+        # === Universal Proxy Settings (shown only in universal_proxy mode) ===
+        self.uproxy_frame = ttk.LabelFrame(main, text=" Universal Proxy Settings ", padding=10)
+
+        uprow0 = ttk.Frame(self.uproxy_frame)
+        uprow0.pack(fill="x", pady=2)
+        self.up_disable_manual_dispatch = tk.BooleanVar(value=False)
+        ttk.Checkbutton(uprow0, text="DisableManualDispatch",
+                        variable=self.up_disable_manual_dispatch).pack(side="left")
+        self.up_unlock_dlc = tk.BooleanVar(value=True)
+        ttk.Checkbutton(uprow0, text="Unlock All DLC",
+                        variable=self.up_unlock_dlc).pack(side="left", padx=(20, 0))
+        self.up_enable_workshop = tk.BooleanVar(value=False)
+        ttk.Checkbutton(uprow0, text="Workshop Support",
+                        variable=self.up_enable_workshop).pack(side="left", padx=(20, 0))
+
+        uprow1 = ttk.Frame(self.uproxy_frame)
+        uprow1.pack(fill="x", pady=2)
+        self.up_achievements = tk.BooleanVar(value=True)
+        ttk.Checkbutton(uprow1, text="Achievement Popups (via Steam overlay)",
+                        variable=self.up_achievements).pack(side="left")
+        self.up_emulate_ticket = tk.BooleanVar(value=False)
+        ttk.Checkbutton(uprow1, text="Emulate Auth Ticket",
+                        variable=self.up_emulate_ticket).pack(side="left", padx=(20, 0))
+
+        uprow2 = ttk.Frame(self.uproxy_frame)
+        uprow2.pack(fill="x", pady=2)
+        ttk.Label(uprow2, text="Language:").pack(side="left")
+        self.up_language = tk.StringVar(value="english")
+        ttk.Entry(uprow2, textvariable=self.up_language, width=14).pack(side="left", padx=(8, 20))
+        ttk.Label(uprow2, text="Extra DLLs (dlllist):").pack(side="left")
+        self.up_extra_dlls = tk.StringVar(value="")
+        ttk.Entry(uprow2, textvariable=self.up_extra_dlls, width=30).pack(side="left", padx=(8, 0))
+
         # === DLL Selector (hook mode only) ===
         self.dll_frame = ttk.LabelFrame(main, text=" Files to Build ", padding=10)
         self.dll_frame.pack(fill="x", pady=(0, 8))
@@ -956,18 +990,23 @@ class PatchBuilderApp:
         mode = self.mode_var.get()
         self.emu_frame.pack_forget()
         self.dll_frame.pack_forget()
+        self.uproxy_frame.pack_forget()
         if mode == "emulator":
             self.emu_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
             self.dll_frame.pack(fill="x", pady=(0, 8), after=self.emu_frame)
             self.build_btn.configure(text="Build + Deploy EMU")
-            self.root.title("Steam Patch Builder — Emulator Mode")
+            self.scan_btn.configure(text="Scan DLLs", command=self.scan_dlls)
+            self.root.title("Steam Patch Builder — Emulator Mode (Goldberg LAN)")
         elif mode == "universal_proxy":
+            self.uproxy_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
             self.build_btn.configure(text="Build + Deploy Proxy")
-            self.root.title("Steam Patch Builder — Universal Proxy")
+            self.scan_btn.configure(text="Scan All Games", command=self.batch_scan_games)
+            self.root.title("Steam Patch Builder — Universal Proxy (Custom Emulator)")
         else:
             self.dll_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
             self.build_btn.configure(text="Build")
-            self.root.title("Steam Patch Builder — Hook Mode")
+            self.scan_btn.configure(text="Scan DLLs", command=self.scan_dlls)
+            self.root.title("Steam Patch Builder — Hook/Proxy Mode (Real Steam)")
         self._rebuild_dll_list()
 
     def _auto_find_exe(self, game_dir):
@@ -3133,11 +3172,85 @@ class PatchBuilderApp:
             shutil.copy2(str(proxy_src), str(steam_dll_path))
             self.root.after(0, lambda: self.log(f"  Copied proxy DLL as {steamapi}\n", "ok"))
 
-            # Create OnlineFix.ini
+            # Create OnlineFix.ini with all settings
             ini_path = deploy_dir / "OnlineFix.ini"
-            ini_content = f"[Main]\nRealAppId={real_appid}\nFakeAppId={fake_appid}\nLanguage=english\n"
+            language = self.up_language.get() or "english"
+            ini_lines = [
+                "[Main]",
+                f"RealAppId={real_appid}",
+                f"FakeAppId={fake_appid}",
+                f"Language={language}",
+            ]
+            if self.up_disable_manual_dispatch.get():
+                ini_lines.append("DisableManualDispatch=1")
+            if not self.up_unlock_dlc.get():
+                ini_lines.append("UnlockDLC=0")
+            if self.up_enable_workshop.get():
+                ini_lines.append("EnableWorkshop=1")
+            if self.up_achievements.get():
+                ini_lines.append("AchievementPopups=1")
+            if self.up_emulate_ticket.get():
+                ini_lines.append("EmulateTicket=1")
+            ini_content = "\n".join(ini_lines) + "\n"
             ini_path.write_text(ini_content, encoding="utf-8")
             self.root.after(0, lambda: self.log(f"  Created OnlineFix.ini (RealAppId={real_appid})\n", "ok"))
+
+            # Create steam_appid.txt
+            appid_path = deploy_dir / "steam_appid.txt"
+            appid_path.write_text(str(real_appid), encoding="utf-8")
+            self.root.after(0, lambda: self.log(f"  Created steam_appid.txt ({real_appid})\n", "ok"))
+
+            # Auto-detect Photon/PlayFab and deploy bypass DLLs
+            managed_dir = None
+            for candidate in [deploy_dir.parent / "Managed",
+                              deploy_dir.parent.parent / "Managed",
+                              gd / (gd.name + "_Data") / "Managed"]:
+                if candidate.exists():
+                    managed_dir = candidate
+                    break
+            # Also search for Managed folder recursively (Unity games)
+            if not managed_dir:
+                for md in gd.rglob("Managed"):
+                    if md.is_dir() and any(md.glob("*.dll")):
+                        managed_dir = md
+                        break
+
+            dlllist_entries = []
+            if managed_dir:
+                has_photon = any(managed_dir.glob("PhotonRealtime.dll")) or any(managed_dir.glob("Photon3Unity3D.dll"))
+                has_playfab = any(managed_dir.glob("PlayFab*.dll"))
+
+                if has_photon:
+                    bypass_dll = SCRIPT_DIR / "build" / "PhotonAuthBypass.dll"
+                    bypass_builder = SCRIPT_DIR / "build_photon_auth_bypass.py"
+                    if not bypass_dll.exists() and bypass_builder.exists():
+                        self.root.after(0, lambda: self.log(f"  Building PhotonAuthBypass.dll...\n", "info"))
+                        subprocess.run([sys.executable, str(bypass_builder)],
+                                       capture_output=True, text=True, timeout=120, cwd=str(SCRIPT_DIR))
+                    if bypass_dll.exists():
+                        dest = deploy_dir / "PhotonAuthBypass.dll"
+                        shutil.copy2(str(bypass_dll), str(dest))
+                        dlllist_entries.append("PhotonAuthBypass.dll")
+                        self.root.after(0, lambda: self.log(f"  Deployed PhotonAuthBypass.dll (Photon detected)\n", "ok"))
+
+                if has_playfab:
+                    bypass_dll = SCRIPT_DIR / "build" / "PlayFabBypass.dll"
+                    bypass_builder = SCRIPT_DIR / "build_playfab_bypass.py"
+                    if not bypass_dll.exists() and bypass_builder.exists():
+                        self.root.after(0, lambda: self.log(f"  Building PlayFabBypass.dll...\n", "info"))
+                        subprocess.run([sys.executable, str(bypass_builder)],
+                                       capture_output=True, text=True, timeout=120, cwd=str(SCRIPT_DIR))
+                    if bypass_dll.exists():
+                        dest = deploy_dir / "PlayFabBypass.dll"
+                        shutil.copy2(str(bypass_dll), str(dest))
+                        dlllist_entries.append("PlayFabBypass.dll")
+                        self.root.after(0, lambda: self.log(f"  Deployed PlayFabBypass.dll (PlayFab detected)\n", "ok"))
+
+            if dlllist_entries:
+                dlllist_path = deploy_dir / "dlllist.txt"
+                dlllist_path.write_text("\n".join(dlllist_entries) + "\n", encoding="utf-8")
+                self.root.after(0, lambda: self.log(f"  Created dlllist.txt: {', '.join(dlllist_entries)}\n", "ok"))
+
             self.root.after(0, lambda: self.progress.configure(value=3))
 
             # Step 4: Verify
@@ -3195,7 +3308,8 @@ class PatchBuilderApp:
             restored = True
 
         removed = 0
-        for f in ["OnlineFix.ini", "emu.log", "steam_appid.txt"]:
+        for f in ["OnlineFix.ini", "emu.log", "steam_appid.txt", "dlllist.txt",
+                   "PhotonAuthBypass.dll", "PlayFabBypass.dll"]:
             for p in gd.rglob(f):
                 p.unlink()
                 removed += 1
@@ -3204,6 +3318,130 @@ class PatchBuilderApp:
         status = "Restored" if restored else f"Removed {removed} files"
         self.log(f"\n{status}. Game unpatched.\n", "ok")
         self.set_status("Restored", "#a6e3a1")
+
+    def batch_scan_games(self):
+        """Scan C:\\Games for all patchable games and show their status."""
+        games_root = Path("C:/Games")
+        if not games_root.exists():
+            messagebox.showerror("Not Found", "C:\\Games directory not found.")
+            return
+
+        self.clear_log()
+        self.log("[BATCH SCAN] Scanning C:\\Games for patchable games...\n", "info")
+        self.log("=" * 70 + "\n", "dim")
+
+        skip_folders = {"minecraft dungeons", "minecraft dungeons ii", "sm64coopdx",
+                        "il 2 sturmovik 1946 4.12.2.rar"}
+        results = []
+
+        for game_folder in sorted(games_root.iterdir()):
+            if not game_folder.is_dir():
+                continue
+            if game_folder.name.lower() in skip_folders:
+                continue
+
+            # Find steam_api DLLs recursively
+            x64_dlls = list(game_folder.rglob("steam_api64.dll"))
+            x86_dlls = list(game_folder.rglob("steam_api.dll"))
+            # Filter out valve backups
+            x64_dlls = [d for d in x64_dlls if "valve" not in d.name.lower()]
+            x86_dlls = [d for d in x86_dlls if "valve" not in d.name.lower()]
+
+            if not x64_dlls and not x86_dlls:
+                continue
+
+            # Determine arch and DLL path
+            if x64_dlls:
+                dll_path = x64_dlls[0]
+                arch = "x64"
+                valve_name = "steam_api64_valve.dll"
+            else:
+                dll_path = x86_dlls[0]
+                arch = "x86"
+                valve_name = "steam_api_valve.dll"
+
+            # Check if patched (valve backup exists)
+            valve_backup = dll_path.parent / valve_name
+            is_patched = valve_backup.exists()
+
+            # Check for OnlineFix.ini
+            ini_path = dll_path.parent / "OnlineFix.ini"
+            has_ini = ini_path.exists()
+
+            # Try to get AppID
+            appid = "?"
+            appid_file = dll_path.parent / "steam_appid.txt"
+            if appid_file.exists():
+                try:
+                    appid = appid_file.read_text(encoding="utf-8").strip()
+                except Exception:
+                    pass
+            if appid == "?":
+                # Try APPID_CACHE
+                name_lower = game_folder.name.lower().replace("_", " ").replace("-", " ")
+                appid = str(APPID_CACHE.get(name_lower, "?"))
+
+            # Check for emu.log
+            emu_log = dll_path.parent / "emu.log"
+            has_log = emu_log.exists()
+
+            # Detect engine
+            engine = "Unknown"
+            for data_dir in game_folder.rglob("*_Data"):
+                if data_dir.is_dir() and (data_dir / "Managed").exists():
+                    engine = "Unity"
+                    break
+            if engine == "Unknown":
+                for eng in game_folder.rglob("Engine"):
+                    if eng.is_dir() and (eng / "Binaries").exists():
+                        engine = "UE4/UE5"
+                        break
+            if engine == "Unknown":
+                for pck in game_folder.rglob("*.pck"):
+                    engine = "Godot"
+                    break
+
+            # Detect Photon/PlayFab
+            auth_info = ""
+            for managed in game_folder.rglob("Managed"):
+                if not managed.is_dir():
+                    continue
+                if any(managed.glob("PhotonRealtime.dll")) or any(managed.glob("Photon3Unity3D.dll")):
+                    bypass = dll_path.parent / "PhotonAuthBypass.dll"
+                    auth_info = " [Photon" + (" +bypass" if bypass.exists() else " needs bypass") + "]"
+                if any(managed.glob("PlayFab*.dll")):
+                    bypass = dll_path.parent / "PlayFabBypass.dll"
+                    auth_info += " [PlayFab" + (" +bypass" if bypass.exists() else " needs bypass") + "]"
+                break
+
+            # Status
+            if is_patched and has_ini:
+                status_str = "PATCHED"
+                status_color = "ok"
+            elif is_patched and not has_ini:
+                status_str = "PARTIAL"
+                status_color = "warn"
+            else:
+                status_str = "UNPATCHED"
+                status_color = "err"
+
+            game_name = game_folder.name
+            line = f"  {status_str:<10} {game_name:<25} {arch}  AppID:{appid:<8} {engine:<8}{auth_info}"
+            self.log(line + "\n", status_color)
+            results.append((game_name, arch, appid, status_str, engine, dll_path))
+
+        # Summary
+        patched = sum(1 for r in results if r[3] == "PATCHED")
+        unpatched = sum(1 for r in results if r[3] == "UNPATCHED")
+        partial = sum(1 for r in results if r[3] == "PARTIAL")
+        self.log(f"\n{'=' * 70}\n", "dim")
+        self.log(f"  Found {len(results)} games: ", "info")
+        self.log(f"{patched} patched", "ok")
+        self.log(f", {unpatched} unpatched", "err" if unpatched else "dim")
+        if partial:
+            self.log(f", {partial} partial", "warn")
+        self.log("\n", "dim")
+        self.set_status(f"Scan: {len(results)} games ({patched} patched)", "#a6e3a1")
 
     def _restore_emu(self, game_dir):
         self.clear_log()

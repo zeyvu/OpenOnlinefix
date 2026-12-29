@@ -5,13 +5,13 @@ Updated: 2026-12-29 (Round 13)
 ## Summary
 
 - **Universal Proxy deployed**: 38 x64 locations + 7 x86 locations (45 total)
-- **Online working**: 21 games (confirmed in Rounds 10-12)
-- **Launches OK**: 12 games (8 new in Round 13 + 4 from before)
-- **Broken**: 5 games (Portal 2, Raft, Payday 2, Phasmophobia, Terraria)
+- **Online working**: 22 games (confirmed in Rounds 10-14, incl. Portal 2)
+- **Launches OK**: 11 games (8 new in Round 13, PlateUp removed)
+- **Broken**: 4 games (Raft, Payday 2, Phasmophobia, Terraria)
 - **Build**: 34 overrides + ~1,500 forwarded exports (x64) / ~1,314 (x86)
 - **PlayFab bypass**: LoginWithSteam → LoginWithCustomID JIT hook working (Valheim confirmed)
 
-## Online Working (20)
+## Online Working (22)
 
 | # | Game | AppID | Arch | Engine | Mode | Notes |
 |---|------|-------|------|--------|------|-------|
@@ -35,34 +35,33 @@ Updated: 2026-12-29 (Round 13)
 | 18 | Core Keeper | 1621690 | x64 | Unity Mono | Proxy | PlayFabBypass.dll — LoginWithCustomID hook, relay DLL |
 | 19 | Project Zomboid | 108600 | x64 | Java | Proxy | Relay DLL, Steam init works with latest proxy |
 | 20 | Necesse | 1169040 | x64 | Java/LWJGL | Proxy | JAR-patched — proxy DLL replaces steam_api64.dll inside steamworks4j JAR |
+| 21 | Deep Rock Galactic | 548430 | x64 | UE4 | Proxy | Shift+Tab overlay, invites via Spacewar confirmed |
+| 22 | Portal 2 | 620 | x86 | Source | Proxy | x86 proxy deployed to bin/ — Source engine loads from there |
 
-## Launches OK / MP Needs Test (12)
+## Launches OK / MP Needs Test (11)
 
 | # | Game | AppID | Arch | Engine | Init | Notes |
 |---|------|-------|------|--------|------|-------|
 | 1 | Factorio | 427520 | x64 | Custom | OK | Server checks ticket AppID — MP blocked |
 | 2 | Cuphead | 497950 | x64 | Unity | OK | Local co-op only |
-| 3 | PlateUp | 1599600 | x64 | Unity | OK | PhotonAuthBypass deployed, needs test |
-| 4 | DRG | 548430 | x64 | UE4 | OK | Complete tutorial to unlock MP |
-| 5 | The Forest | 242760 | x64 | Unity | InitSafe->1 | Old SDK, no overlay, GameServer init works |
-| 6 | Palworld | 1623730 | x64 | UE5 | Init->1 | Steamless required (SteamStub), 1 GB+ |
-| 7 | Overcooked | 448510 | x86 | Unity | InitSafe->1 | x86 proxy, loads from root |
-| 8 | Rivals of Aether 2 | 2217000 | x86 | GameMaker | InitSafe->1 | x86, Steamworks.gml, 581 MB |
-| 9 | Gang Beasts | 467530 | x64 | Unity | Init->1 | ManualDispatch, 1.35 GB |
-| 10 | Human Fall Flat | 477160 | x86 | Unity Mono | Init->0 | Valve init fails but game runs, 1.3 GB |
-| 11 | Moving Out 2 | 1693980 | x64 | Unity | Init->1 | ManualDispatch, 662 MB |
-| 12 | Noita | 881100 | x86 | Custom | Init->1 | Single player only, 256 MB |
-| 13 | Ultimate Chicken Horse | 386940 | x64 | Unity | Init->1 | ManualDispatch, 680 MB |
+| 3 | The Forest | 242760 | x64 | Unity | InitSafe->1 | Old SDK, no overlay, no MP — may need hook mode |
+| 4 | Palworld | 1623730 | x64 | UE5 | Init->1 | Steamless required (SteamStub), 1 GB+ |
+| 5 | Overcooked | 448510 | x86 | Unity | InitSafe->1 | x86 proxy, loads from root |
+| 6 | Rivals of Aether 2 | 2217000 | x86 | GameMaker | InitSafe->1 | x86, Steamworks.gml, 581 MB |
+| 7 | Gang Beasts | 467530 | x64 | Unity | Init->1 | ManualDispatch, 1.35 GB |
+| 8 | Human Fall Flat | 477160 | x86 | Unity Mono | Init->0 | Valve init fails but game runs, 1.3 GB |
+| 9 | Moving Out 2 | 1693980 | x64 | Unity | Init->1 | ManualDispatch, 662 MB |
+| 10 | Noita | 881100 | x86 | Custom | Init->1 | Single player only, 256 MB |
+| 11 | Ultimate Chicken Horse | 386940 | x64 | Unity | Init->1 | ManualDispatch, 680 MB |
 
-## Broken (5)
+## Broken (4)
 
 | # | Game | AppID | Arch | Issue | Root Cause |
 |---|------|-------|------|-------|------------|
-| 1 | Terraria | 105600 | x86 | Frozen at 173KB | ManualDispatch_Init freeze, x86 FNA issue |
-| 2 | Portal 2 | 620 | x64 | Proxy not loaded | Source engine uses steamclient directly, not steam_api64 |
-| 3 | Raft | 648800 | x64 | Frozen at 21 MB | SteamStub unpacked but Unity freezes during init |
-| 4 | Payday 2 | 218620 | x64 | Stuck at 144 MB | Steam init OK but Diesel engine stalls, never reaches menu |
-| 5 | Phasmophobia | 739630 | x64 | Crash after init | IL2CPP, Photon auth — can't JIT hook without Mono |
+| 1 | Terraria | 105600 | x86 | Frozen after init | x86 FNA + GameNetworkingSockets, freeze during GNS init |
+| 2 | Raft | 648800 | x64 | Frozen at 21 MB | SteamStub unpacked but Unity freezes during init |
+| 3 | Payday 2 | 218620 | x64 | Stuck at 144 MB | Steam init OK but Diesel engine stalls, never reaches menu |
+| 4 | Phasmophobia | 739630 | x64 | Crash after init | IL2CPP, Photon auth — can't JIT hook without Mono |
 
 ## Round 13 — 12 New Games Tested
 

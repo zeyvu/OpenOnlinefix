@@ -1,49 +1,44 @@
 # OpenOnlineFix
 
-An open-source Steam patch tool for enabling multiplayer on games. Reconstructed from reverse-engineering the OnlineFix patch system.
+Open-source Steam patch tool for enabling online multiplayer on games. Reverse-engineered from the OnlineFix patch system and rebuilt from scratch.
 
-## What It Does
+**22 games confirmed online working** — overlay, friends, invites all via real Steam.
 
-- **Hook Mode**: Injects into games via `winmm.dll` proxy, loads `OnlineFix64.dll` which hooks Steam API to fake AppID as Spacewar (480) for multiplayer
-- **Proxy Mode**: Replaces `steam_api.dll` directly, proxying all exports to the original DLL while intercepting key functions
-- **Universal Proxy Mode** (recommended): Transparent proxy DLL — forwards ~1,460 exports to real valve DLL, overrides only 33 for AppID/auth/workshop. Overlay, friends, invites all via real Steam
-- **Emulator Mode**: Uses Goldberg Steam Emulator (GBE) for LAN-only play without Steam
-- **Relay Multiplayer**: Custom relay server for public lobby discovery + real Steam P2P for game networking
+## Three Patch Modes
 
-## Features
+### 1. Universal Proxy (Custom Emulator) — Recommended
 
-- Auto-detect game architecture (x86/x64), injection method, and DRM
-- Auto-search Steam AppID from game name
-- Steamless integration for automatic Steamstub DRM unpacking
-- EXE-swap for DRM-protected games (replaces with unpacked version)
-- Local achievement/stats storage
-- Steam overlay support (Shift+Tab)
-- ManualDispatch callback patching for .NET / IL2CPP games (Steamworks.NET)
-- PE import patching for games that don't load winmm.dll
-- Relay server for public lobby browsing (filtered by real AppID)
-- Real SteamID resolution for proper P2P networking
-- Rich presence for Steam friend "Join Game" invites
+Our custom-built transparent proxy DLL. Replaces `steam_api64.dll`, forwards ~1,500 exports to the real Valve DLL, overrides only ~38 for AppID spoofing, auth, and workshop. The game talks to real Steam — overlay, friends list, invites all work natively.
 
-## Relay Multiplayer
+**Features:**
+- Automatic AppID spoofing (FakeAppId=480 Spacewar for overlay, RealAppId for auth)
+- Steam overlay via Shift+Tab (shows Spacewar)
+- Friend invites and join game via Steam
+- Achievement popup overlay (custom GDI toast, Steam-style)
+- Workshop/UGC support with AppID rewriting
+- Auth ticket emulation (BeginAuthSession override)
+- ManualDispatch callback interception
+- PlayFab bypass (LoginWithSteam → LoginWithCustomID via Mono hook)
+- Photon auth bypass (AuthType=None via Mono hook)
+- Auto-detection of game architecture, engine, DRM, and third-party auth
+- SteamStub DRM unpacking via Steamless
 
-The relay system enables public lobby discovery across patched games:
+### 2. Hook/Proxy Mode (Real Steam)
 
-1. **RelayClient64.dll** — Loaded by OnlineFix, connects to the relay server over TCP
-2. **relay_server.py** — Central server that tracks lobbies and routes game data
-3. **OnlineFix64.dll** — Hooks ISteamMatchmaking to mirror lobbies to relay, intercepts lobby list/join
+The original OnlineFix approach. Uses `winmm.dll` (or `version.dll`) as a loader that injects `OnlineFix64.dll`, which hooks Steam API functions at runtime. Good for games where DLL replacement isn't possible.
 
-**How it works:**
-- Host creates a lobby normally through Steam → OnlineFix mirrors it to the relay server
-- Other players browse public lobbies via relay (filtered by real AppID, not Spacewar)
-- When joining, the client joins the host's **real** Steam lobby for native P2P networking
-- Game data (password exchange, gameplay packets) flows through Steam's real infrastructure
+**Files:** `winmm.dll` → `OnlineFix64.dll` → hooks `steam_api64.dll` in memory
+
+### 3. Emulator Mode (Goldberg LAN)
+
+Uses Goldberg Steam Emulator (GBE) for LAN-only play without Steam running. No internet required.
 
 ## Requirements
 
 - **Windows 10/11** (x64)
-- **Python 3.10+** with `pefile` package (`pip install pefile`)
-- **Visual Studio 2022+** (Build Tools with C++ workload for compiling DLLs)
-- **Steam** (running, for multiplayer features)
+- **Python 3.10+** with `pefile` package
+- **Visual Studio 2022+** (Build Tools with C++ workload)
+- **Steam** running (for Universal Proxy and Hook modes)
 
 ## Quick Start
 
@@ -52,235 +47,112 @@ pip install pefile
 python gui.py
 ```
 
-1. Click **Browse** to select the game directory
-2. The tool auto-detects architecture, injection method, DRM, and AppID
-3. Click **Build** to compile all needed DLLs
-4. Click **Deploy to Game** to install the patch
-5. Launch the game
+1. Select your patch mode (Universal Proxy recommended)
+2. Click **Browse** to select the game directory
+3. The tool auto-detects architecture, engine, DRM, AppID, and third-party auth
+4. Click **Build & Deploy** to compile and install the patch
+5. Launch the game — Shift+Tab for Steam overlay
 
-### Running the Relay Server
+### Batch Scan
 
-```powershell
-python relay_server.py
-```
+In Universal Proxy mode, click **Scan All Games** to scan every game in `C:\Games`:
+- Shows patched/unpatched status per game
+- Detects architecture, engine, AppID
+- Identifies Photon/PlayFab games needing bypass DLLs
 
-Listens on `0.0.0.0:1337` by default. Games connect via `OnlineFix.ini` config:
+## Game Status (22 Online Working)
 
-```ini
-[Relay]
-Server=YOUR_SERVER_IP
-Port=1337
-Enabled=1
-```
+All patching is **fully automatic** — the tool detects injection method, architecture, engine, DRM, and third-party auth by scanning game files.
+
+### Online Working (22)
+
+| # | Game | AppID | Arch | Engine | Notes |
+|---|------|-------|------|--------|-------|
+| 1 | Lethal Company | 1966720 | x64 | Unity | ManualDispatch, overlay works |
+| 2 | Stardew Valley | 413150 | x64 | MonoGame | |
+| 3 | Gamble With Friends | 2793440 | x64 | Unity | Overlay + invites confirmed |
+| 4 | Teardown | 1167630 | x64 | Custom | SteamStub DRM bypass |
+| 5 | Stick Fight | 674940 | x64 | Unity | |
+| 6 | Dome Keeper | 1637320 | x64 | Godot | |
+| 7 | RV There Yet | 2817990 | x64 | UE5 | |
+| 8 | Satisfactory | 526870 | x64 | UE5 | |
+| 9 | Barotrauma | 602960 | x64 | Custom | UGC queries working |
+| 10 | REPO | 3241660 | x64 | Unity | Photon auth bypass |
+| 11 | Risk of Rain 2 | 632360 | x64 | Unity | |
+| 12 | Ravenswatch | 2071280 | x64 | Custom | SteamStub DRM bypass |
+| 13 | Defilade | 2529180 | x64 | Godot | |
+| 14 | Moon Sweepers | 5335510 | x64 | Unity | |
+| 15 | Golf With Friends | 431240 | x64 | Unity | UGC AppID rewriting |
+| 16 | Bread & Fred | 1607680 | x64 | Unity+EOS | |
+| 17 | Valheim | 892970 | x64 | Unity Mono | PlayFab bypass |
+| 18 | Core Keeper | 1621690 | x64 | Unity Mono | PlayFab bypass |
+| 19 | Project Zomboid | 108600 | x64 | Java | |
+| 20 | Necesse | 1169040 | x64 | Java/LWJGL | JAR-patched steamworks4j |
+| 21 | Deep Rock Galactic | 548430 | x64 | UE4 | |
+| 22 | Portal 2 | 620 | x86 | Source | x86 proxy in bin/ |
+
+### Launches OK / MP Needs Test (11)
+
+Palworld, Overcooked, Rivals of Aether 2, Gang Beasts, Human Fall Flat, Moving Out 2, Noita, Ultimate Chicken Horse, Cuphead, The Forest, Factorio
+
+### Broken (4)
+
+| Game | Issue |
+|------|-------|
+| Terraria | x86 FNA, freezes after Steam init |
+| Raft | SteamStub + Unity, freezes during init |
+| Payday 2 | Diesel engine stalls after Steam init |
+| Phasmophobia | IL2CPP + Photon, can't hook without Mono |
 
 ## Project Structure
 
 ```
-├── gui.py                    # Main GUI application
-├── build_winmm_proxy.py      # winmm.dll proxy builder (hook mode loader)
-├── build_onlinefix.py        # OnlineFix DLL builder (Steam API hooks + relay)
-├── build_relay_client.py     # RelayClient DLL builder (TCP relay connection)
-├── build_steamapi_proxy.py   # Steam API proxy DLL builder (proxy mode)
-├── build_stubdrm.py          # StubDRM bypass DLL builder
-├── build_overlay.py          # Steam overlay loader DLL
-├── build_version_proxy.py    # version.dll proxy (alt loader)
-├── build_emu_mode.py         # GBE emulator mode
-├── build_eos_proxy.py        # EOS SDK proxy DLL builder (725 exports)
-├── build_playfab_proxy.py    # PlayFab auth bypass builder (managed C#)
-├── build_photon_proxy.py     # Photon proxy builder (skeleton)
-├── build_gdk_proxy.py        # GDK/Xbox xsapi.dll proxy builder (47 exports)
-├── build_unity_auth_proxy.py # Unity Cloud Auth bypass (winhttp.dll proxy, 92 exports)
-├── build_system_native.py    # System.Native.dll stub for Unity 6 games
-├── build_custom_emu.py       # Universal transparent proxy DLL (33 overrides + ~1460 forwarded exports)
-├── build_photon_auth_bypass.py # Photon Auth bypass for Mono games (R.E.P.O, PEAK)
-├── build_playfab_bypass.py   # PlayFab auth bypass (native Mono hook, LoginWithSteam→LoginWithCustomID)
-├── build_playfab_harmony.py  # PlayFab Harmony bypass (managed C# DLL, requires 0Harmony.dll)
-├── deploy_game.py            # CLI deployment automation (scan/status/clean/kill/log/all)
-├── check_game_health.py      # Game directory health scanner
-├── test_all_games.py         # Automated batch test for all 32 games
-├── build_all.py              # Build all DLLs at once
-├── relay_server.py           # Relay multiplayer server
-├── tools/
-│   ├── relay_server.py       # Local relay server (TCP, port 1337)
-│   └── Steamless/            # Steamless CLI for DRM unpacking
+├── gui.py                        # Main GUI (3 modes: Hook, Universal Proxy, Emulator)
+├── build_custom_emu.py           # Universal proxy DLL builder (38 overrides + ~1,500 forwarded)
+├── build_winmm_proxy.py          # winmm.dll proxy builder (hook mode loader)
+├── build_onlinefix.py            # OnlineFix DLL builder (hook mode Steam API hooks)
+├── build_relay_client.py         # RelayClient DLL builder (TCP relay)
+├── build_photon_auth_bypass.py   # Photon auth bypass (Mono hook, AuthType=None)
+├── build_playfab_bypass.py       # PlayFab bypass (Mono hook, LoginWithCustomID)
+├── build_emu_mode.py             # Goldberg emulator mode
+├── relay_server.py               # Relay server for public lobby discovery
+├── deploy_game.py                # CLI deployment automation
 ├── docs/
-│   ├── TECHNICAL_REFERENCE.md
-│   ├── CONTINUATION_GUIDE.md
-│   ├── THIRD_PARTY_BYPASS.md
-│   ├── RELAY_SERVER.md
-│   ├── PLAYFAB_BYPASS.md
-│   ├── GAME_STATUS.md
-│   ├── REFERENCE_PATCH_ANALYSIS.md
-│   ├── REFERENCE_PATCH_COMPARISON.md
-│   ├── GAME_RESULTS.md
-│   ├── GDK_BYPASS.md
-│   ├── UNITY_AUTH_BYPASS.md
-│   ├── UNITY6_SYSTEM_NATIVE.md
-│   ├── PHOTON_AUTH_BYPASS.md
-│   ├── DRG_ANALYSIS.md
-│   └── ONLINEFIX_DECOMPILATION_GUIDE.md
-├── other-ofme-games/         # Reference OnlineFix patches (16 games)
-└── build/                    # Compiled DLLs (gitignored)
+│   ├── GAME_STATUS.md            # Detailed game compatibility report
+│   ├── HOOK_PROXY_MODE.md        # How OnlineFix hook/proxy mode works
+│   ├── UNIVERSAL_PROXY.md        # Our custom emulator architecture & features
+│   ├── THIRD_PARTY_BYPASS.md     # Photon, PlayFab, EOS bypass techniques
+│   └── RELAY_SYSTEM.md           # Relay multiplayer system documentation
+├── tools/
+│   └── Steamless/                # Steamless CLI for DRM unpacking
+├── other-ofme-games/             # Reference OnlineFix patches (16 games)
+└── build/                        # Compiled DLLs (gitignored)
 ```
 
-## Game Status (23 verified working)
+## Documentation
 
-All patching decisions are **fully scan-based** — the tool detects injection method, proxy DLL, engine type, and all settings by scanning game files. No hardcoded game lists needed.
+| Doc | Description |
+|-----|-------------|
+| [Hook/Proxy Mode](docs/HOOK_PROXY_MODE.md) | How OnlineFix works — files, injection, hooking |
+| [Universal Proxy](docs/UNIVERSAL_PROXY.md) | Our custom emulator — architecture, features, config |
+| [Third-Party Bypass](docs/THIRD_PARTY_BYPASS.md) | Photon, PlayFab, EOS auth bypass techniques |
+| [Game Status](docs/GAME_STATUS.md) | Full compatibility report with all test results |
+| [Relay System](docs/RELAY_SYSTEM.md) | Public lobby discovery + relay multiplayer |
 
-### ✅ MP confirmed (2 players tested) — 4 games
+## How It Works (Universal Proxy)
 
-| # | Game | Mode | Arch |
-|---|------|------|------|
-| 1 | Lethal Company | Hook | x64 |
-| 2 | Stardew Valley | Hook | x64 |
-| 3 | Gamble With Friends | Hook | x64 |
-| 4 | Necesse | Proxy | x64 |
-
-### 🟢 Lobby works (host + Shift+Tab verified) — 19 games
-
-| # | Game | Mode | Arch | Notes |
-|---|------|------|------|-------|
-| 5 | Teardown | Hook | x64 | SteamStub DRM bypass |
-| 6 | The Forest | Proxy | x64 | Unity Mono, old steam_api |
-| 7 | Valheim | Hook | x64 | Unity Mono |
-| 8 | R.E.P.O | Hook | x64 | Unity Mono |
-| 9 | Project Zomboid | Proxy | x64 | Java game |
-| 10 | Stick Fight | Proxy | x64 | Old steam_api |
-| 11 | Bread & Fred | Proxy | x86 | Old steam_api, EOS |
-| 12 | Cuphead | Proxy | x64 | Old steam_api |
-| 13 | Moon Sweepers | Hook | x64 | |
-| 14 | Core Keeper | Hook | x64 | Unity Mono |
-| 15 | Dome Keeper | Hook | x64 | Godot |
-| 16 | PlateUp | Hook | x64 | Unity Mono |
-| 17 | Ravenswatch | Hook | x64 | SteamStub, EOS |
-| 18 | Risk of Rain 2 | Proxy | x64 | Unity Mono, EOS |
-| 19 | RV There Yet | Hook (version.dll) | x64 | UE5, EOS |
-| 20 | Satisfactory | Hook (version.dll) | x64 | UE5, EOS |
-| 21 | Defilade | Hook | x64 | Godot 4.7 |
-| 22 | Deep Rock Galactic | Hook | x64 | UE4, DisableLLHooks=1 |
-| 23 | Bodycam | Hook | x64 | UE5, EOS proxy, EAC bypass |
-
-### 🟡 Old patches — needs clean re-patch and MP test
-
-| Game | Mode | Arch | Notes |
-|------|------|------|-------|
-| Barotrauma | Hook | x64 | Old patch, hooks loaded but MP never confirmed |
-| Golf With Your Friends | Hook | x64 | Old patch, vtable patching was working in logs |
-| Terraria | Proxy | x86 | Old patch, ManualDispatch running |
-| Factorio | Hook | x64 | Old patch, never launched |
-| Meccha Chameleon | Hook | x64 | Old patch, empty log |
-
-### 🔴 Blocked — server-side auth / GDK
-
-| Game | Arch | Issue |
-|------|------|-------|
-| Palworld | x64 | UE5, GDK. Single player works with our hooks, MP blocked by EOS server-side token validation |
-| PEAK | x64 | GDK game. Original OnlineFix is for MS Store version (GDK/Xbox auth), not Steam |
-| Rust | x64 | Unity IL2CPP + EAC. Facepunch API rejects Spacewar tickets (401). Not possible |
-| Phasmophobia | x64 | Unity Cloud auth rejects Spacewar token server-side, crashes on IL2CPP |
-| Raft | x64 | PlayFab server-side auth rejects Spacewar tickets |
-| Payday 2 | x64 | version.dll proxy loads, needs further testing |
-
-### 🔴 Not working — client-side issues
-
-| Game | Arch | Issue |
-|------|------|-------|
-| Castle Crashers | x86 | SteamStub DRM exits before SteamAPI_Init is reached |
-| Overcooked | x86 | Old CSteamworks P/Invoke path, hooks never trigger |
-| Human Fall Flat | x86 | Crashes during ISteamMatchmaking vtable patching |
-| Moving Out 2 | x64 | Game exits without ever calling SteamAPI_Init |
-| Noita | x86 | Doesn't open with patch applied |
-
-### 🟡 Untested
-
-| Game | Arch | Notes |
-|------|------|-------|
-| Portal 2 | x64 | Source engine, online co-op |
-| Rivals of Aether | x64 | GameMaker, online versus |
-| Gang Beasts | x64 | Unity, online brawler |
-| Killing Floor 2 | x64 | UE3, online co-op |
-| Ultimate Chicken Horse | x64 | Unity, online party |
-| Hearts of Iron IV | x64 | Paradox Clausewitz engine |
-
-## Universal Proxy Mode (Recommended)
-
-The universal proxy (`build_custom_emu.py`) generates a thin transparent proxy DLL:
-
-```powershell
-python build_custom_emu.py              # Build x64 (188KB)
-python build_custom_emu.py --arch x86   # Build x86 (168KB)
-python build_custom_emu.py --all        # Build both + encrypted ticket DLLs
 ```
-
-**How it works:**
-1. Python generates ~25KB of C code with 33 export overrides
-2. A `.def` file forwards ~1,460 exports to the game's original valve DLL
-3. MSVC compiles to a DLL — same DLL works for ALL games (universal)
-4. Overlay, friends, invites, networking all handled by real Steam
-
-**33 overrides:** Init (AppID=480 for Spacewar), Subscription checks (always true),
-Workshop UGC (fix AppIDs), Auth (force P2P validation OK), GameServer stubs,
-Callback interception (force auth responses OK).
-
-**Deploy:**
+Game loads steam_api64.dll (our proxy)
+    ├── Forwards ~1,500 exports to steam_api64_valve.dll (real Valve DLL)
+    ├── Overrides SteamAPI_Init → sets FakeAppId=480 for overlay
+    ├── Overrides ISteamApps → returns RealAppId for auth/ownership
+    ├── Overrides ISteamUserStats → achievement popup overlay
+    ├── Overrides ISteamUser → auth ticket handling
+    ├── Loads relay DLL if present (public lobby discovery)
+    ├── Loads bypass DLLs via dlllist.txt (Photon/PlayFab)
+    └── All other calls → real Steam (overlay, friends, invites, P2P)
 ```
-GameDir/
-├── steam_api64.dll         ← our proxy (188KB)
-├── steam_api64_valve.dll   ← original valve DLL (renamed backup)
-└── OnlineFix.ini           ← config (RealAppId, FakeAppId=480)
-```
-
-**12+ games verified working.** See [docs/GAME_STATUS.md](docs/GAME_STATUS.md) for full results.
-
-## Third-Party Backend Support
-
-Beyond Steam API hooks, OpenOnlineFix includes proxy DLLs for games that use third-party online services:
-
-| Backend | Proxy DLL | Status | Games |
-|---------|-----------|--------|-------|
-| **EOS** (Epic Online Services) | `EOSSDK-Win64-Shipping.dll` | Built, tested | Bread & Fred, Bodycam, Ravenswatch, RV There Yet, PEAK, Risk of Rain 2, Satisfactory |
-| **Photon** (Exit Games) | `PhotonAuthBypass.dll` (native Mono hook) | Working | R.E.P.O, PEAK |
-| **PlayFab** (Microsoft) | `PlayFabBypass.dll` (native Mono hook) + `Custom.dll` (managed C#) | Built | Raft, Valheim, Dome Keeper |
-| **EAC** (Easy Anti-Cheat) | Launcher bypass + stubs | Partial | Bodycam |
-| **Unity 6** (System.Native) | `System.Native.dll` (POSIX-to-Win32 stub) | Working | Core Keeper |
-| **Unity Auth** (Unity Cloud) | `winhttp.dll` proxy (92 exports) | Skeleton | Phasmophobia |
-
-## Auto-Detection (Scan-Based)
-
-The tool scans game files to decide everything automatically — no hardcoded game lists:
-
-| Detection | How | Result |
-|-----------|-----|--------|
-| **Hook vs Proxy** | PE imports (steam_api64.dll → hook, steam_api.dll → proxy) | Injection method |
-| **Proxy DLL** | Which DLL the exe imports (winmm, version, dinput8) | Loader DLL |
-| **DelayFakeAppId** | Detects Godot (.pck), UE4/UE5 (Shipping exe), Unity Mono (MonoBleedingEdge/) | Startup timing |
-| **DisableLLHooks** | UE4/UE5 detection | LoadLibrary hook bypass |
-| **Java games** | Detects .jar files → forces proxy mode | Method override |
-| **Old steam_api** | Detects 32-bit steam_api.dll → forces proxy mode | Method override |
-| **EOS SDK** | Finds EOSSDK-Win64-Shipping.dll | EOS proxy needed |
-| **SteamStub DRM** | PE header analysis | DRM bypass needed |
-| **Architecture** | PE header (x86/x64) | DLL selection |
-
-## Patching Patterns
-
-- **Hook Mode (winmm.dll/version.dll)**: Default for most games. Loads OnlineFix via dlllist.txt chain.
-- **Proxy Mode**: For Java, old steam_api, or .NET games. Replaces steam_api DLL directly.
-- **StubDRM**: For games with Steamstub DRM protection. Bypasses integrity checks.
-- **DelayFakeAppId**: For UE4/UE5, Unity Mono, and Godot games that check AppID before hooks are ready.
-- **DisableLLHooks**: For UE4/UE5 games where LoadLibrary hooks conflict with GameOverlayRenderer64.
-- **PE Import Patching**: For games that don't naturally load winmm.dll.
-- **ManualDispatch**: For modern Steamworks.NET games using SteamAPI_ManualDispatch_*.
-
-## Technical Details
-
-See [TECHNICAL_REFERENCE.md](docs/TECHNICAL_REFERENCE.md) for in-depth documentation on:
-- Inline hooking mechanisms (14-byte and 5-byte short JMP)
-- Vtable hooking for ISteamMatchmaking, ISteamNetworking, ISteamUser, ISteamFriends
-- GetProcAddress trampoline system
-- ManualDispatch callback injection
-- Relay protocol (TCP framing, control/gamedata messages)
-- Hidden return parameter handling for MSVC x64 ABI
 
 ## License
 
-Educational and research purposes only.
+Open source. See [GitHub](https://github.com/zeyvu/OpenOnlinefix).
