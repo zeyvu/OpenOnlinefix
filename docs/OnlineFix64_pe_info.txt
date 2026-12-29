@@ -1,0 +1,65 @@
+======================================================================
+/mnt/user-data/uploads/ooo/OnlineFix64.dll 13592064 bytes sha256 9de5b13972a09cfc5b058a2f0dba37a3627b31169632603ca819d1f1c5f56036
+machine 8664 sections 10 timestamp 2026-11-04 13:31:43 EP 16b6810 base 180000000
+  .text      VA 00001000 VS 001bb570 RAW 00000000 ent 0.00 ch 60000020
+  .rdata     VA 001bd000 VS 00094dc6 RAW 00000000 ent 0.00 ch 40000040
+  .data      VA 00252000 VS 0004e398 RAW 00000000 ent 0.00 ch c0000040
+  .pdata     VA 002a1000 VS 00014040 RAW 00000000 ent 0.00 ch 40000040
+  .fptable   VA 002b6000 VS 00000100 RAW 00000000 ent 0.00 ch c0000040
+  .ofme0     VA 002b7000 VS 00722aa6 RAW 00000000 ent 0.00 ch 60000020
+  .ofme1     VA 009da000 VS 00000098 RAW 00000200 ent 0.39 ch c0000040
+  .ofme2     VA 009db000 VS 00cf59d4 RAW 00cf5a00 ent 7.68 ch 68000060  <EP
+  .rsrc      VA 016d1000 VS 00000298 RAW 00000400 ent 2.32 ch 40000040
+  .reloc     VA 016d2000 VS 000000bc RAW 00000200 ent 1.94 ch 42000040
+  dirs: {'EXPORT': '0x147e860', 'IMPORT': '0x140f028', 'RES': '0x16d1000', 'EXC': '0x16bc7c0', 'RELOC': '0x16d2000', 'TLS': '0x1411020', 'LOADCFG': '0x16bc680', 'IAT': '0x9da000'}
+  IMPORT KERNEL32.dll 1 ['GetModuleHandleA']
+  IMPORT USER32.dll 1 ['GetUserObjectInformationW']
+  IMPORT SHELL32.dll 1 ['SHGetSpecialFolderPathA']
+  IMPORT WS2_32.dll 1 ['#10']
+  IMPORT WLDAP32.dll 1 ['#27']
+  IMPORT ADVAPI32.dll 1 ['RegisterEventSourceW']
+  EXPORT name OnlineFix64.dll 44 names
+    Breakpad_SteamMiniDumpInit                         60330
+    Breakpad_SteamSendMiniDump                         60340
+    Breakpad_SteamSetAppID                             60350
+    Breakpad_SteamSetSteamID                           60360
+    Breakpad_SteamWriteMiniDumpSetComment              60370
+    Breakpad_SteamWriteMiniDumpUsingExceptionInfoWithBuildId 60380
+    CreateInterface                                    5ff70
+    OnlineFix                                          5fd30
+    ShellExecuteA                                      5fd40
+    ShellExecuteW                                      5fd90
+    Steam_BConnected                                   60390
+    Steam_BGetCallback                                 5fde0
+    Steam_BLoggedOn                                    603a0
+    Steam_BReleaseSteamPipe                            603b0
+    Steam_ConnectToGlobalUser                          603c0
+    Steam_CreateGlobalUser                             603d0
+    Steam_CreateLocalUser                              603e0
+    Steam_CreateSteamPipe                              603f0
+    Steam_FreeLastCallback                             5ff30
+    Steam_GSBLoggedOn                                  60410
+    Steam_GSBSecure                                    60420
+    Steam_GSGetSteam2GetEncryptionKeyToSendToNewClient 60430
+    Steam_GSGetSteamID                                 60440
+    Steam_GSLogOff                                     60450
+    Steam_GSLogOn                                      60460
+    Steam_GSRemoveUserConnect                          60470
+    Steam_GSSendSteam2UserConnect                      60480
+    Steam_GSSendSteam3UserConnect                      60490
+    Steam_GSSendUserDisconnect                         604a0
+    Steam_GSSendUserStatusResponse                     604b0
+    Steam_GSSetServerType                              604c0
+    Steam_GSSetSpawnCount                              604d0
+    Steam_GSUpdateStatus                               604e0
+    Steam_GetAPICallResult                             5fee0
+    Steam_GetGSHandle                                  60400
+    Steam_InitiateGameConnection                       604f0
+    Steam_IsKnownInterface                             60500
+    Steam_LogOff                                       60510
+    Steam_LogOn                                        60520
+    Steam_NotifyMissingInterface                       60530
+    Steam_ReleaseThreadLocalMemory                     60540
+    Steam_ReleaseUser                                  60550
+    Steam_SetLocalIPBinding                            60560
+    Steam_TerminateGameConnection                      60570

@@ -1,0 +1,7 @@
+Library	Symbol	Address
+KERNEL32.DLL	GetModuleHandleA	0147f690
+USER32.DLL	GetUserObjectInformationW	013e7390
+SHELL32.DLL	SHGetSpecialFolderPathA	0169e8c6
+WS2_32.DLL	Ordinal_10	800000000000000a
+WLDAP32.DLL	Ordinal_27	800000000000001b
+ADVAPI32.DLL	RegisterEventSourceW	01411bce

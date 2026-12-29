@@ -131,13 +131,27 @@ Palworld, Overcooked, Rivals of Aether 2, Gang Beasts, Human Fall Flat, Moving O
 
 ## Documentation
 
+### Our Patch System
 | Doc | Description |
 |-----|-------------|
-| [Hook/Proxy Mode](docs/HOOK_PROXY_MODE.md) | How OnlineFix works — files, injection, hooking |
-| [Universal Proxy](docs/UNIVERSAL_PROXY.md) | Our custom emulator — architecture, features, config |
+| [Universal Proxy](docs/UNIVERSAL_PROXY.md) | Our custom emulator — architecture, all 38 overrides, config reference |
+| [Hook/Proxy Mode](docs/HOOK_PROXY_MODE.md) | How the hook/proxy injection mode works |
 | [Third-Party Bypass](docs/THIRD_PARTY_BYPASS.md) | Photon, PlayFab, EOS auth bypass techniques |
 | [Game Status](docs/GAME_STATUS.md) | Full compatibility report with all test results |
 | [Relay System](docs/RELAY_SYSTEM.md) | Public lobby discovery + relay multiplayer |
+
+### Original OnlineFix Reverse Engineering
+| Doc | Description |
+|-----|-------------|
+| [DLL Analysis](docs/ONLINEFIX_DLL_ANALYSIS.md) | Full analysis of OnlineFix DLLs — SHA-256 hashes, signatures, how they work together |
+| [Decompilation Guide](docs/ONLINEFIX_DECOMPILATION_GUIDE.md) | Detailed decompilation of OnlineFix64.dll — every function, every hook |
+| [Decompilation Index](docs/ONLINEFIX_DECOMPILATION_INDEX.md) | Function map with addresses and purposes from Ghidra/IDA output |
+| [Reference Patches](docs/REFERENCE_PATCH_ANALYSIS.md) | Analysis of original OnlineFix patches across 16 games |
+| [Patch Comparison](docs/REFERENCE_PATCH_COMPARISON.md) | Side-by-side comparison of OnlineFix vs our implementation |
+| [PE Info](docs/OnlineFix64_pe_info.txt) | PE header, sections, entry point of OnlineFix64.dll |
+| [Exports](docs/OnlineFix64_exports.txt) | Exported functions from OnlineFix64.dll |
+| [Imports](docs/OnlineFix64_imports.txt) | Imported DLLs and functions |
+| [Strings](docs/OnlineFix64_strings.txt) | Extracted strings (config keys, API names, URLs) |
 
 ## How It Works (Universal Proxy)
 
