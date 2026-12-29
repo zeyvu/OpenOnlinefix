@@ -108,7 +108,7 @@ Proxy deployed and overlay works, but multiplayer not tested with another player
 
 | Game | Arch | Issue |
 |------|------|-------|
-| Cuphead | x64 | Valve init fails (SteamAPI_InitSafe -> 0), no overlay |
+| Cuphead | x64 | Partial overlay — friend list works, but incomplete Shift+Tab |
 | Ultimate Chicken Horse | x64 | Steam init OK but no Shift+Tab or online features |
 | Meccha Chameleon | x64 | UE5 delay-load crash — 449 missing exports in valve DLL |
 | Terraria | x86 | XNA — Steam init OK, game freezes after 11s |
@@ -119,12 +119,11 @@ Proxy deployed and overlay works, but multiplayer not tested with another player
 | Castle Crashers | x86 | SteamStub DRM exits before SteamAPI_Init is reached |
 | Human Fall Flat | x86 | Crashes during init |
 
-### Broken — Old Patches (3)
+### Broken — Old Patches (2)
 
 | Game | Arch | Issue |
 |------|------|-------|
 | Overcooked | x86 | Valve init fails, no overlay |
-| Moving Out 2 | x64 | Needs Team17 server connection |
 | Killing Floor 2 | — | Not installed |
 
 ### Server-Side Blocked (4)

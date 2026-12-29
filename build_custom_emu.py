@@ -23,12 +23,12 @@ BUILD_DIR = os.path.join(SCRIPT_DIR, "build", "custom_emu_build")
 VCVARSALL = r"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvarsall.bat"
 
 
-def generate_emu_c(arch="x64", debug=False):
+def generate_emu_c(arch="x64", debug=False, thunk_table_c=""):
     """Generate a thin transparent proxy that forwards everything to the valve DLL.
 
     Only overrides: Init (set AppID=480), RestartAppIfNecessary (return false),
     Shutdown (no-op), RunCallbacks (valve + relay pump), ISteamApps subscriptions.
-    Everything else is forwarded to steam_api64_valve.dll via the .def file.
+    Everything else resolved at runtime via ASM thunks + GetProcAddress.
     """
 
     is_x64 = (arch == "x64")
@@ -256,11 +256,21 @@ static void achv_show_popup(const char* name) {{
     }}
 }}
 
+{thunk_table_c}
+
 static void load_valve_functions(void) {{
     char valve_path[MAX_PATH];
     snprintf(valve_path, MAX_PATH, "%s\\\\{valve_dll_name}.dll", g_our_path);
-    g_valve_dll = GetModuleHandleA("{valve_dll_name}.dll");
+    // Load valve DLL via LoadLibrary (NOT via .def forwarding)
+    // This ensures it loads AFTER we set SteamAppId=480
+    g_valve_dll = LoadLibraryA(valve_path);
     if (!g_valve_dll) {{
+        // Try exe directory
+        char exe_dir[MAX_PATH];
+        GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+        char* esl = strrchr(exe_dir, '\\\\');
+        if (esl) *esl = 0;
+        snprintf(valve_path, MAX_PATH, "%s\\\\{valve_dll_name}.dll", exe_dir);
         g_valve_dll = LoadLibraryA(valve_path);
     }}
     if (!g_valve_dll) {{
@@ -278,6 +288,8 @@ static void load_valve_functions(void) {{
     fn_valve_MDInit      = (pfn_valve_md_init_t)GetProcAddress(g_valve_dll, "SteamAPI_ManualDispatch_Init");
     emu_log("Valve DLL: %p Init=%p InitFlat=%p InternalInit=%p RunCB=%p RunFrame=%p",
         g_valve_dll, fn_valve_Init, fn_valve_InitFlat, fn_valve_InternalInit, fn_valve_RunCallbacks, fn_valve_RunFrame);
+    // Populate thunk table for all forwarded exports
+    populate_valve_procs();
 }}
 
 static char* strip_bom_if_needed(const char* path) {{
@@ -364,34 +376,15 @@ static void load_config(void) {{
 // ==================== Init helpers ====================
 
 static void prepare_env(void) {{
-    // Switch SteamAppId to FakeAppId (480) JUST for valve init
-    // Steam rejects init for unowned AppIDs, so we must init as Spacewar
-    // After init, post_init() restores SteamAppId to RealAppId
+    // Env should already be FakeAppId=480 from DllMain.
+    // Ensure it's still 480 (some games may change it between DllMain and Init)
     {{
         char fake_str[16];
         snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
         SetEnvironmentVariableA("SteamAppId", fake_str);
         SetEnvironmentVariableA("SteamGameId", fake_str);
-        // SteamOverlayGameId stays as 480 (set in DllMain)
     }}
-
-    // Write steam_appid.txt with RealAppId -- games read this file and reject 480
-    char txt_path[MAX_PATH];
-    FILE* f;
-    snprintf(txt_path, MAX_PATH, "%s\\\\steam_appid.txt", g_our_path);
-    f = fopen(txt_path, "w");
-    if (f) {{ fprintf(f, "%u", g_real_app_id); fclose(f); }}
-    {{
-        char exe_dir[MAX_PATH];
-        GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
-        char* sl = strrchr(exe_dir, '\\\\');
-        if (sl) *sl = 0;
-        if (_stricmp(exe_dir, g_our_path) != 0) {{
-            snprintf(txt_path, MAX_PATH, "%s\\\\steam_appid.txt", exe_dir);
-            f = fopen(txt_path, "w");
-            if (f) {{ fprintf(f, "%u", g_real_app_id); fclose(f); }}
-        }}
-    }}
+    // steam_appid.txt already written with FakeAppId in DllMain
 
     if (!g_valve_dll) load_valve_functions();
 }}
@@ -405,7 +398,7 @@ static void post_init(int success) {{
         emu_log("WARNING: Valve init failed, Steam features may not work");
     }}
 
-    // Restore SteamAppId to RealAppId for games that read env var after init
+    // Now restore SteamAppId to RealAppId for games that read env var after init
     // Keep SteamGameId as FakeAppId (480) -- Steam client uses this for overlay injection
     {{
         char real_str[16], fake_str[16];
@@ -416,9 +409,24 @@ static void post_init(int success) {{
         emu_log("Env restored: SteamAppId=%u (real), SteamGameId=%u (Spacewar), OverlayGameId=%u (Spacewar)", g_real_app_id, g_app_id, g_app_id);
     }}
 
-    // SteamOverlay DLL NOT loaded -- real Steam overlay handles everything
-    // Loading it caused: auto-opening overlay on launch, invisible overlay conflicts,
-    // and performance overhead. The valve DLL's own overlay is sufficient.
+    // Write steam_appid.txt with RealAppId now (games read this after init)
+    {{
+        char txt_path[MAX_PATH]; FILE* f;
+        snprintf(txt_path, MAX_PATH, "%s\\\\steam_appid.txt", g_our_path);
+        f = fopen(txt_path, "w");
+        if (f) {{ fprintf(f, "%u", g_real_app_id); fclose(f); }}
+        {{
+            char exe_dir[MAX_PATH];
+            GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+            char* sl = strrchr(exe_dir, '\\\\');
+            if (sl) *sl = 0;
+            if (_stricmp(exe_dir, g_our_path) != 0) {{
+                snprintf(txt_path, MAX_PATH, "%s\\\\steam_appid.txt", exe_dir);
+                f = fopen(txt_path, "w");
+                if (f) {{ fprintf(f, "%u", g_real_app_id); fclose(f); }}
+            }}
+        }}
+    }}
 }}
 
 // ==================== Overridden Exports ====================
@@ -925,36 +933,36 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
             emu_log("Game: %s | FakeAppID=%u RealAppID=%u", exn ? exn+1 : exe_name, g_app_id, g_real_app_id);
         }}
 
-        // Write steam_appid.txt with RealAppId EARLY -- games read this before calling init
+        // Set env to FakeAppId (480/Spacewar) from the START
+        // Steam client IPC caches AppId early — if it sees an unowned RealAppId,
+        // valve init fails and overlay never attaches (Cuphead, Overcooked, etc.)
+        // Keep everything as 480 until AFTER valve init succeeds.
+        // Games that need RealAppId get it from ISteamApps::GetAppId() override.
+        {{
+            char fake_str[16];
+            snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
+            SetEnvironmentVariableA("SteamAppId", fake_str);
+            SetEnvironmentVariableA("SteamGameId", fake_str);
+            SetEnvironmentVariableA("SteamOverlayGameId", fake_str);
+            SetEnvironmentVariableA("SteamClientLaunch", "1");
+            SetEnvironmentVariableA("SteamEnv", "1");
+        }}
+        // Write steam_appid.txt with FakeAppId for valve init
         {{
             char txt[MAX_PATH]; FILE* tf;
             snprintf(txt, MAX_PATH, "%s\\\\steam_appid.txt", g_our_path);
             tf = fopen(txt, "w");
-            if (tf) {{ fprintf(tf, "%u", g_real_app_id); fclose(tf); }}
+            if (tf) {{ fprintf(tf, "%u", g_app_id); fclose(tf); }}
             char ed[MAX_PATH];
             GetModuleFileNameA(NULL, ed, MAX_PATH);
             char* es = strrchr(ed, '\\\\'); if (es) *es = 0;
             if (_stricmp(ed, g_our_path) != 0) {{
                 snprintf(txt, MAX_PATH, "%s\\\\steam_appid.txt", ed);
                 tf = fopen(txt, "w");
-                if (tf) {{ fprintf(tf, "%u", g_real_app_id); fclose(tf); }}
+                if (tf) {{ fprintf(tf, "%u", g_app_id); fclose(tf); }}
             }}
         }}
-
-        // Set env: RealAppId for game validation, FakeAppId only for overlay
-        // Games read SteamAppId and reject 480 — must be RealAppId here
-        // prepare_env() will temporarily switch to FakeAppId just before valve init
-        {{
-            char real_str[16], fake_str[16];
-            snprintf(real_str, sizeof(real_str), "%u", g_real_app_id);
-            snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
-            SetEnvironmentVariableA("SteamAppId", real_str);
-            SetEnvironmentVariableA("SteamGameId", real_str);
-            SetEnvironmentVariableA("SteamOverlayGameId", fake_str);
-            SetEnvironmentVariableA("SteamClientLaunch", "1");
-            SetEnvironmentVariableA("SteamEnv", "1");
-        }}
-        emu_log("Env: SteamAppId=%u (real), OverlayGameId=%u (Spacewar)", g_real_app_id, g_app_id);
+        emu_log("Env: SteamAppId=%u (Spacewar), will restore RealAppId=%u after init", g_app_id, g_real_app_id);
 
         // Load valve DLL function pointers (DLL already loaded by Windows loader via .def)
         load_valve_functions();
@@ -1022,10 +1030,19 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
 
 
 
-def generate_def_with_forwarding(arch, our_exports):
-    """Generate DEF file that forwards unimplemented exports to valve DLL."""
+def generate_def_and_thunks(arch, our_exports):
+    """Generate DEF file + ASM thunks for valve DLL exports (no .def forwarding).
+
+    Instead of forwarding exports to steam_api64_valve via the PE loader (which loads
+    the valve DLL before our DllMain runs), we generate ASM thunks that do indirect
+    jumps through a function pointer table. The table is populated at runtime via
+    LoadLibrary + GetProcAddress AFTER we set SteamAppId=480.
+
+    This solves the valve init failure on games like Cuphead where the Steam client
+    caches the AppID from the valve DLL's load-time environment.
+    """
     dll_name = "steam_api64" if arch == "x64" else "steam_api"
-    valve_dll = "steam_api64_valve" if arch == "x64" else "steam_api_valve"
+    is_x64 = arch == "x64"
 
     # Load real exports from the valve DLL export list
     real_exports_file = os.path.join(BUILD_DIR, "real_exports_x86.txt" if arch == "x86" else "real_exports.txt")
@@ -1037,25 +1054,93 @@ def generate_def_with_forwarding(arch, our_exports):
                 if name and name != 'OnlineFix':
                     all_exports.add(name)
 
-    # Also add all our implemented exports
     all_exports.update(our_exports)
 
     # Data exports
     data_exports = {"g_pSteamClientGameServer"}
 
-    lines = [f"LIBRARY {dll_name}", "EXPORTS"]
-    forwarded = 0
+    # Separate forwarded exports (need thunks) from our exports
+    forwarded_exports = sorted(exp for exp in all_exports if exp not in our_exports and exp not in data_exports)
+
+    # --- Generate DEF file (no forwarding, all exports are local) ---
+    def_lines = [f"LIBRARY {dll_name}", "EXPORTS"]
     for exp in sorted(all_exports):
         if exp in data_exports:
-            lines.append(f"    {exp} DATA")
+            def_lines.append(f"    {exp} DATA")
         elif exp in our_exports:
-            lines.append(f"    {exp}")
+            def_lines.append(f"    {exp}")
         else:
-            lines.append(f"    {exp}={valve_dll}.{exp}")
-            forwarded += 1
+            # Map to thunk label
+            def_lines.append(f"    {exp} = __valve_thunk_{exp}")
 
-    print(f"[+] DEF: {len(our_exports)} our exports, {forwarded} forwarded to {valve_dll}")
-    return "\n".join(lines) + "\n"
+    def_code = "\n".join(def_lines) + "\n"
+
+    # --- Generate ASM thunk file ---
+    if is_x64:
+        asm_lines = [
+            "; Auto-generated valve DLL thunks (x64)",
+            "; Each export is an indirect JMP through g_valve_procs table",
+            "; Table populated at runtime via LoadLibrary + GetProcAddress",
+            "",
+            ".data",
+            "EXTERNDEF g_valve_procs:QWORD",
+            "",
+            ".code",
+            "",
+        ]
+        for i, exp in enumerate(forwarded_exports):
+            asm_lines.append(f"__valve_thunk_{exp} PROC")
+            asm_lines.append(f"    jmp QWORD PTR [g_valve_procs + {i * 8}]")
+            asm_lines.append(f"__valve_thunk_{exp} ENDP")
+            asm_lines.append("")
+    else:
+        # x86: use 32-bit indirect jumps
+        asm_lines = [
+            "; Auto-generated valve DLL thunks (x86)",
+            ".model flat",
+            "",
+            ".data",
+            "EXTERNDEF _g_valve_procs:DWORD",
+            "",
+            ".code",
+            "",
+        ]
+        for i, exp in enumerate(forwarded_exports):
+            asm_lines.append(f"___valve_thunk_{exp} PROC")
+            asm_lines.append(f"    jmp DWORD PTR [_g_valve_procs + {i * 4}]")
+            asm_lines.append(f"___valve_thunk_{exp} ENDP")
+            asm_lines.append("")
+
+    asm_lines.append("END")
+    asm_code = "\n".join(asm_lines) + "\n"
+
+    # --- Generate C declarations for the thunk table ---
+    # This gets inserted into the C code
+    c_table = f"""
+// ==================== Valve Thunk Table ====================
+// {len(forwarded_exports)} forwarded exports resolved at runtime via GetProcAddress
+#define VALVE_THUNK_COUNT {len(forwarded_exports)}
+{"UINT64" if is_x64 else "UINT32"} g_valve_procs[VALVE_THUNK_COUNT] = {{0}};
+
+static const char* g_valve_names[VALVE_THUNK_COUNT] = {{
+"""
+    for exp in forwarded_exports:
+        c_table += f'    "{exp}",\n'
+    c_table += "};\n\n"
+    c_table += """static void populate_valve_procs(void) {
+    if (!g_valve_dll) return;
+    for (int i = 0; i < VALVE_THUNK_COUNT; i++) {
+        FARPROC fn = GetProcAddress(g_valve_dll, g_valve_names[i]);
+        if (fn) {
+            g_valve_procs[i] = (""" + ("UINT64" if is_x64 else "UINT32") + """)fn;
+        }
+    }
+    emu_log("Populated %d/%d valve thunk procs", VALVE_THUNK_COUNT, VALVE_THUNK_COUNT);
+}
+"""
+
+    print(f"[+] DEF: {len(our_exports)} our exports, {len(forwarded_exports)} thunked (no .def forwarding)")
+    return def_code, asm_code, c_table, forwarded_exports
 
 
 
@@ -1063,65 +1148,65 @@ def build(arch="x64", debug=False):
     os.makedirs(BUILD_DIR, exist_ok=True)
 
     dll_name = "steam_api64" if arch == "x64" else "steam_api"
+    is_x64 = arch == "x64"
     c_path = os.path.join(BUILD_DIR, f"{dll_name}.c")
     def_path = os.path.join(BUILD_DIR, f"{dll_name}.def")
+    asm_path = os.path.join(BUILD_DIR, f"{dll_name}_thunks.asm")
+    obj_path = os.path.join(BUILD_DIR, f"{dll_name}_thunks.obj")
     dll_path = os.path.join(BUILD_DIR, f"{dll_name}.dll")
     log_path = os.path.join(BUILD_DIR, "build.log")
 
-    # Generate source
-    c_code = generate_emu_c(arch, debug)
+    # First pass: generate C code without thunk table to discover our exports
+    c_code_pass1 = generate_emu_c(arch, debug, thunk_table_c="")
 
-    # Find which exports are implemented in our C code
     our_exports = set()
-    for line in c_code.split('\n'):
+    for line in c_code_pass1.split('\n'):
         if '__declspec(dllexport)' in line:
             parts = line.split('__cdecl ')
             if len(parts) > 1:
                 fname = parts[1].split('(')[0].strip()
                 our_exports.add(fname)
 
+    # Generate DEF + ASM thunks + C thunk table
+    def_code, asm_code, c_table, forwarded = generate_def_and_thunks(arch, our_exports)
+
+    # Second pass: generate C code WITH the thunk table inserted
+    c_code = generate_emu_c(arch, debug, thunk_table_c=c_table)
+
     with open(c_path, "w", encoding="ascii", errors="replace") as f:
         f.write(c_code)
     print(f"[+] Generated {c_path} ({os.path.getsize(c_path):,} bytes)")
 
-    # Generate DEF with forwarding for unimplemented exports
-    def_code = generate_def_with_forwarding(arch, our_exports)
     with open(def_path, "w") as f:
         f.write(def_code)
     print(f"[+] Generated {def_path}")
 
-    # Generate import library for valve DLL (needed for DEF forwarding)
-    valve_dll_name = "steam_api64_valve" if arch == "x64" else "steam_api_valve"
-    valve_def_path = os.path.join(BUILD_DIR, f"{valve_dll_name}.def")
-    valve_lib_path = os.path.join(BUILD_DIR, f"{valve_dll_name}.lib")
+    with open(asm_path, "w") as f:
+        f.write(asm_code)
+    print(f"[+] Generated {asm_path} ({len(forwarded)} thunks)")
 
-    real_exports_file = os.path.join(BUILD_DIR, "real_exports_x86.txt" if arch == "x86" else "real_exports.txt")
-    if os.path.exists(real_exports_file):
-        with open(real_exports_file) as f:
-            valve_exports = [line.strip() for line in f if line.strip() and line.strip() != 'OnlineFix']
-        with open(valve_def_path, "w") as f:
-            f.write(f"LIBRARY {valve_dll_name}\nEXPORTS\n")
-            for exp in valve_exports:
-                f.write(f"    {exp}\n")
-
-    # Compile
+    # Compile: assemble thunks + compile C + link
     vc_arch = "amd64" if arch == "x64" else "x86"
     machine = "X64" if arch == "x64" else "X86"
+    ml_exe = "ml64" if is_x64 else "ml"
     opt = "/Od" if debug else "/O2 /GL"
     link_opt = "" if debug else "/OPT:REF /OPT:ICF /LTCG "
 
     cmd = (
         f'"{VCVARSALL}" {vc_arch} && '
-        f'lib /nologo /def:"{valve_def_path}" /out:"{valve_lib_path}" /machine:{machine} > nul 2>&1 && '
+        f'{ml_exe} /nologo /c /Fo"{obj_path}" "{asm_path}" >> "{log_path}" 2>&1 && '
         f'cl /nologo {opt} /LD /W3 /GS- '
         f'/D_CRT_SECURE_NO_WARNINGS '
-        f'"{c_path}" '
+        f'"{c_path}" "{obj_path}" '
         f'/Fe"{dll_path}" '
         f'/link {link_opt}/DEF:"{def_path}" '
-        f'"{valve_lib_path}" '
         f'kernel32.lib user32.lib advapi32.lib ws2_32.lib msvcrt.lib gdi32.lib '
-        f'> "{log_path}" 2>&1'
+        f'>> "{log_path}" 2>&1'
     )
+
+    # Clear old log
+    with open(log_path, "w") as f:
+        f.write("")
 
     print(f"[*] Compiling {dll_name}.dll ({arch})...")
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
