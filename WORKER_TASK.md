@@ -1,4 +1,4 @@
-# Worker Task: Round 11 — Reach 23 Games, Performance Polish, Universal GUI
+# Worker Task: Round 12 — Emulator Polish, Performance, GUI, Remaining Games
 
 ## Context
 
@@ -8,327 +8,250 @@ VCVARSALL: `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\B
 Steam account: "rut6611" / SteamID 76561198585867570, username "asistant"
 GitHub: https://github.com/zeyvu/OpenOnlinefix
 
-### Emulator Architecture (after Round 10):
-- `build_custom_emu.py` — 1033 lines, transparent proxy generator
-- Generates C source + .def file, compiles with cl.exe
-- Overrides: init, AppID, subscriptions, DLC, UGC, auth, GameServer, ManualDispatch
-- 1,536 exports forwarded via .def file (expanded union from 36 valve DLLs)
-- SteamAPI_Shutdown = no-op (fixes Init→Shutdown→Init games)
-- `g_valve_ever_inited` flag prevents re-calling valve init
-- No SteamOverlay DLL loaded (valve DLL handles overlay)
-- Relay pump throttled to 100ms
-- Log fflush throttled
-- GameServer_Init/InitSafe/Init_V2 all forwarded
-- BeginAuthSession forced OK, ManualDispatch callback 143/207 intercepted
-- dlllist.txt loader for extra DLLs (used for PhotonAuthBypass.dll on REPO)
+### Current Score: 18/23 online working
 
-### Current Score: 15/23 online working
+**ONLINE WORKS (18):** Lethal Company, Stardew Valley, Gamble With Friends, Teardown, Stick Fight, Dome Keeper, RV There Yet, Satisfactory, Barotrauma, REPO, Risk of Rain 2, Ravenswatch, Defilade, Moon Sweepers, Golf With Friends, Bread & Fred, Valheim, Core Keeper
 
-**ONLINE WORKS (15):** Lethal Company, Stardew Valley, Gamble With Friends, Teardown, Stick Fight, Dome Keeper, RV There Yet, Satisfactory, Barotrauma, REPO, Risk of Rain 2, Ravenswatch, Defilade, Moon Sweepers, Golf With Friends
+**NEEDS USER TESTING (4):** Necesse (launch_patched.bat), PlateUp (MP test), The Forest (MP host), DRG (tutorial)
 
-**JUST FIXED — NEED RE-TEST (2):** The Forest, Project Zomboid (GameServer forwarding added)
+**BROKEN:** Terraria (.NET/FNA platform issue, not proxy-related), Project Zomboid (Java crash)
 
-**LAUNCHES OK — NEED FIXES (5):**
-- PlateUp — menu bug (was crashing, now launches)
-- Bread & Fred — menu bug (x86)
-- DRG — loads fine, just needs tutorial to unlock MP
-- Cuphead — local co-op only, counts as working (launches + overlay fine)
-- Factorio — server-side ticket verify (same as Valheim)
-
-**SERVER AUTH BLOCKED (2):** Valheim (PlayFab), Core Keeper (PlayFab) — need Mono patching
-
-**BROKEN — USER REINSTALLING (2):** Necesse (corrupted), Terraria (x86 freeze)
-
-**SKIP:** Bodycam (not installed), Meccha Chameleon (EOS-only)
+**Emulator:** `build_custom_emu.py` — 1081 lines, transparent proxy. Features: 1,536 forwarded exports, GameServer forwarding, Shutdown no-op, ManualDispatch callback interception, auth forced OK, relay pump throttled, dlllist.txt loader, DisableManualDispatch config option, BOM stripping.
 
 ## CRITICAL RULES
 
 - **Close each game after testing**
 - **PROHIBITED: Never test Minecraft Dungeons, Minecraft Dungeons II, or sm64coopdx**
-- **NEVER test games from D:\SteamLibrary**
-- **Only test games in C:\Games**
-- **Teardown: use `teardown.exe.unpacked.exe`**
+- **NEVER test games from D:\SteamLibrary — only C:\Games**
 - **Each game MUST use its own original valve DLL**
-- **Don't break the 15 games that are already online working**
+- **Don't break the 18 games that are already working**
 
 ---
 
-## Task 1: Re-test The Forest + Project Zomboid (Quick Wins → 17)
+## Task 1: Emulator Performance Improvements
 
-These had GameServer forwarding added in Round 9/10 but were never re-tested. Should be working now.
+### 1a. Reduce DLL Size
+Current proxy is ~185KB (x64). Optimize:
+- Remove unused includes and pragmas
+- Strip debug symbols in release build: add `/O2 /GS- /GL` to cl.exe flags
+- Use `/link /OPT:REF /OPT:ICF /LTCG` for linker optimization
+- Target: under 150KB x64, under 120KB x86
 
-### The Forest (AppID 242760)
-1. Find game: `C:\Games\theforest\steamapps\common\TheForest\`
-2. Verify proxy deployed: `steam_api64_valve.dll` exists alongside our `steam_api64.dll`
-3. Launch game exe
-4. Shift+Tab → overlay check
-5. Multiplayer → **Host a game**
-6. Does the server create? Can you see lobby?
-7. Check emu.log for GameServer_Init result
-8. Close game
+### 1b. Faster Init
+- Profile init time: add timestamps to emu.log for each init phase
+  ```
+  [0.000] DllMain enter
+  [0.012] OnlineFix.ini parsed
+  [0.015] valve DLL loaded
+  [0.089] valve init called
+  [0.102] post_init done
+  ```
+- Optimize BOM stripping: only strip if first 3 bytes are EF BB BF, avoid creating temp file if no BOM
+- Lazy-load relay DLL: don't load on init, load on first RunCallbacks call
 
-### Project Zomboid (AppID 108600)
-1. Find game: `C:\Games\projectzomboid\steamapps\common\Project Zomboid\`
-2. Launch game exe
-3. Try **hosting** a server (not just joining)
-4. Check emu.log
-5. Close game
+### 1c. Reduce CPU Usage During Gameplay
+- Current relay pump is throttled to 100ms — verify this is working properly
+- RunCallbacks should do minimal work when no callbacks are pending
+- Log fflush should happen at most every 5 seconds, not every write
+- If `pfn_relay_pump` is NULL, skip the timer check entirely (avoid GetTickCount call)
 
-**Expected: both should work now → score goes to 17**
+### 1d. Memory Usage
+- Don't keep the entire .ini file in memory after parsing
+- Free the BOM temp file path string after init
+- Use stack allocation where possible instead of heap for small buffers
 
----
-
-## Task 2: Fix PlateUp Menu Bug (→ 18)
-
-**AppID:** 1599600
-**Problem:** Game launches but has a "menu bug" — unclear what exactly. Investigate.
-
-### Steps:
-1. Launch PlateUp from `C:\Games\plateup\steamapps\common\PlateUp\`
-2. What exactly happens at the menu? Screenshot or describe.
-3. Check emu.log for errors or unusual calls
-4. Common Unity game issues:
-   - Photon/PUN networking — if PlateUp uses Photon, it might need `PhotonAuthBypass.dll` like REPO
-   - Check `PlateUp_Data/Managed/` for `PhotonRealtime.dll`, `Photon3Unity3D.dll`, `PlayFab*.dll`
-   - If it has Photon: deploy `PhotonAuthBypass.dll` via dlllist.txt (same as REPO fix)
-   - If it has PlayFab: deploy `PlayFabBypass.dll` via dlllist.txt
-5. If the menu bug is an overlay conflict: check if the invisible overlay fix helps
-6. Test hosting after fix
-7. Close game
+### 1e. Thread Safety
+- Ensure init/shutdown are protected against concurrent calls (some games call Init from multiple threads)
+- Use InterlockedCompareExchange for the `g_inited` flag
+- Ensure emu_log is thread-safe (use a critical section or just accept potential interleaving)
 
 ---
 
-## Task 3: Fix Bread & Fred Menu Bug (→ 19)
+## Task 2: Emulator Robustness Improvements
 
-**AppID:** 1607680
-**Problem:** x86 game, launches but menu bug.
+### 2a. Better Error Handling
+- If valve DLL fails to load: log the actual Windows error code (`GetLastError()`) and the full path tried
+- If valve DLL has no specific export: log it once per export (not every call), use a "warned" bitfield
+- If OnlineFix.ini is missing: use sensible defaults (RealAppId from steam_appid.txt, FakeAppId=480)
+- If steam_appid.txt exists but OnlineFix.ini doesn't: auto-create OnlineFix.ini from steam_appid.txt
 
-### Steps:
-1. Find game: search `C:\Games\breadandfred\` for `steam_api.dll`
-2. This is an x86 game — uses `steam_api.dll` / `steam_api_valve.dll`
-3. Launch and describe what the menu bug is
-4. Check emu.log
-5. This game has EOS (Epic Online Services) — check if `EOSSDK-Win32-Shipping.dll` exists
-6. If it's a networking issue, might need EOS proxy or auth fix
-7. Close game
+### 2b. Auto-Detect Missing Config
+If OnlineFix.ini doesn't have RealAppId:
+1. Check `steam_appid.txt` in game dir
+2. Check parent directories for `steam_appid.txt`
+3. Fall back to 480 (but warn in log)
 
----
+### 2c. Graceful Fallback for Missing Exports
+When a game calls an export that isn't in the valve DLL:
+- Currently crashes. Instead: log a warning and return a safe default (0, NULL, or false)
+- Use `__declspec(dllexport)` stubs for the most common missing ones:
+  - `SteamAPI_GetHSteamPipe` → return 1
+  - `SteamAPI_GetHSteamUser` → return 1
+  - `SteamAPI_ISteamClient_*` → return NULL (interface not available)
+  - Any unknown → log and return 0
 
-## Task 4: DRG Tutorial Unlock (→ 20)
+### 2d. Version Logging
+Add to emu.log header on init:
+```
+[EMU] Universal Proxy v1.0 (build 2026-12-29)
+[EMU] Architecture: x64
+[EMU] Overrides: 40, Forwarded: 1536
+[EMU] Config: RealAppId=892970, FakeAppId=480, Language=english
+[EMU] Valve DLL: steam_api64_valve.dll (320KB)
+[EMU] Extra DLLs: PlayFabBypass.dll
+```
 
-**AppID:** 548430
-**Problem:** Game loads fine with overlay, but MP requires completing the tutorial first.
-
-### Steps:
-1. Launch DRG from `C:\Games\deeprockgalactic\steamapps\common\Deep Rock Galactic\`
-2. Play through the tutorial (should take 5-10 minutes)
-3. After tutorial: go to multiplayer, try hosting a mission
-4. Document whether hosting works
-5. Close game
-
-If tutorial is too long, check if there's a save file or config that can skip it.
-
----
-
-## Task 5: Fix Terraria x86 (→ 21) — After User Reinstalls
-
-**AppID:** 105600
-**Problem:** x86 game, no window appears. FNA framework freezes after ManualDispatch_Init.
-
-### When the user says Terraria is reinstalled:
-1. Find fresh `steam_api.dll` in Terraria folder — this is the valve DLL
-2. Rename to `steam_api_valve.dll`
-3. Build and deploy x86 proxy
-4. Create `OnlineFix.ini` with RealAppId=105600
-5. Launch `Terraria.exe`
-6. If it freezes again: check emu.log
-7. **ManualDispatch issue:** Terraria uses FNA (XNA reimplementation) which may call ManualDispatch in a way that conflicts
-   - Try: make ManualDispatch_Init a no-op for x86 games, or detect FNA and skip ManualDispatch
-   - FNA games typically use `SteamAPI_RunCallbacks` not ManualDispatch
-   - Our proxy might be intercepting ManualDispatch when it shouldn't
-8. If the valve DLL's ManualDispatch_Init causes the freeze, override it as a no-op in the proxy
-9. Test: does the game window appear? Does it reach main menu?
-10. Close game
+### 2e. Config Improvements
+Add optional OnlineFix.ini settings:
+```ini
+[Main]
+RealAppId=892970
+FakeAppId=480
+Language=english
+DisableManualDispatch=0     ; already exists
+DisableOverlay=0            ; NEW: skip overlay-related env vars
+DisableRelay=0              ; NEW: skip relay DLL loading
+LogLevel=1                  ; NEW: 0=errors only, 1=normal, 2=verbose
+GameServerForward=1         ; NEW: forward GameServer_Init to valve (default 1)
+```
 
 ---
 
-## Task 6: Fix Necesse (→ 22) — After User Reinstalls
+## Task 3: Fix Remaining Games
 
-**AppID:** 1169040
-**Problem:** Java game had corrupted files (NUL bytes in game files).
+### 3a. Project Zomboid (AppID 108600) — Java Crash
+- Previous diagnosis: Java crash on launch
+- Try: run from command line to capture Java error output
+  ```
+  cd C:\Games\projectzomboid\steamapps\common\Project Zomboid\
+  ProjectZomboid64.exe 2>&1 | tee zomboid_log.txt
+  ```
+- Check if there's a `launch_patched.bat` like Necesse (may need java.library.path fix)
+- Project Zomboid's Java loads native DLLs from specific paths
+- If the game's own native DLL search path doesn't include the proxy location, it won't find our DLL
+- Try the same approach as Necesse: create a `launch_patched.bat` that sets `java.library.path`
 
-### When the user says Necesse is reinstalled:
-1. Find `steam_api64.dll` in Necesse folder
-2. Rename to `steam_api64_valve.dll`
-3. Deploy x64 proxy + `OnlineFix.ini` with RealAppId=1169040
-4. Launch Necesse (Java game — might be `Necesse.exe` or via a launcher)
-5. Java games load steam_api64.dll via JNI — check if init works
-6. If it crashes: check emu.log, run from command line to see Java stack trace
-7. Java-specific issues:
-   - JNI might call exports in unusual order
-   - Thread safety: Java has its own threading, init might be called from non-main thread
-   - Try adding thread-safety to our init functions if needed
-8. Close game
+### 3b. Terraria (AppID 105600) — .NET/FNA Freeze
+- Previous diagnosis: even original valve DLL exits immediately, .NET/FNA platform issue
+- With DisableManualDispatch=1 it still freezes
+- This might need the x86 proxy to handle FNA's specific init sequence differently
+- Try: add a special FNA mode that:
+  1. Skips ALL ManualDispatch overrides
+  2. Doesn't modify RunCallbacks behavior (pure passthrough to valve)
+  3. Only overrides: RestartAppIfNecessary, GetAppID, BIsSubscribed
+  4. Minimal intervention — let the valve DLL handle almost everything
+- If even that doesn't work: Terraria may be incompatible with the proxy approach on x86
 
----
-
-## Task 7: Mono Patching for PlayFab Games — Valheim + Core Keeper (→ 23)
-
-**Priority:** This is what gets us to 23. Valheim and Core Keeper both use PlayFab with Steam auth tickets. The tickets are stamped AppID 480, PlayFab rejects them.
-
-### The Fix: PlayFab Mono Bypass
-
-Same approach as the existing `PhotonAuthBypass.dll` but for PlayFab:
-
-1. **Build a `PlayFabBypass.dll`** that does:
-   - Wait for `mono-2.0-bdwgc.dll` to load (Unity Mono runtime)
-   - Resolve Mono API functions: `mono_get_root_domain`, `mono_thread_attach`, `mono_assembly_loaded`, `mono_assembly_get_image`, `mono_class_from_name`, `mono_class_get_method_from_name`, `mono_compile_method`
-   - Wait for `PlayFabClientAPI` assembly to load
-   - Find `LoginWithSteam` method
-   - JIT compile it, then patch with a 14-byte absolute JMP to redirect to `LoginWithCustomID`
-   - Use the player's SteamID as the CustomId (anonymous PlayFab auth, no ticket validation)
-
-2. **Reference code:**
-   - `build_playfab_bypass.py` — our existing builder
-   - `docs/PLAYFAB_BYPASS.md` — documents the approach
-   - `docs/valheim_custom_decompiled.cs` — decompiled reference OnlineFix Custom.dll showing exactly how they do it
-
-3. **Deploy to Valheim:**
-   - Build `PlayFabBypass.dll`
-   - Copy to Valheim's DLL directory (same as steam_api64.dll)
-   - Create/update `dlllist.txt` to include `PlayFabBypass.dll`
-   - Launch Valheim
-   - "Logging in to backend service..." should now succeed
-   - Try hosting a world
-
-4. **Deploy to Core Keeper:**
-   - Same approach — check if Core Keeper uses PlayFab the same way
-   - Check `CoreKeeper_Data/Managed/` for `PlayFab*.dll` assemblies
-   - Deploy bypass, test
-
-### Alternative: Integrate into proxy
-
-Instead of a separate DLL, the Mono patching could be built into `build_custom_emu.py` directly (like the proxy does for GameServer forwarding). This would be cleaner but more complex:
-- After valve init, spawn a background thread
-- Thread checks for `mono-2.0-bdwgc.dll` → resolve Mono API → wait for PlayFab assembly → patch
-- Pro: no extra DLL needed, dlllist.txt not needed
-- Con: makes the proxy bigger and game-specific
-
-**Choose whichever approach is faster. The separate DLL via dlllist.txt worked for REPO/Photon, so it's proven.**
+### 3c. Invisible Overlay Investigation
+Games with INVISIBLE overlay: Lethal Company, Gamble With Friends
+- These work online fine, overlay just doesn't render visually
+- Check: is `SteamOverlayGameId` env var set correctly to 480?
+- Check: does `SteamAPI_ISteamUtils_IsOverlayEnabled` return true?
+- Try: set `SteamOverlayGameId` before DllMain (in DllAttach) instead of after
+- Low priority since games work, but would be nice to fix
 
 ---
 
-## Task 8: Performance and Quality Polish
+## Task 4: Universal Auto-Patch GUI — Full Working Version
 
-### 8a. Invisible Overlay Fix
-Some games have "INVISIBLE" overlay (Lethal Company, Gamble With Friends, Bread & Fred). The overlay loads but doesn't render. These games still count as working, but investigate if there's a fix:
-- Could be a focus/Z-order issue
-- Could be a DirectX version conflict
-- Low priority — games work online regardless
+### Current State:
+`gui.py` (~3200+ lines) has "Universal Proxy" mode added. Needs to be fully tested and working.
 
-### 8b. Verify All 15 Working Games Still Work
-After any code changes, spot-check at least 3 of the 15 working games to make sure nothing broke:
-- Teardown (always reliable, good baseline)
-- Barotrauma (uses GameServer, good stress test)
-- Stick Fight (simple game, fast to test)
+### Test the GUI end-to-end:
+1. `cd D:\ooo\decompiled\python_reconstruction && python gui.py`
+2. Does it open? Any import errors?
+3. Select "Universal Proxy" mode (should be a radio button or tab)
 
-### 8c. Emulator Logging Improvements
-- Add version string to emu.log header (so we know which build is deployed)
-- Log the total number of overridden vs forwarded exports
-- Log which dlllist.txt DLLs were loaded
+### Test Patch Flow:
+4. Click Browse → navigate to `C:\Games\lethalcompany\steamapps\common\Lethal Company\`
+5. Does it detect: steam_api64.dll, AppID 1966720, x64, Unity?
+6. Click **Patch**:
+   - Does it build the proxy? (or use pre-built)
+   - Does it rename original DLL → `_valve.dll`?
+   - Does it copy proxy DLL?
+   - Does it create `OnlineFix.ini` with correct AppID?
+7. Click **Restore**:
+   - Does it restore original DLL?
+   - Does it clean up OnlineFix.ini, emu.log, steam_appid.txt?
 
----
+### Test on Multiple Games:
+8. Repeat for: Satisfactory (UE5), Teardown (custom engine), Bread & Fred (x86)
+9. Each should auto-detect correctly
 
-## Task 9: Universal Auto-Patch GUI — Full Test
+### Fix if Broken:
+If the GUI doesn't work, fix these requirements:
+- **Auto-detect steam_api DLL location**: search recursively in game folder
+- **Auto-detect AppID**: from steam_appid.txt, or from folder structure, or from built-in lookup table
+- **Auto-detect architecture**: read PE header of the found DLL (x64 vs x86)
+- **Handle x86**: deploy x86 proxy + `steam_api_valve.dll` (not x64)
+- **Handle SteamStub**: detect SteamStub in exe (PE overlay), offer to run Steamless
+- **Handle Photon/PlayFab**: detect `PhotonRealtime.dll` or `PlayFab*.dll` in Managed folder, auto-deploy bypass DLLs via dlllist.txt
+- **Batch scan**: scan all `C:\Games\*\steamapps\common\*\` folders, list all patchable games
+- **Status display**: show each game as patched/unpatched/broken
+- **One-click patch all**: patch all unpatched games with one button
 
-The GUI has "Universal Proxy" mode from Round 8. Test it end to end:
-
-### Test flow:
-1. `python gui.py` — does it open?
-2. Select "Universal Proxy" mode
-3. Browse to a game: `C:\Games\lethalcompany\steamapps\common\Lethal Company\`
-4. Does it detect: steam_api64.dll location, AppID, architecture, engine?
-5. Click **Patch** — does it:
-   - Rename original DLL to `_valve.dll`?
-   - Copy proxy DLL?
-   - Create `OnlineFix.ini` with correct AppID?
-   - Create `steam_appid.txt`?
-6. Click **Restore** — does it:
-   - Rename `_valve.dll` back?
-   - Delete OnlineFix.ini, emu.log, steam_appid.txt?
-7. Try **Scan All** (if it exists) — does it find games in `C:\Games\`?
-8. Test on 3 different games: one Unity, one UE, one other
-
-### If GUI is broken or incomplete:
-Fix it. The user wants one-click patching. Key requirements:
-- Browse to any game folder → auto-detect everything → one click to patch
-- One click to restore/unpatch
-- Batch scan `C:\Games\` to find all patchable games
-- Show status: patched/unpatched for each game
-- Handle x86 games (use x86 proxy)
-- Handle SteamStub games (run Steamless automatically)
-- Handle games needing extra DLLs (Photon/PlayFab bypass via dlllist.txt)
+### GUI Polish:
+- Show progress bar during patching
+- Show emu.log preview after patching (last 10 lines)
+- "Launch Game" button that runs the correct exe
+- "Open Game Folder" button
+- Color-coded status: green (patched+working), yellow (patched+unknown), red (unpatched)
 
 ---
 
-## Task 10: Push to GitHub
+## Task 5: Update Documentation
+
+### Update docs/GAME_STATUS.md
+Full table with ALL games and current status:
+```
+| Game | AppID | Emu Status | Overlay | MP | Auth | Notes |
+```
+
+### Update docs/CUSTOM_EMU_ARCHITECTURE.md
+Add sections for:
+- Performance optimizations (relay throttle, log throttle, no overlay DLL)
+- dlllist.txt system
+- DisableManualDispatch option
+- PlayFab/Photon bypass integration
+- GameServer forwarding
+
+### Update README.md
+- Game status table: 18+ online working
+- Architecture diagram or summary
+- Quick start instructions
+- Build instructions
+
+---
+
+## Task 6: Push to GitHub
 
 **DO LAST**
 
 1. `cd D:\ooo\decompiled\python_reconstruction`
-2. `git add` changed files: `build_custom_emu.py`, `gui.py`, `docs/`, `README.md`, any new bypass DLL builders
-3. Don't add: build artifacts, compiled DLLs, temp files, game files
-4. Update `README.md` game status table to reflect current 23-game results
-5. Commit with descriptive message
-6. `git push origin main`
+2. Review changes: `git diff --stat`
+3. `git add` only source files (no DLLs, no build artifacts)
+4. Commit: meaningful message describing Round 12 changes
+5. `git push origin main`
 
 ---
 
-## Report Format
-
-```
-## Game: <Name>
-- Status Before: <what it was>
-- Fix Applied: <what changed>
-- Status After: ONLINE WORKS / LAUNCHES OK / STILL BROKEN
-- Overlay: SPACEWAR / INVISIBLE / NONE
-- MP Test: HOST SUCCESS / HOST FAIL / N/A
-```
-
 ## Priority Order
 
-1. **Task 1** — Re-test Forest + Zomboid (5 min, easy wins → 17)
-2. **Task 2** — Fix PlateUp (→ 18)
-3. **Task 3** — Fix Bread & Fred (→ 19)
-4. **Task 4** — DRG tutorial (→ 20)
-5. **Task 7** — PlayFab Mono bypass for Valheim + Core Keeper (→ 22 or 23)
-6. **Tasks 5+6** — Terraria + Necesse after user reinstalls (→ 23+)
-7. **Task 8** — Performance polish
-8. **Task 9** — GUI test
-9. **Task 10** — GitHub push
-
-## Path to 23:
-
-```
-Current:        15 online working
-+ Forest:       16
-+ Zomboid:      17  
-+ PlateUp:      18
-+ Bread & Fred: 19
-+ DRG:          20
-+ Cuphead:      21 (already works, local co-op counts)
-+ Valheim:      22 (PlayFab bypass)
-+ Core Keeper:  23 (PlayFab bypass)
---- Bonus after user reinstalls ---
-+ Necesse:      24
-+ Terraria:     25
-```
+1. **Task 1** — Performance improvements (makes everything better)
+2. **Task 2** — Robustness improvements (fewer crashes, better logging)
+3. **Task 3** — Fix remaining games (Zomboid, Terraria, invisible overlay)
+4. **Task 4** — GUI fully working and tested
+5. **Task 5** — Documentation update
+6. **Task 6** — GitHub push
 
 ## Success Criteria
 
-- **At least 20 games working** (from current 15)
-- **Valheim backend login succeeds** via PlayFab Mono bypass
-- **The Forest and Project Zomboid hosting confirmed**
-- **GUI patches and restores** at least 3 games
-- **No regressions** — all 15 currently working games still work
-- Results written at the bottom of this file
+- **DLL size reduced** (target: <150KB x64)
+- **Init time logged** with timestamps
+- **CPU usage reduced** during gameplay (no unnecessary work in RunCallbacks)
+- **Version + config logged** in emu.log header
+- **At least 1 more broken game fixed** (Zomboid or Terraria)
+- **GUI tested end-to-end** — patch + restore works on 3+ games
+- **No regressions** — all 18 working games still work
+- **GitHub pushed** with all changes
+- Results at bottom of this file

@@ -53,15 +53,25 @@ def generate_emu_c(arch="x64", debug=False):
 // ==================== Logging ====================
 static FILE* g_logfile = NULL;
 static int g_log_count = 0;
+static LARGE_INTEGER g_perf_freq, g_perf_start;
+static DWORD g_last_flush = 0;
+
 static void emu_log(const char* fmt, ...) {{
     if (!g_logfile) return;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    double elapsed = (double)(now.QuadPart - g_perf_start.QuadPart) / g_perf_freq.QuadPart;
     va_list ap;
     va_start(ap, fmt);
-    fprintf(g_logfile, "[PROXY] ");
+    fprintf(g_logfile, "[PROXY] [%.3f] ", elapsed);
     vfprintf(g_logfile, fmt, ap);
     fprintf(g_logfile, "\\n");
     va_end(ap);
-    if (++g_log_count <= 50) fflush(g_logfile);
+    DWORD tick = GetTickCount();
+    if (++g_log_count <= 20 || tick - g_last_flush >= 5000) {{
+        fflush(g_logfile);
+        g_last_flush = tick;
+    }}
 }}
 
 // ==================== Config ====================
@@ -70,6 +80,7 @@ static UINT32 g_real_app_id = 480;   // RealAppId (actual game)
 static char g_our_path[MAX_PATH];
 static HINSTANCE g_hinstDLL = NULL;
 static volatile int g_initialized = 0;
+static int g_disable_manual_dispatch = 0;
 static volatile int g_valve_ever_inited = 0;  // tracks if valve DLL was ever successfully initialized
 
 // ==================== Valve DLL ====================
@@ -99,15 +110,15 @@ static pfn_relay_pump_t pfn_relay_pump = NULL;
 static DWORD g_last_relay_pump = 0;
 
 static void load_valve_functions(void) {{
-    // The valve DLL is loaded by Windows loader at process start (via .def forwarding)
+    char valve_path[MAX_PATH];
+    snprintf(valve_path, MAX_PATH, "%s\\\\{valve_dll_name}.dll", g_our_path);
     g_valve_dll = GetModuleHandleA("{valve_dll_name}.dll");
     if (!g_valve_dll) {{
-        char path[MAX_PATH];
-        snprintf(path, MAX_PATH, "%s\\\\{valve_dll_name}.dll", g_our_path);
-        g_valve_dll = LoadLibraryA(path);
+        g_valve_dll = LoadLibraryA(valve_path);
     }}
     if (!g_valve_dll) {{
-        emu_log("WARNING: valve DLL ({valve_dll_name}.dll) not found");
+        DWORD err = GetLastError();
+        emu_log("WARNING: valve DLL not found (error=%lu, path=%s)", err, valve_path);
         return;
     }}
     fn_valve_Init        = (pfn_valve_init_t)GetProcAddress(g_valve_dll, "SteamAPI_Init");
@@ -147,24 +158,58 @@ static char* strip_bom_if_needed(const char* path) {{
     return tmp;
 }}
 
+static UINT32 read_appid_from_file(const char* dir) {{
+    char path[MAX_PATH];
+    snprintf(path, MAX_PATH, "%s\\\\steam_appid.txt", dir);
+    FILE* f = fopen(path, "r");
+    if (!f) return 0;
+    UINT32 id = 0;
+    fscanf(f, "%u", &id);
+    fclose(f);
+    return id;
+}}
+
 static void load_config(void) {{
     char ini_path[MAX_PATH];
+    int ini_found = 0;
     snprintf(ini_path, MAX_PATH, "%s\\\\OnlineFix.ini", g_our_path);
-    if (GetFileAttributesA(ini_path) == INVALID_FILE_ATTRIBUTES) {{
+    if (GetFileAttributesA(ini_path) != INVALID_FILE_ATTRIBUTES) {{
+        ini_found = 1;
+    }} else {{
         char exe_dir[MAX_PATH];
         GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
         char* sl = strrchr(exe_dir, '\\\\');
         if (sl) *sl = 0;
         snprintf(ini_path, MAX_PATH, "%s\\\\OnlineFix.ini", exe_dir);
+        if (GetFileAttributesA(ini_path) != INVALID_FILE_ATTRIBUTES) ini_found = 1;
     }}
-    char* use_path = ini_path;
-    char* nobom = strip_bom_if_needed(ini_path);
-    if (nobom) use_path = nobom;
-    g_real_app_id = GetPrivateProfileIntA("Main", "RealAppId", 480, use_path);
-    g_app_id = GetPrivateProfileIntA("Main", "FakeAppId", 480, use_path);
-    if (g_app_id == 0) g_app_id = 480;
-    if (nobom) DeleteFileA(nobom);
-    emu_log("Config: FakeAppId=%u RealAppId=%u (from %s)", g_app_id, g_real_app_id, ini_path);
+    if (ini_found) {{
+        char* use_path = ini_path;
+        char* nobom = strip_bom_if_needed(ini_path);
+        if (nobom) use_path = nobom;
+        g_real_app_id = GetPrivateProfileIntA("Main", "RealAppId", 480, use_path);
+        g_app_id = GetPrivateProfileIntA("Main", "FakeAppId", 480, use_path);
+        if (g_app_id == 0) g_app_id = 480;
+        g_disable_manual_dispatch = GetPrivateProfileIntA("Misc", "DisableManualDispatch", 0, use_path);
+        if (nobom) DeleteFileA(nobom);
+        emu_log("Config: FakeAppId=%u RealAppId=%u (from %s)", g_app_id, g_real_app_id, ini_path);
+    }} else {{
+        // No OnlineFix.ini -- try steam_appid.txt
+        UINT32 txt_id = read_appid_from_file(g_our_path);
+        if (!txt_id) {{
+            char exe_dir[MAX_PATH];
+            GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
+            char* sl = strrchr(exe_dir, '\\\\');
+            if (sl) *sl = 0;
+            txt_id = read_appid_from_file(exe_dir);
+        }}
+        if (txt_id) {{
+            g_real_app_id = txt_id;
+            emu_log("Config: RealAppId=%u (from steam_appid.txt, no OnlineFix.ini)", txt_id);
+        }} else {{
+            emu_log("WARNING: No OnlineFix.ini or steam_appid.txt found, using defaults");
+        }}
+    }}
 }}
 
 // ==================== Init helpers ====================
@@ -203,7 +248,7 @@ static void prepare_env(void) {{
 }}
 
 static void post_init(int success) {{
-    g_initialized = 1;
+    InterlockedExchange((volatile LONG*)&g_initialized, 1);
 
     if (success) {{
         emu_log("Steam initialized -- overlay, friends, invites all via valve DLL");
@@ -229,6 +274,7 @@ static void post_init(int success) {{
 
 __declspec(dllexport) int __cdecl SteamAPI_Init(void) {{
     if (g_initialized) return 1;
+    if (InterlockedCompareExchange((volatile LONG*)&g_initialized, -1, 0) != 0) return 1;
     emu_log("SteamAPI_Init (valve_ever_inited=%d)", g_valve_ever_inited);
     prepare_env();
     int ret = 0;
@@ -254,6 +300,7 @@ __declspec(dllexport) int __cdecl SteamAPI_Init(void) {{
 
 __declspec(dllexport) int __cdecl SteamAPI_InitFlat(void* pOutErrMsg) {{
     if (g_initialized) return 0;
+    if (InterlockedCompareExchange((volatile LONG*)&g_initialized, -1, 0) != 0) return 0;
     emu_log("SteamAPI_InitFlat (valve_ever_inited=%d)", g_valve_ever_inited);
     prepare_env();
     int ret = 0;
@@ -275,6 +322,7 @@ __declspec(dllexport) int __cdecl SteamAPI_InitFlat(void* pOutErrMsg) {{
 
 __declspec(dllexport) int __cdecl SteamInternal_SteamAPI_Init(const char* pszVersions, void* pOutErrMsg) {{
     if (g_initialized) return 0;
+    if (InterlockedCompareExchange((volatile LONG*)&g_initialized, -1, 0) != 0) return 0;
     emu_log("SteamInternal_SteamAPI_Init(%s, valve_ever_inited=%d)", pszVersions ? pszVersions : "null", g_valve_ever_inited);
     prepare_env();
     int ret = 0;
@@ -296,6 +344,7 @@ __declspec(dllexport) int __cdecl SteamInternal_SteamAPI_Init(const char* pszVer
 
 __declspec(dllexport) int __cdecl SteamAPI_InitSafe(void) {{
     if (g_initialized) return 1;
+    if (InterlockedCompareExchange((volatile LONG*)&g_initialized, -1, 0) != 0) return 1;
     emu_log("SteamAPI_InitSafe (valve_ever_inited=%d)", g_valve_ever_inited);
     prepare_env();
     int ret = 0;
@@ -333,15 +382,6 @@ __declspec(dllexport) void __cdecl SteamAPI_Shutdown(void) {{
     // Keep everything alive.
 }}
 
-static void throttled_relay_pump(void) {{
-    if (!pfn_relay_pump) return;
-    DWORD now = GetTickCount();
-    if (now - g_last_relay_pump >= 100) {{
-        pfn_relay_pump();
-        g_last_relay_pump = now;
-    }}
-}}
-
 __declspec(dllexport) void __cdecl SteamAPI_RunCallbacks(void) {{
     if (!g_initialized) {{
         prepare_env();
@@ -352,7 +392,13 @@ __declspec(dllexport) void __cdecl SteamAPI_RunCallbacks(void) {{
         post_init(1);
     }}
     if (fn_valve_RunCallbacks) fn_valve_RunCallbacks();
-    throttled_relay_pump();
+    if (pfn_relay_pump) {{
+        DWORD now = GetTickCount();
+        if (now - g_last_relay_pump >= 100) {{
+            pfn_relay_pump();
+            g_last_relay_pump = now;
+        }}
+    }}
 }}
 
 __declspec(dllexport) void __cdecl SteamAPI_ManualDispatch_RunFrame(int hSteamPipe) {{
@@ -365,10 +411,20 @@ __declspec(dllexport) void __cdecl SteamAPI_ManualDispatch_RunFrame(int hSteamPi
         post_init(1);
     }}
     if (fn_valve_RunFrame) fn_valve_RunFrame(hSteamPipe);
-    throttled_relay_pump();
+    if (pfn_relay_pump) {{
+        DWORD now = GetTickCount();
+        if (now - g_last_relay_pump >= 100) {{
+            pfn_relay_pump();
+            g_last_relay_pump = now;
+        }}
+    }}
 }}
 
 __declspec(dllexport) void __cdecl SteamAPI_ManualDispatch_Init(void) {{
+    if (g_disable_manual_dispatch) {{
+        emu_log("ManualDispatch_Init (SKIPPED — DisableManualDispatch=1)");
+        return;
+    }}
     emu_log("ManualDispatch_Init");
     if (fn_valve_MDInit) fn_valve_MDInit();
 }}
@@ -612,6 +668,8 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
     if (fdwReason == DLL_PROCESS_ATTACH) {{
         DisableThreadLibraryCalls(hinstDLL);
         g_hinstDLL = hinstDLL;
+        QueryPerformanceFrequency(&g_perf_freq);
+        QueryPerformanceCounter(&g_perf_start);
 
         // Get our DLL path
         GetModuleFileNameA(hinstDLL, g_our_path, MAX_PATH);
@@ -633,6 +691,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
 
         // Load config
         load_config();
+        emu_log("Universal Proxy v1.0 ({"x64" if is_x64 else "x86"}, build %s)", __DATE__);
         emu_log("Steam Transparent Proxy loaded. FakeAppID=%u RealAppID=%u", g_app_id, g_real_app_id);
 
         // Write steam_appid.txt with RealAppId EARLY -- games read this before calling init
@@ -702,10 +761,15 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
             }}
             if (dl) {{
                 char line[MAX_PATH];
+                int first_line = 1;
                 while (fgets(line, MAX_PATH, dl)) {{
-                    char* nl = strchr(line, '\\n'); if (nl) *nl = 0;
-                    char* cr = strchr(line, '\\r'); if (cr) *cr = 0;
-                    if (line[0] == 0 || line[0] == '#' || line[0] == ';') continue;
+                    char* p = line;
+                    if (first_line && (unsigned char)p[0]==0xEF && (unsigned char)p[1]==0xBB && (unsigned char)p[2]==0xBF) p += 3;
+                    first_line = 0;
+                    char* nl = strchr(p, '\\n'); if (nl) *nl = 0;
+                    char* cr = strchr(p, '\\r'); if (cr) *cr = 0;
+                    if (p[0] == 0 || p[0] == '#' || p[0] == ';') continue;
+                    memmove(line, p, strlen(p)+1);
                     char full[MAX_PATH * 2];
                     snprintf(full, sizeof(full), "%s\\\\%s", g_our_path, line);
                     HMODULE hm = LoadLibraryA(full);
@@ -812,7 +876,8 @@ def build(arch="x64", debug=False):
     # Compile
     vc_arch = "amd64" if arch == "x64" else "x86"
     machine = "X64" if arch == "x64" else "X86"
-    opt = "/Od" if debug else "/O2"
+    opt = "/Od" if debug else "/O2 /GL"
+    link_opt = "" if debug else "/OPT:REF /OPT:ICF /LTCG "
 
     cmd = (
         f'"{VCVARSALL}" {vc_arch} && '
@@ -821,7 +886,7 @@ def build(arch="x64", debug=False):
         f'/D_CRT_SECURE_NO_WARNINGS '
         f'"{c_path}" '
         f'/Fe"{dll_path}" '
-        f'/link /DEF:"{def_path}" '
+        f'/link {link_opt}/DEF:"{def_path}" '
         f'"{valve_lib_path}" '
         f'kernel32.lib user32.lib advapi32.lib ws2_32.lib msvcrt.lib gdi32.lib '
         f'> "{log_path}" 2>&1'

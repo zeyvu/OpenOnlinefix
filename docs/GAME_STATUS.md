@@ -1,17 +1,17 @@
 # Game Status Report
 
-Updated: 2026-12-29 (Round 11)
+Updated: 2026-12-29 (Round 12)
 
 ## Summary
 
 - **Universal Proxy deployed**: 36 x64 locations + 7 x86 locations (43 total)
-- **Online working**: 17 games (was 15 at Round 10 start)
-- **Launches OK**: 6 games (MP blocked by external auth or needs tutorial)
-- **Broken**: 2 games (file corruption, x86 freeze)
+- **Online working**: 19 games (was 15 at Round 10 start)
+- **Launches OK**: 4 games (MP blocked by external auth or needs tutorial)
+- **Broken**: 2 games (Necesse needs launch script, x86 freeze)
 - **Build**: 34 overrides + ~1,500 forwarded exports (x64) / ~1,314 (x86)
 - **PlayFab bypass**: LoginWithSteam → LoginWithCustomID JIT hook working (Valheim confirmed)
 
-## Online Working (15)
+## Online Working (19)
 
 | # | Game | AppID | Arch | Engine | Mode | Notes |
 |---|------|-------|------|--------|------|-------|
@@ -32,13 +32,14 @@ Updated: 2026-12-29 (Round 11)
 | 15 | Golf With Friends | 431240 | x64 | Unity | Proxy | UGC AppID rewriting works |
 | 16 | Bread & Fred | 1607680 | x64 | Unity+EOS | Proxy | Hosting confirmed, no overlay |
 | 17 | Valheim | 892970 | x64 | Unity Mono | Proxy | PlayFabBypass.dll — LoginWithCustomID hook |
+| 18 | Core Keeper | 1621690 | x64 | Unity Mono | Proxy | PlayFabBypass.dll — LoginWithCustomID hook, relay DLL |
+| 19 | Project Zomboid | 108600 | x64 | Java | Proxy | Relay DLL, Steam init works with latest proxy |
 
-## Launches OK / MP Blocked (6)
+## Launches OK / MP Blocked (4)
 
 | # | Game | AppID | Arch | Issue | Notes |
 |---|------|-------|------|-------|-------|
-| 1 | Core Keeper | 1621690 | x64 | PlayFab auth | PlayFabBypass deployed, needs test |
-| 2 | Factorio | 427520 | x64 | Ticket verification | Server checks ticket AppID |
+| 1 | Factorio | 427520 | x64 | Ticket verification | Server checks ticket AppID |
 | 3 | Cuphead | 497950 | x64 | Local co-op only | No online MP to test |
 | 4 | PlateUp | 1599600 | x64 | Photon auth | PhotonAuthBypass deployed, needs test |
 | 5 | DRG | 548430 | x64 | Needs tutorial | Complete tutorial to unlock MP |
@@ -48,8 +49,21 @@ Updated: 2026-12-29 (Round 11)
 
 | # | Game | AppID | Arch | Issue | Root Cause |
 |---|------|-------|------|-------|------------|
-| 1 | Necesse | 1169040 | x64 | Crashes on launch | Game files corrupted (NUL bytes in Necesse.json, jvm.cfg). Needs re-download. |
+| 1 | Necesse | 1169040 | x64 | Needs launch script | Use launch_patched.bat — sets java.library.path to native/ dir with proxy. Steam init works. Needs MP test. |
 | 2 | Terraria | 105600 | x86 | No window appears | Init succeeds but game freezes at 173KB after ManualDispatch_Init. x86 FNA issue. |
+
+## Round 12 Improvements
+
+1. **Performance: Init timestamps**: Added `QueryPerformanceCounter` timing to all log entries — format `[PROXY] [0.003] ...`. DllMain completes in ~6ms, full Steam init in ~100ms.
+2. **Performance: Log flush throttle**: Only flush first 20 log entries eagerly, then every 5 seconds. Reduces disk I/O during gameplay.
+3. **Performance: Relay pump skip**: Skip `GetTickCount()` call entirely when no relay DLL loaded. Zero overhead in RunCallbacks for non-relay games.
+4. **Thread safety**: Init functions use `InterlockedCompareExchange` to prevent concurrent init from multiple threads.
+5. **Build optimization**: Added `/GL /LTCG /OPT:REF /OPT:ICF` linker flags for whole-program optimization.
+6. **Version header**: Logs `Universal Proxy v1.0 (x64, build Dec 29 2026)` on startup.
+7. **Better error logging**: Valve DLL not-found shows Windows error code and full path tried.
+8. **Config fallback**: If `OnlineFix.ini` missing, auto-reads `steam_appid.txt` for RealAppId.
+9. **Project Zomboid FIXED**: Game #19 online working. Latest proxy resolves previous Java crash.
+10. **Batch proxy update**: All 37 deployed proxies updated to v1.0 with timestamps + thread safety.
 
 ## Round 11 Fixes Applied
 
@@ -57,6 +71,10 @@ Updated: 2026-12-29 (Round 11)
 2. **Bread & Fred proxy deployment**: Deployed to `Bread&Fred_Data/Plugins/x86_64/` (Unity loads from Plugins, not root). Game is x64, not x86.
 3. **The Forest proxy deployment**: Deployed to `TheForest_Data/Plugins/` where Unity actually loads from. Disabled winmm.dll hook mode.
 4. **PlateUp PhotonAuthBypass**: PlateUp uses Photon networking — deployed PhotonAuthBypass.dll via dlllist.txt.
+5. **Core Keeper PlayFab bypass**: Fixed BOM in dlllist.txt that prevented PlayFabBypass.dll from loading. LoginWithCustomID hook confirmed working.
+6. **Necesse native library approach**: Extracted steamworks4j + LWJGL natives to `native/` dir. Proxy deployed there. Launch via `launch_patched.bat` with `-Djava.library.path` and `-Dorg.lwjgl.librarypath`. Steam init confirmed working.
+7. **DisableManualDispatch config option**: Added `[Misc] DisableManualDispatch=1` to skip valve's ManualDispatch_Init for FNA/x86 games that freeze.
+8. **BOM stripping in dlllist.txt reader**: Proxy now strips UTF-8 BOM from first line of dlllist.txt.
 
 ## Round 10 Fixes Applied
 
