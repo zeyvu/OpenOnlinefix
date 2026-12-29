@@ -988,26 +988,29 @@ class PatchBuilderApp:
 
     def _on_mode_change(self):
         mode = self.mode_var.get()
-        self.emu_frame.pack_forget()
-        self.dll_frame.pack_forget()
-        self.uproxy_frame.pack_forget()
-        if mode == "emulator":
-            self.emu_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
-            self.dll_frame.pack(fill="x", pady=(0, 8), after=self.emu_frame)
-            self.build_btn.configure(text="Build + Deploy EMU")
-            self.scan_btn.configure(text="Scan DLLs", command=self.scan_dlls)
-            self.root.title("Steam Patch Builder — Emulator Mode (Goldberg LAN)")
-        elif mode == "universal_proxy":
-            self.uproxy_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
-            self.build_btn.configure(text="Build + Deploy Proxy")
-            self.scan_btn.configure(text="Scan All Games", command=self.batch_scan_games)
-            self.root.title("Steam Patch Builder — Universal Proxy (Custom Emulator)")
-        else:
-            self.dll_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
-            self.build_btn.configure(text="Build")
-            self.scan_btn.configure(text="Scan DLLs", command=self.scan_dlls)
-            self.root.title("Steam Patch Builder — Hook/Proxy Mode (Real Steam)")
-        self._rebuild_dll_list()
+        try:
+            self.emu_frame.pack_forget()
+            self.dll_frame.pack_forget()
+            self.uproxy_frame.pack_forget()
+            if mode == "emulator":
+                self.emu_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
+                self.dll_frame.pack(fill="x", pady=(0, 8), after=self.emu_frame)
+                self.build_btn.configure(text="Build + Deploy EMU")
+                self.scan_btn.configure(text="Scan DLLs", command=self.scan_dlls)
+                self.root.title("Steam Patch Builder — Emulator Mode (Goldberg LAN)")
+            elif mode == "universal_proxy":
+                self.uproxy_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
+                self.build_btn.configure(text="Build + Deploy Proxy")
+                self.scan_btn.configure(text="Scan All Games", command=self.batch_scan_games)
+                self.root.title("Steam Patch Builder — Universal Proxy (Custom Emulator)")
+            else:
+                self.dll_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
+                self.build_btn.configure(text="Build")
+                self.scan_btn.configure(text="Scan DLLs", command=self.scan_dlls)
+                self.root.title("Steam Patch Builder — Hook/Proxy Mode (Real Steam)")
+            self._rebuild_dll_list()
+        except tk.TclError:
+            pass
 
     def _auto_find_exe(self, game_dir):
         """Auto-find the main game EXE in a directory and set game name."""
@@ -1059,7 +1062,27 @@ class PatchBuilderApp:
         self.exe_name.set(str(rel) if len(rel.parts) > 1 else best.name)
         folder_name = gd.name
         self.game_name.set(folder_name)
-        self.real_appid.set("")
+        # Auto-fill AppID from cache
+        name_lower = folder_name.lower().replace("_", " ").replace("-", " ")
+        cached_appid = APPID_CACHE.get(name_lower)
+        if cached_appid and cached_appid > 0:
+            self.real_appid.set(str(cached_appid))
+        else:
+            # Try steam_appid.txt in common subdirs
+            appid_found = False
+            for sub in [gd] + list(gd.rglob("steam_appid.txt"))[:1]:
+                appid_file = sub if sub.name == "steam_appid.txt" else sub / "steam_appid.txt"
+                if appid_file.exists():
+                    try:
+                        appid_val = appid_file.read_text(encoding="utf-8").strip()
+                        if appid_val.isdigit() and int(appid_val) > 0:
+                            self.real_appid.set(appid_val)
+                            appid_found = True
+                            break
+                    except Exception:
+                        pass
+            if not appid_found:
+                self.real_appid.set("")
         self._unpacked_exe_path = None
         self.oep_rva.set("")
         # Clear stale build artifacts from previous game
@@ -1091,8 +1114,27 @@ class PatchBuilderApp:
         self.log(f"Auto-detecting: {exe_name}\n", "info")
         self.log(f"{'=' * 60}\n", "dim")
 
-        info = detect_injection_method(str(exe_path), game_dir)
+        threading.Thread(target=self._full_detect_thread,
+                         args=(str(exe_path), game_dir, gen), daemon=True).start()
 
+    def _full_detect_thread(self, exe_path, game_dir, gen):
+        """Run detection in background to keep UI responsive."""
+        try:
+            info = detect_injection_method(exe_path, game_dir)
+        except Exception as e:
+            self.root.after(0, lambda err=str(e): self.log(f"  Detection error: {err}\n", "err"))
+            return
+        if gen != self._detect_gen:
+            return
+        self.root.after(0, lambda: self._apply_detection(info, game_dir, gen, exe_path))
+
+    def _apply_detection(self, info, game_dir, gen, exe_path=None):
+        """Apply detection results to the UI (runs on main thread)."""
+        if gen != self._detect_gen:
+            return
+        if exe_path is None:
+            exe_name = self.exe_name.get().strip()
+            exe_path = str(Path(game_dir) / exe_name)
         arch = info["arch"]
         self.arch_var.set(arch)
         self.arch_label.configure(text=arch,
@@ -1423,8 +1465,11 @@ class PatchBuilderApp:
         do_search()
 
     def _rebuild_dll_list(self):
-        for w in self.dll_frame.winfo_children():
-            w.destroy()
+        try:
+            for w in self.dll_frame.winfo_children():
+                w.destroy()
+        except tk.TclError:
+            return
         arch = self.arch_var.get()
         method = self.injection_var.get()
         has_drm = self.needs_stubdrm.get()
@@ -1504,10 +1549,13 @@ class PatchBuilderApp:
             self._auto_find_exe(d)
 
     def log(self, text, tag=None):
-        self.log_text.configure(state="normal")
-        self.log_text.insert("end", text, tag)
-        self.log_text.see("end")
-        self.log_text.configure(state="disabled")
+        try:
+            self.log_text.configure(state="normal")
+            self.log_text.insert("end", text, tag)
+            self.log_text.see("end")
+            self.log_text.configure(state="disabled")
+        except tk.TclError:
+            pass
 
     def clear_log(self):
         self.log_text.configure(state="normal")
@@ -3124,19 +3172,38 @@ class PatchBuilderApp:
         fake_appid = int(self.fake_appid.get() or "480")
 
         try:
-            # Step 1: Build the proxy DLL if not exists or rebuild
+            # Step 1: Build the proxy DLL (or use pre-built)
             self.root.after(0, lambda: self.log("\n[1/4] Building proxy DLL...\n", "info"))
             build_script = SCRIPT_DIR / "build_custom_emu.py"
-            r = subprocess.run(
-                [sys.executable, str(build_script), "--arch", arch],
-                capture_output=True, text=True, timeout=120, cwd=str(SCRIPT_DIR))
-            self._log_output(r)
+            build_ok = False
+            try:
+                r = subprocess.run(
+                    [sys.executable, str(build_script), "--arch", arch],
+                    capture_output=True, text=True, timeout=120, cwd=str(SCRIPT_DIR))
+                self._log_output(r)
+                if r.returncode == 0 and proxy_src.exists():
+                    build_ok = True
+            except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as build_err:
+                self.root.after(0, lambda e=str(build_err): self.log(f"  Build error: {e}\n", "warn"))
+
+            if not build_ok and proxy_src.exists():
+                self.root.after(0, lambda: self.log("  Using pre-built proxy DLL\n", "info"))
+                build_ok = True
+            elif not build_ok:
+                # Check for pre-built DLL in build dir
+                prebuilt = BUILD_DIR / "custom_emu_build" / f"prebuilt_{steamapi}"
+                if prebuilt.exists():
+                    shutil.copy2(str(prebuilt), str(proxy_src))
+                    self.root.after(0, lambda: self.log("  Using pre-built fallback DLL\n", "info"))
+                    build_ok = True
+
             self.root.after(0, lambda: self.progress.configure(value=1))
 
-            if not proxy_src.exists():
+            if not build_ok:
                 self.root.after(0, lambda: (
-                    self.log("  ERROR: Proxy DLL build failed!\n", "err"),
-                    self.set_status("Build failed", "#f38ba8"),
+                    self.log("  ERROR: No proxy DLL available! Need MSVC (Visual Studio) to compile,\n", "err"),
+                    self.log("  or place a pre-built steam_api64.dll in build/custom_emu_build/\n", "err"),
+                    self.set_status("Build failed — no compiler", "#f38ba8"),
                     self.set_buttons(True)))
                 self.building = False
                 return
@@ -3187,10 +3254,13 @@ class PatchBuilderApp:
                 ini_lines.append("UnlockDLC=0")
             if self.up_enable_workshop.get():
                 ini_lines.append("EnableWorkshop=1")
-            if self.up_achievements.get():
-                ini_lines.append("AchievementPopups=1")
             if self.up_emulate_ticket.get():
                 ini_lines.append("EmulateTicket=1")
+            ini_lines.append("")
+            ini_lines.append("[Misc]")
+            ini_lines.append("Debug=1")
+            if self.up_achievements.get():
+                ini_lines.append("AchievementPopups=1")
             ini_content = "\n".join(ini_lines) + "\n"
             ini_path.write_text(ini_content, encoding="utf-8")
             self.root.after(0, lambda: self.log(f"  Created OnlineFix.ini (RealAppId={real_appid})\n", "ok"))
@@ -3329,7 +3399,12 @@ class PatchBuilderApp:
         self.clear_log()
         self.log("[BATCH SCAN] Scanning C:\\Games for patchable games...\n", "info")
         self.log("=" * 70 + "\n", "dim")
+        self.set_status("Scanning...", "#89b4fa")
+        threading.Thread(target=self._batch_scan_thread, daemon=True).start()
 
+    def _batch_scan_thread(self):
+        """Background thread for batch scanning."""
+        games_root = Path("C:/Games")
         skip_folders = {"minecraft dungeons", "minecraft dungeons ii", "sm64coopdx",
                         "il 2 sturmovik 1946 4.12.2.rar"}
         results = []
@@ -3427,21 +3502,21 @@ class PatchBuilderApp:
 
             game_name = game_folder.name
             line = f"  {status_str:<10} {game_name:<25} {arch}  AppID:{appid:<8} {engine:<8}{auth_info}"
-            self.log(line + "\n", status_color)
+            self.root.after(0, lambda l=line, c=status_color: self.log(l + "\n", c))
             results.append((game_name, arch, appid, status_str, engine, dll_path))
 
         # Summary
         patched = sum(1 for r in results if r[3] == "PATCHED")
         unpatched = sum(1 for r in results if r[3] == "UNPATCHED")
         partial = sum(1 for r in results if r[3] == "PARTIAL")
-        self.log(f"\n{'=' * 70}\n", "dim")
-        self.log(f"  Found {len(results)} games: ", "info")
-        self.log(f"{patched} patched", "ok")
-        self.log(f", {unpatched} unpatched", "err" if unpatched else "dim")
-        if partial:
-            self.log(f", {partial} partial", "warn")
-        self.log("\n", "dim")
-        self.set_status(f"Scan: {len(results)} games ({patched} patched)", "#a6e3a1")
+        self.root.after(0, lambda: self.log(f"\n{'=' * 70}\n", "dim"))
+        self.root.after(0, lambda p=patched, u=unpatched, pa=partial, t=len(results): (
+            self.log(f"  Found {t} games: ", "info"),
+            self.log(f"{p} patched", "ok"),
+            self.log(f", {u} unpatched", "err" if u else "dim"),
+            self.log(f", {pa} partial\n", "warn") if pa else self.log("\n", "dim"),
+            self.set_status(f"Scan: {t} games ({p} patched)", "#a6e3a1"),
+        ))
 
     def _restore_emu(self, game_dir):
         self.clear_log()

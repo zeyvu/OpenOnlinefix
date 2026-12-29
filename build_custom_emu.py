@@ -338,7 +338,8 @@ static void load_config(void) {{
         g_app_id = GetPrivateProfileIntA("Main", "FakeAppId", 480, use_path);
         if (g_app_id == 0) g_app_id = 480;
         g_disable_manual_dispatch = GetPrivateProfileIntA("Misc", "DisableManualDispatch", 0, use_path);
-        g_achievement_popups = GetPrivateProfileIntA("Main", "AchievementPopups", 0, use_path);
+        g_achievement_popups = GetPrivateProfileIntA("Misc", "AchievementPopups", 0, use_path);
+        if (!g_achievement_popups) g_achievement_popups = GetPrivateProfileIntA("Main", "AchievementPopups", 0, use_path);
         if (nobom) DeleteFileA(nobom);
         emu_log("Config: FakeAppId=%u RealAppId=%u (from %s)", g_app_id, g_real_app_id, ini_path);
     }} else {{
@@ -405,12 +406,14 @@ static void post_init(int success) {{
     }}
 
     // Restore SteamAppId to RealAppId for games that read env var after init
+    // Keep SteamGameId as FakeAppId (480) -- Steam client uses this for overlay injection
     {{
-        char real_str[16];
+        char real_str[16], fake_str[16];
         snprintf(real_str, sizeof(real_str), "%u", g_real_app_id);
+        snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
         SetEnvironmentVariableA("SteamAppId", real_str);
-        SetEnvironmentVariableA("SteamGameId", real_str);
-        emu_log("Env restored: SteamAppId=%u (real), OverlayGameId=%u (Spacewar)", g_real_app_id, g_app_id);
+        SetEnvironmentVariableA("SteamGameId", fake_str);
+        emu_log("Env restored: SteamAppId=%u (real), SteamGameId=%u (Spacewar), OverlayGameId=%u (Spacewar)", g_real_app_id, g_app_id, g_app_id);
     }}
 
     // SteamOverlay DLL NOT loaded -- real Steam overlay handles everything
@@ -555,6 +558,8 @@ __declspec(dllexport) void __cdecl SteamAPI_RunCallbacks(void) {{
     }}
 }}
 
+static int g_runframe_count = 0;
+
 __declspec(dllexport) void __cdecl SteamAPI_ManualDispatch_RunFrame(int hSteamPipe) {{
     if (!g_initialized) {{
         prepare_env();
@@ -564,7 +569,15 @@ __declspec(dllexport) void __cdecl SteamAPI_ManualDispatch_RunFrame(int hSteamPi
         }}
         post_init(1);
     }}
+    g_runframe_count++;
+    if (g_runframe_count <= 3 || g_runframe_count == 10 || g_runframe_count == 100 || g_runframe_count == 500 || g_runframe_count == 1000) {{
+        emu_log("ManualDispatch_RunFrame #%d (pipe=%d)", g_runframe_count, hSteamPipe);
+    }}
+    // Always forward RunFrame to valve -- DisableManualDispatch only skips Init
     if (fn_valve_RunFrame) fn_valve_RunFrame(hSteamPipe);
+    if (g_runframe_count <= 3 || g_runframe_count == 100) {{
+        emu_log("ManualDispatch_RunFrame #%d returned OK", g_runframe_count);
+    }}
     if (pfn_relay_pump) {{
         DWORD now = GetTickCount();
         if (now - g_last_relay_pump >= 100) {{
@@ -576,10 +589,10 @@ __declspec(dllexport) void __cdecl SteamAPI_ManualDispatch_RunFrame(int hSteamPi
 
 __declspec(dllexport) void __cdecl SteamAPI_ManualDispatch_Init(void) {{
     if (g_disable_manual_dispatch) {{
-        emu_log("ManualDispatch_Init (SKIPPED — DisableManualDispatch=1)");
+        emu_log("ManualDispatch_Init (SKIPPED — DisableManualDispatch=1, RunFrame/GetNextCB still forwarded to valve)");
         return;
     }}
-    emu_log("ManualDispatch_Init");
+    emu_log("ManualDispatch_Init (forwarding to valve)");
     if (fn_valve_MDInit) fn_valve_MDInit();
 }}
 
@@ -742,7 +755,14 @@ typedef struct {{
 typedef int (__cdecl *pfn_GetNextCB_t)(int, CallbackMsg_t*);
 static pfn_GetNextCB_t fn_valve_GetNextCB = NULL;
 
+static int g_getnext_count = 0;
+
 __declspec(dllexport) int __cdecl SteamAPI_ManualDispatch_GetNextCallback(int hSteamPipe, CallbackMsg_t* pMsg) {{
+    g_getnext_count++;
+    if (g_getnext_count <= 3) {{
+        emu_log("GetNextCallback #%d (pipe=%d, disabled=%d)", g_getnext_count, hSteamPipe, g_disable_manual_dispatch);
+    }}
+    // DisableManualDispatch only skips Init -- GetNextCallback still forwards to valve
     if (!fn_valve_GetNextCB) {{
         fn_valve_GetNextCB = (pfn_GetNextCB_t)GetProcAddress(g_valve_dll, "SteamAPI_ManualDispatch_GetNextCallback");
     }}
