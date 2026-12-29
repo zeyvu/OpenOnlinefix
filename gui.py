@@ -1,7 +1,8 @@
 """
 OnlineFix Patch Builder - GUI
 Builds and deploys the Steam patch system for games.
-Supports two modes:
+Supports three modes:
+  - Universal Proxy: transparent proxy DLL, forwards to valve DLL (recommended)
   - Hook Mode: hooks real Steam API (needs Steam running)
   - Emulator Mode: full Steam emulation via GBE (no Steam needed, LAN multiplayer)
 Auto-detects game architecture, injection method, DRM, and AppID.
@@ -719,11 +720,18 @@ class PatchBuilderApp:
                                        font=("Segoe UI", 10), command=self._on_mode_change)
         self.hook_rb.pack(side="left", padx=(12, 8))
 
-        self.emu_rb = tk.Radiobutton(mode_frame, text="Emulator Mode (no Steam, LAN)",
+        self.uproxy_rb = tk.Radiobutton(mode_frame, text="Universal Proxy",
+                                        variable=self.mode_var, value="universal_proxy",
+                                        bg="#1e1e2e", fg="#94e2d5", activebackground="#1e1e2e",
+                                        activeforeground="#94e2d5", selectcolor="#313244",
+                                        font=("Segoe UI", 10, "bold"), command=self._on_mode_change)
+        self.uproxy_rb.pack(side="left", padx=(0, 8))
+
+        self.emu_rb = tk.Radiobutton(mode_frame, text="Emulator (LAN)",
                                       variable=self.mode_var, value="emulator",
                                       bg="#1e1e2e", fg="#a6e3a1", activebackground="#1e1e2e",
                                       activeforeground="#a6e3a1", selectcolor="#313244",
-                                      font=("Segoe UI", 10, "bold"), command=self._on_mode_change)
+                                      font=("Segoe UI", 10), command=self._on_mode_change)
         self.emu_rb.pack(side="left", padx=(0, 8))
 
         # === Config Section ===
@@ -953,6 +961,9 @@ class PatchBuilderApp:
             self.dll_frame.pack(fill="x", pady=(0, 8), after=self.emu_frame)
             self.build_btn.configure(text="Build + Deploy EMU")
             self.root.title("Steam Patch Builder — Emulator Mode")
+        elif mode == "universal_proxy":
+            self.build_btn.configure(text="Build + Deploy Proxy")
+            self.root.title("Steam Patch Builder — Universal Proxy")
         else:
             self.dll_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
             self.build_btn.configure(text="Build")
@@ -1853,6 +1864,8 @@ class PatchBuilderApp:
         mode = self.mode_var.get()
         if mode == "emulator":
             self._start_emu_build()
+        elif mode == "universal_proxy":
+            self._start_universal_proxy_build()
         elif self.injection_var.get() == "proxy":
             self._start_proxy_build()
         else:
@@ -2260,6 +2273,9 @@ class PatchBuilderApp:
         mode = self.mode_var.get()
         if mode == "emulator":
             self._start_emu_build()
+            return
+        if mode == "universal_proxy":
+            self._start_universal_proxy_build()
             return
         if self.injection_var.get() == "proxy":
             self._start_proxy_deploy(Path(game_dir))
@@ -2964,6 +2980,8 @@ class PatchBuilderApp:
         mode = self.mode_var.get()
         if mode == "emulator":
             self._restore_emu(game_dir)
+        elif mode == "universal_proxy":
+            self._restore_universal_proxy(game_dir)
         elif self.injection_var.get() == "proxy":
             self._restore_proxy(game_dir)
         else:
@@ -3032,6 +3050,159 @@ class PatchBuilderApp:
                 removed += 1
                 self.log(f"  Removed {f}\n", "warn")
         self.log(f"\nRemoved {removed} files. Game restored.\n", "ok")
+        self.set_status("Restored", "#a6e3a1")
+
+    def _start_universal_proxy_build(self):
+        game_dir = self.game_dir.get().strip()
+        if not game_dir or not Path(game_dir).exists():
+            messagebox.showerror("No Game Dir", "Set the game directory first.")
+            return
+        appid = self.real_appid.get().strip()
+        if not appid or not appid.isdigit() or int(appid) < 1:
+            messagebox.showerror("No AppID", "Enter a valid Real AppID.")
+            return
+
+        self.building = True
+        self.clear_log()
+        self.set_buttons(False)
+        self.progress["value"] = 0
+        self.progress["maximum"] = 4
+        self.set_status("Building universal proxy...", "#94e2d5")
+        self.log(f"[UNIVERSAL PROXY] Building + deploying for {self.game_name.get()}\n", "info")
+        self.log(f"  Game Dir: {game_dir}\n", "dim")
+        self.log(f"  RealAppId: {appid}\n", "dim")
+        self.log("=" * 60 + "\n", "dim")
+        threading.Thread(target=self._universal_proxy_thread, args=(game_dir, int(appid)),
+                         daemon=True).start()
+
+    def _universal_proxy_thread(self, game_dir, real_appid):
+        import shutil, time
+        gd = Path(game_dir)
+        arch = self.arch_var.get()
+        steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+        valve_name = "steam_api64_valve.dll" if arch == "x64" else "steam_api_valve.dll"
+        proxy_src = BUILD_DIR / "custom_emu_build" / steamapi
+        fake_appid = int(self.fake_appid.get() or "480")
+
+        try:
+            # Step 1: Build the proxy DLL if not exists or rebuild
+            self.root.after(0, lambda: self.log("\n[1/4] Building proxy DLL...\n", "info"))
+            build_script = SCRIPT_DIR / "build_custom_emu.py"
+            r = subprocess.run(
+                [sys.executable, str(build_script), "--arch", arch],
+                capture_output=True, text=True, timeout=120, cwd=str(SCRIPT_DIR))
+            self._log_output(r)
+            self.root.after(0, lambda: self.progress.configure(value=1))
+
+            if not proxy_src.exists():
+                self.root.after(0, lambda: (
+                    self.log("  ERROR: Proxy DLL build failed!\n", "err"),
+                    self.set_status("Build failed", "#f38ba8"),
+                    self.set_buttons(True)))
+                self.building = False
+                return
+
+            # Step 2: Find the steam_api DLL in the game directory
+            self.root.after(0, lambda: self.log("\n[2/4] Finding Steam API DLL...\n", "info"))
+            steam_dll_path = None
+            for p in gd.rglob(steamapi):
+                if "valve" in p.name.lower() or "_o." in p.name.lower():
+                    continue
+                steam_dll_path = p
+                break
+            if not steam_dll_path:
+                self.root.after(0, lambda: (
+                    self.log(f"  ERROR: {steamapi} not found in {game_dir}\n", "err"),
+                    self.set_status("No Steam API DLL found", "#f38ba8"),
+                    self.set_buttons(True)))
+                self.building = False
+                return
+
+            deploy_dir = steam_dll_path.parent
+            valve_path = deploy_dir / valve_name
+            self.root.after(0, lambda d=str(deploy_dir): self.log(f"  Found: {d}\n", "ok"))
+            self.root.after(0, lambda: self.progress.configure(value=2))
+
+            # Step 3: Deploy
+            self.root.after(0, lambda: self.log("\n[3/4] Deploying...\n", "info"))
+
+            if not valve_path.exists():
+                shutil.copy2(str(steam_dll_path), str(valve_path))
+                self.root.after(0, lambda: self.log(f"  Backed up {steamapi} -> {valve_name}\n", "ok"))
+
+            shutil.copy2(str(proxy_src), str(steam_dll_path))
+            self.root.after(0, lambda: self.log(f"  Copied proxy DLL as {steamapi}\n", "ok"))
+
+            # Create OnlineFix.ini
+            ini_path = deploy_dir / "OnlineFix.ini"
+            ini_content = f"[Main]\nRealAppId={real_appid}\nFakeAppId={fake_appid}\nLanguage=english\n"
+            ini_path.write_text(ini_content, encoding="utf-8")
+            self.root.after(0, lambda: self.log(f"  Created OnlineFix.ini (RealAppId={real_appid})\n", "ok"))
+            self.root.after(0, lambda: self.progress.configure(value=3))
+
+            # Step 4: Verify
+            self.root.after(0, lambda: self.log("\n[4/4] Verifying...\n", "info"))
+            checks = [
+                (steam_dll_path, "Proxy DLL"),
+                (valve_path, "Valve DLL backup"),
+                (ini_path, "OnlineFix.ini"),
+            ]
+            all_ok = True
+            for p, desc in checks:
+                if p.exists():
+                    sz = p.stat().st_size
+                    self.root.after(0, lambda d=desc, s=sz: self.log(f"  OK: {d} ({s:,} bytes)\n", "ok"))
+                else:
+                    self.root.after(0, lambda d=desc: self.log(f"  MISSING: {d}\n", "err"))
+                    all_ok = False
+            self.root.after(0, lambda: self.progress.configure(value=4))
+
+            if all_ok:
+                self.root.after(0, lambda: (
+                    self.log(f"\nDone! Game patched with universal proxy.\n", "ok"),
+                    self.log(f"Launch the game EXE to test. Shift+Tab for Spacewar overlay.\n", "info"),
+                    self.set_status("Patched!", "#a6e3a1"),
+                    self.set_buttons(True)))
+            else:
+                self.root.after(0, lambda: (
+                    self.log(f"\nDeploy had issues. Check above.\n", "warn"),
+                    self.set_status("Deploy issues", "#f9e2af"),
+                    self.set_buttons(True)))
+
+        except Exception as e:
+            self.root.after(0, lambda err=str(e): (
+                self.log(f"\nError: {err}\n", "err"),
+                self.set_status("Error", "#f38ba8"),
+                self.set_buttons(True)))
+        finally:
+            self.building = False
+
+    def _restore_universal_proxy(self, game_dir):
+        import shutil
+        gd = Path(game_dir)
+        arch = self.arch_var.get()
+        steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+        valve_name = "steam_api64_valve.dll" if arch == "x64" else "steam_api_valve.dll"
+        self.log(f"\n[UNIVERSAL PROXY] Restoring {game_dir}\n", "info")
+
+        restored = False
+        for valve_path in gd.rglob(valve_name):
+            deploy_dir = valve_path.parent
+            main_dll = deploy_dir / steamapi
+            shutil.copy2(str(valve_path), str(main_dll))
+            valve_path.unlink()
+            self.log(f"  Restored {steamapi} from {valve_name} in {deploy_dir}\n", "ok")
+            restored = True
+
+        removed = 0
+        for f in ["OnlineFix.ini", "emu.log", "steam_appid.txt"]:
+            for p in gd.rglob(f):
+                p.unlink()
+                removed += 1
+                self.log(f"  Removed {p.relative_to(gd)}\n", "warn")
+
+        status = "Restored" if restored else f"Removed {removed} files"
+        self.log(f"\n{status}. Game unpatched.\n", "ok")
         self.set_status("Restored", "#a6e3a1")
 
     def _restore_emu(self, game_dir):

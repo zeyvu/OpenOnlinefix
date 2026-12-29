@@ -853,8 +853,12 @@ static void* g_iface_friends = NULL;
 // Forward declarations for vtable wrappers used before their definitions
 #ifdef _WIN64
 static int wrapped_UserHasLicenseForApp(void* self, UINT64 steamID, unsigned int appID);
+static int wrapped_BeginAuthSession(void* self, const void* pAuthTicket, int cbAuthTicket, UINT64 steamID);
+static void wrapped_EndAuthSession(void* self, UINT64 steamID);
 #else
 static int __fastcall wrapped_UserHasLicenseForApp(void* self, void* edx_unused, UINT64 steamID, unsigned int appID);
+static int __fastcall wrapped_BeginAuthSession(void* self, void* edx_unused, const void* pAuthTicket, int cbAuthTicket, UINT64 steamID);
+static void __fastcall wrapped_EndAuthSession(void* self, void* edx_unused, UINT64 steamID);
 #endif
 
 #ifdef _WIN64
@@ -917,9 +921,11 @@ static void* __fastcall wrapped_GetISteamUser(void* self, void* edx, int hUser, 
         DWORD old;
         if (VirtualProtect(vtable, 24 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
             vtable[1] = (void*)vt_User_BLoggedOn;
-            vtable[19] = (void*)wrapped_UserHasLicenseForApp;
+            vtable[12] = (void*)wrapped_BeginAuthSession;
+            vtable[13] = (void*)wrapped_EndAuthSession;
+            vtable[15] = (void*)wrapped_UserHasLicenseForApp;
             VirtualProtect(vtable, 24 * sizeof(void*), old, &old);
-            dlog("ISteamUser vtable patched: BLoggedOn(1), UserHasLicenseForApp(19)");
+            dlog("ISteamUser vtable patched: BLoggedOn(1), BeginAuth(12), EndAuth(13), UserHasLicense(15)");
         }}
         }} __except(EXCEPTION_EXECUTE_HANDLER) {{
             dlog("CRASH in ISteamUser vtable patching! Exception=0x%08X", GetExceptionCode());
@@ -997,9 +1003,11 @@ static int wrapped_BIsSubscribedApp(void* self, unsigned int appID) {{
 static int wrapped_BIsLowViolence(void* self) {{ return 0; }}
 // Slot 3: BIsCybercafe -> false
 static int wrapped_BIsCybercafe(void* self) {{ return 0; }}
-// Slot 4: BIsVACBanned -> false
+// Slot 3: BIsVACBanned -> false
 static int wrapped_BIsVACBanned(void* self) {{ return 0; }}
-// Slot 7: GetAvailableGameLanguages -> "english"
+// Slot 4: GetCurrentGameLanguage -> "english"
+static const char* wrapped_GetCurrentGameLanguage(void* self) {{ return "english"; }}
+// Slot 5: GetAvailableGameLanguages -> "english"
 static const char* wrapped_GetAvailableGameLanguages(void* self) {{ return "english"; }}
 // Slot 10: BIsSubscribedFromFamilySharing -> false
 static int wrapped_BIsSubscribedFromFamilySharing(void* self) {{ return 0; }}
@@ -1009,10 +1017,19 @@ static int wrapped_BIsTimedTrial(void* self, unsigned int* pUnSecondsAllowed, un
     if (pUnSecondsPlayed) *pUnSecondsPlayed = 0;
     return 0;
 }}
-// ISteamUser slot 19: UserHasLicenseForApp -> k_EUserHasLicenseResultHasLicense (0)
+// ISteamUser slot 15: UserHasLicenseForApp -> k_EUserHasLicenseResultHasLicense (0)
 static int wrapped_UserHasLicenseForApp(void* self, UINT64 steamID, unsigned int appID) {{
     dlog("ISteamUser::UserHasLicenseForApp(%llu, %u) -> HasLicense (0)", steamID, appID);
     return 0;
+}}
+// ISteamUser slot 12: BeginAuthSession -> k_EBeginAuthSessionResultOK (0)
+static int wrapped_BeginAuthSession(void* self, const void* pAuthTicket, int cbAuthTicket, UINT64 steamID) {{
+    dlog("ISteamUser::BeginAuthSession(ticket=%p, len=%d, steamID=%llu) -> OK (forced)", pAuthTicket, cbAuthTicket, steamID);
+    return 0;
+}}
+// ISteamUser slot 13: EndAuthSession -> no-op
+static void wrapped_EndAuthSession(void* self, UINT64 steamID) {{
+    dlog("ISteamUser::EndAuthSession(%llu) -> no-op", steamID);
 }}
 static unsigned int wrapped_Utils_GetAppID(void* self) {{
     DWORD id = g_spoof_getappid ? g_fake_appid : g_real_appid;
@@ -1038,6 +1055,7 @@ static int __fastcall wrapped_BIsSubscribedApp(void* self, void* edx_unused, uns
 static int __fastcall wrapped_BIsLowViolence(void* self, void* edx_unused) {{ (void)edx_unused; return 0; }}
 static int __fastcall wrapped_BIsCybercafe(void* self, void* edx_unused) {{ (void)edx_unused; return 0; }}
 static int __fastcall wrapped_BIsVACBanned(void* self, void* edx_unused) {{ (void)edx_unused; return 0; }}
+static const char* __fastcall wrapped_GetCurrentGameLanguage(void* self, void* edx_unused) {{ (void)edx_unused; return "english"; }}
 static const char* __fastcall wrapped_GetAvailableGameLanguages(void* self, void* edx_unused) {{ (void)edx_unused; return "english"; }}
 static int __fastcall wrapped_BIsSubscribedFromFamilySharing(void* self, void* edx_unused) {{ (void)edx_unused; return 0; }}
 static int __fastcall wrapped_BIsTimedTrial(void* self, void* edx_unused, unsigned int* pUnSecondsAllowed, unsigned int* pUnSecondsPlayed) {{
@@ -1050,6 +1068,15 @@ static int __fastcall wrapped_UserHasLicenseForApp(void* self, void* edx_unused,
     (void)edx_unused;
     dlog("ISteamUser::UserHasLicenseForApp(%llu, %u) -> HasLicense (0)", steamID, appID);
     return 0;
+}}
+static int __fastcall wrapped_BeginAuthSession(void* self, void* edx_unused, const void* pAuthTicket, int cbAuthTicket, UINT64 steamID) {{
+    (void)edx_unused;
+    dlog("ISteamUser::BeginAuthSession(ticket=%p, len=%d, steamID=%llu) -> OK (forced)", pAuthTicket, cbAuthTicket, steamID);
+    return 0;
+}}
+static void __fastcall wrapped_EndAuthSession(void* self, void* edx_unused, UINT64 steamID) {{
+    (void)edx_unused;
+    dlog("ISteamUser::EndAuthSession(%llu) -> no-op", steamID);
 }}
 static unsigned int __fastcall wrapped_Utils_GetAppID(void* self, void* edx_unused) {{
     (void)edx_unused;
@@ -1070,15 +1097,17 @@ static void* __fastcall wrapped_GetISteamApps(void* self, void* edx_unused, int 
             g_real_BIsSubscribed = vtable[0];
             g_real_BIsSubscribedApp = vtable[6];
             vtable[0] = (void*)wrapped_BIsSubscribed;
-            vtable[2] = (void*)wrapped_BIsLowViolence;
-            vtable[3] = (void*)wrapped_BIsCybercafe;
-            vtable[4] = (void*)wrapped_BIsVACBanned;
+            vtable[1] = (void*)wrapped_BIsLowViolence;
+            vtable[2] = (void*)wrapped_BIsCybercafe;
+            vtable[3] = (void*)wrapped_BIsVACBanned;
+            vtable[4] = (void*)wrapped_GetCurrentGameLanguage;
+            vtable[5] = (void*)wrapped_GetAvailableGameLanguages;
             vtable[6] = (void*)wrapped_BIsSubscribedApp;
-            vtable[7] = (void*)wrapped_GetAvailableGameLanguages;
+            vtable[7] = (void*)wrapped_BIsSubscribedApp;
             vtable[10] = (void*)wrapped_BIsSubscribedFromFamilySharing;
             vtable[12] = (void*)wrapped_BIsTimedTrial;
             VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
-            dlog("ISteamApps vtable patched: slots 0,2,3,4,6,7,10,12");
+            dlog("ISteamApps vtable patched: slots 0-7,10,12");
         }}
     }}
     return apps;
@@ -2051,6 +2080,15 @@ static int hooked_BIsSubscribedApp(void* iface, unsigned int appID) {{
     return 1;
 }}
 
+static int hooked_flat_BeginAuthSession(void* iface, const void* pAuthTicket, int cbAuthTicket, UINT64 steamID) {{
+    dlog("FLAT BeginAuthSession(ticket=%p, len=%d, steamID=%llu) -> OK (forced)", pAuthTicket, cbAuthTicket, steamID);
+    return 0;
+}}
+
+static void hooked_flat_EndAuthSession(void* iface, UINT64 steamID) {{
+    dlog("FLAT EndAuthSession(%llu) -> no-op", steamID);
+}}
+
 static void try_fetch_persona_name(void) {{
     if (!g_real_sc) return;
     typedef void* (*CI_t)(const char*, int*);
@@ -2768,7 +2806,25 @@ static int __cdecl hooked_ManualDispatch_GetNextCallback(INT32 hSteamPipe, Callb
         ihook(g_mdgn_func, hooked_ManualDispatch_GetNextCallback, g_mdgn_orig, &g_mdgn_func);
         LeaveCriticalSection(&g_hook_cs);
     }}
-    if (r) return r;
+    if (r) {{
+        // Intercept ValidateAuthTicketResponse_t (callback 143) — force OK
+        if (pCallbackMsg->m_iCallback == 143 && pCallbackMsg->m_cubParam >= 20) {{
+            INT32* pResponse = (INT32*)(pCallbackMsg->m_pubParam + 8);
+            if (*pResponse != 0) {{
+                dlog("ValidateAuthTicketResponse: forcing %d -> OK (0)", *pResponse);
+                *pResponse = 0;
+            }}
+        }}
+        // Also intercept GSValidateAuthTicketResponse (callback 207 = gameserver version)
+        if (pCallbackMsg->m_iCallback == 207 && pCallbackMsg->m_cubParam >= 20) {{
+            INT32* pResponse = (INT32*)(pCallbackMsg->m_pubParam + 8);
+            if (*pResponse != 0) {{
+                dlog("GSValidateAuthTicketResponse: forcing %d -> OK (0)", *pResponse);
+                *pResponse = 0;
+            }}
+        }}
+        return r;
+    }}
     // Real queue empty - inject pending regular callbacks first
     mm_init();
     EnterCriticalSection(&g_mm_cs);
@@ -2881,6 +2937,8 @@ static BYTE* g_init_trampoline = NULL; // non-NULL when using 5-byte short hook
 static BYTE g_sint_orig[HOOK_SIZE]; static BYTE* g_sint_func = NULL;
 static BYTE* g_sint_trampoline = NULL;
 static BYTE g_isr_orig[HOOK_SIZE]; static BYTE* g_isr_func = NULL;
+static BYTE g_bauth_orig[HOOK_SIZE]; static BYTE* g_bauth_func = NULL;
+static BYTE g_eauth_orig[HOOK_SIZE]; static BYTE* g_eauth_func = NULL;
 static volatile LONG g_skip_gpa_redirect = 0;
 static int __cdecl hooked_SteamAPI_Init(void);
 static int __cdecl hooked_SteamInternal_Init(const char* versions, void* errMsg);
@@ -3041,6 +3099,10 @@ static void hook_steam_api(HMODULE steam_api) {{
                 }}
                 rfn = (BYTE*)GetProcAddress(real_api, "SteamInternal_SteamAPI_Init");
                 if (rfn) rh += try_hook_any(rfn, hooked_SteamInternal_Init, g_sint_orig, &g_sint_func, "SteamInternal_Init (real)");
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_ISteamUser_BeginAuthSession");
+                if (rfn) rh += try_hook_any(rfn, hooked_flat_BeginAuthSession, g_bauth_orig, &g_bauth_func, "BeginAuthSession (real)");
+                rfn = (BYTE*)GetProcAddress(real_api, "SteamAPI_ISteamUser_EndAuthSession");
+                if (rfn) rh += try_hook_any(rfn, hooked_flat_EndAuthSession, g_eauth_orig, &g_eauth_func, "EndAuthSession (real)");
                 dlog("Proxy mode: %d additional hooks on real DLL (%s) at %p", rh, real_name, real_api);
             }} else if (!real_api) {{
                 dlog("WARNING: real DLL " STEAMAPI_DLL_BASE "_o.dll not found for proxy hooks");
@@ -3584,15 +3646,17 @@ static void post_steam_init(void) {{
                             if (!g_real_BIsSubscribed) g_real_BIsSubscribed = vtable[0];
                             if (!g_real_BIsSubscribedApp) g_real_BIsSubscribedApp = vtable[6];
                             vtable[0] = (void*)wrapped_BIsSubscribed;
-                            vtable[2] = (void*)wrapped_BIsLowViolence;
-                            vtable[3] = (void*)wrapped_BIsCybercafe;
-                            vtable[4] = (void*)wrapped_BIsVACBanned;
+                            vtable[1] = (void*)wrapped_BIsLowViolence;
+                            vtable[2] = (void*)wrapped_BIsCybercafe;
+                            vtable[3] = (void*)wrapped_BIsVACBanned;
+                            vtable[4] = (void*)wrapped_GetCurrentGameLanguage;
+                            vtable[5] = (void*)wrapped_GetAvailableGameLanguages;
                             vtable[6] = (void*)wrapped_BIsSubscribedApp;
-                            vtable[7] = (void*)wrapped_GetAvailableGameLanguages;
+                            vtable[7] = (void*)wrapped_BIsSubscribedApp;
                             vtable[10] = (void*)wrapped_BIsSubscribedFromFamilySharing;
                             vtable[12] = (void*)wrapped_BIsTimedTrial;
                             VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
-                            dlog("ISteamApps vtable patched directly: slots 0,2,3,4,6,7,10,12");
+                            dlog("ISteamApps vtable patched directly: slots 0-7,10,12");
                         }}
                         break;
                     }}
@@ -3617,6 +3681,33 @@ static void post_steam_init(void) {{
                             vtable[9] = (void*)wrapped_Utils_GetAppID;
                             VirtualProtect(vtable, 64 * sizeof(void*), old, &old);
                             dlog("ISteamUtils vtable patched directly: GetAppID -> %u", g_spoof_getappid ? g_fake_appid : g_real_appid);
+                        }}
+                        break;
+                    }}
+                }}
+            }}
+            // Patch ISteamUser vtable for auth bypass
+            const char* user_acc[] = {{
+                "SteamAPI_SteamUser_v023", "SteamAPI_SteamUser_v022",
+                "SteamAPI_SteamUser_v021", "SteamAPI_SteamUser_v020",
+                "SteamUser", NULL
+            }};
+            for (int i = 0; user_acc[i]; i++) {{
+                typedef void* (__cdecl *acc_t)(void);
+                acc_t fn = (acc_t)GetProcAddress(sapi, user_acc[i]);
+                if (fn) {{
+                    void* user = fn();
+                    if (user) {{
+                        dlog("Got ISteamUser via %s = %p", user_acc[i], user);
+                        void** vtable = *(void***)user;
+                        DWORD old;
+                        if (VirtualProtect(vtable, 24 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) {{
+                            vtable[1] = (void*)wrapped_BIsSubscribed;  // BLoggedOn -> true (reuses bool wrapper)
+                            vtable[12] = (void*)wrapped_BeginAuthSession;
+                            vtable[13] = (void*)wrapped_EndAuthSession;
+                            vtable[15] = (void*)wrapped_UserHasLicenseForApp;
+                            VirtualProtect(vtable, 24 * sizeof(void*), old, &old);
+                            dlog("ISteamUser vtable patched directly: BLoggedOn(1), BeginAuth(12), EndAuth(13), UserHasLicense(15)");
                         }}
                         break;
                     }}
@@ -3749,11 +3840,13 @@ static int __cdecl hooked_SteamAPI_Init(void) {{
                                 if (!g_real_BIsSubscribed) g_real_BIsSubscribed = vtable[0];
                                 if (!g_real_BIsSubscribedApp) g_real_BIsSubscribedApp = vtable[6];
                                 vtable[0] = (void*)wrapped_BIsSubscribed;
-                                vtable[2] = (void*)wrapped_BIsLowViolence;
-                                vtable[3] = (void*)wrapped_BIsCybercafe;
-                                vtable[4] = (void*)wrapped_BIsVACBanned;
+                                vtable[1] = (void*)wrapped_BIsLowViolence;
+                                vtable[2] = (void*)wrapped_BIsCybercafe;
+                                vtable[3] = (void*)wrapped_BIsVACBanned;
+                                vtable[4] = (void*)wrapped_GetCurrentGameLanguage;
+                                vtable[5] = (void*)wrapped_GetAvailableGameLanguages;
                                 vtable[6] = (void*)wrapped_BIsSubscribedApp;
-                                vtable[7] = (void*)wrapped_GetAvailableGameLanguages;
+                                vtable[7] = (void*)wrapped_BIsSubscribedApp;
                                 vtable[10] = (void*)wrapped_BIsSubscribedFromFamilySharing;
                                 vtable[12] = (void*)wrapped_BIsTimedTrial;
                                 VirtualProtect(vtable, 64 * sizeof(void*), old2, &old2);
@@ -3828,11 +3921,13 @@ static int __cdecl hooked_SteamInternal_Init(const char* versions, void* errMsg)
                                 if (!g_real_BIsSubscribed) g_real_BIsSubscribed = vtable[0];
                                 if (!g_real_BIsSubscribedApp) g_real_BIsSubscribedApp = vtable[6];
                                 vtable[0] = (void*)wrapped_BIsSubscribed;
-                                vtable[2] = (void*)wrapped_BIsLowViolence;
-                                vtable[3] = (void*)wrapped_BIsCybercafe;
-                                vtable[4] = (void*)wrapped_BIsVACBanned;
+                                vtable[1] = (void*)wrapped_BIsLowViolence;
+                                vtable[2] = (void*)wrapped_BIsCybercafe;
+                                vtable[3] = (void*)wrapped_BIsVACBanned;
+                                vtable[4] = (void*)wrapped_GetCurrentGameLanguage;
+                                vtable[5] = (void*)wrapped_GetAvailableGameLanguages;
                                 vtable[6] = (void*)wrapped_BIsSubscribedApp;
-                                vtable[7] = (void*)wrapped_GetAvailableGameLanguages;
+                                vtable[7] = (void*)wrapped_BIsSubscribedApp;
                                 vtable[10] = (void*)wrapped_BIsSubscribedFromFamilySharing;
                                 vtable[12] = (void*)wrapped_BIsTimedTrial;
                                 VirtualProtect(vtable, 64 * sizeof(void*), old2, &old2);
@@ -3933,6 +4028,20 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE hModule, LPCSTR lpProcName) {{
         if (strcmp(lpProcName, "SteamAPI_ISteamApps_BIsSubscribedApp") == 0) {{
             vlog("GPA REDIRECT: ISteamApps_BIsSubscribedApp -> always true");
             return (FARPROC)(void*)hooked_BIsSubscribedApp;
+        }}
+
+        // === Flat API auth redirects ===
+        if (strcmp(lpProcName, "SteamAPI_ISteamUser_BeginAuthSession") == 0) {{
+            vlog("GPA REDIRECT: ISteamUser_BeginAuthSession -> always OK");
+            return (FARPROC)(void*)hooked_flat_BeginAuthSession;
+        }}
+        if (strcmp(lpProcName, "SteamAPI_ISteamUser_EndAuthSession") == 0) {{
+            vlog("GPA REDIRECT: ISteamUser_EndAuthSession -> no-op");
+            return (FARPROC)(void*)hooked_flat_EndAuthSession;
+        }}
+        if (strcmp(lpProcName, "SteamAPI_ISteamUser_UserHasLicenseForApp") == 0) {{
+            vlog("GPA REDIRECT: ISteamUser_UserHasLicenseForApp -> HasLicense");
+            return (FARPROC)(void*)hooked_BLoggedOn;
         }}
 
         // === Flat API matchmaking redirects ===

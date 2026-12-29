@@ -1,45 +1,79 @@
 # Game Status Report
 
-Updated: 2026-12-23
+Updated: 2026-12-29 (Round 10)
 
 ## Summary
 
-- **Verified working**: 13 games (all on new proxy-mode-default build)
-- **Needs investigation**: 2 games (Moon Sweepers, Terraria)
-- **Build**: OnlineFix64.dll 251,904B (proxy-mode-default, safe GPA redirects)
+- **Universal Proxy deployed**: 36 x64 locations + 7 x86 locations (43 total)
+- **Online working**: 15 games
+- **Launches OK**: 7 games (MP blocked by external auth or needs tutorial)
+- **Broken**: 2 games (file corruption, x86 freeze)
+- **Build**: 34 overrides + ~1,500 forwarded exports (x64) / ~1,314 (x86)
 
-## Verified Working (13 games)
+## Online Working (15)
 
-All tested by user: game launches, Shift+Tab overlay works, can host/join.
+| # | Game | AppID | Arch | Engine | Mode | Notes |
+|---|------|-------|------|--------|------|-------|
+| 1 | Lethal Company | 1966720 | x64 | Unity | Proxy | ManualDispatch, overlay works |
+| 2 | Stardew Valley | 413150 | x64 | MonoGame | Proxy | Init returns -255 but works |
+| 3 | Gamble With Friends | 2793440 | x64 | Unity | Proxy | Overlay + invites confirmed |
+| 4 | Teardown | 1167630 | x64 | Custom | Proxy | Use teardown.exe.unpacked.exe |
+| 5 | Stick Fight | 674940 | x64 | Unity | Proxy | |
+| 6 | Dome Keeper | 1637320 | x64 | Godot | Proxy | |
+| 7 | RV There Yet | 2817990 | x64 | UE5 | Proxy | |
+| 8 | Satisfactory | 526870 | x64 | UE5 | Proxy | |
+| 9 | Barotrauma | 602960 | x64 | Custom | Proxy | UGC queries working |
+| 10 | REPO | 3241660 | x64 | Unity | Proxy | PhotonAuthBypass.dll via dlllist.txt |
+| 11 | Risk of Rain 2 | 632360 | x64 | Unity | Proxy | Shutdown no-op fix |
+| 12 | Ravenswatch | 2071280 | x64 | Custom | Proxy | Use Ravenswatch.exe.unpacked.exe (SteamStub) |
+| 13 | Defilade | 2529180 | x64 | Godot | Proxy | Export union expanded to 1536 |
+| 14 | Moon Sweepers | 5335510 | x64 | Unity | Proxy | valve_ever_inited fix |
+| 15 | Golf With Friends | 431240 | x64 | Unity | Proxy | UGC AppID rewriting works |
 
-| # | Game | Engine | Arch | Mode | MP Status |
-|---|------|--------|------|------|-----------|
-| 1 | Lethal Company | Unity Mono | x64 | Proxy | 2-player confirmed |
-| 2 | Stardew Valley | .NET 6 | x64 | Proxy | 2-player confirmed |
-| 3 | Gamble With Friends | Unity | x64 | Proxy | 2-player confirmed |
-| 4 | Necesse | Java | x64 | Proxy | 2-player confirmed |
-| 5 | Teardown | Custom | x64 | Proxy | Lobby works |
-| 6 | The Forest | Unity Mono | x64 | Proxy | Lobby works |
-| 7 | Valheim | Unity Mono | x64 | Proxy | Lobby works |
-| 8 | R.E.P.O | Unity Mono | x64 | Proxy | Lobby works |
-| 9 | Project Zomboid | Java | x64 | Proxy | Lobby works |
-| 10 | Stick Fight | Unity | x64 | Proxy | Lobby works |
-| 11 | Bread & Fred | Unity | x64 | Proxy | Lobby works |
-| 12 | Cuphead | Unity | x64 | Proxy | Lobby works |
-| 13 | Deep Rock Galactic | UE4 | x64 | Proxy | Lobby works |
+## Launches OK / MP Blocked (7)
 
-## Needs Investigation (2 games)
+| # | Game | AppID | Arch | Issue | Notes |
+|---|------|-------|------|-------|-------|
+| 1 | Valheim | 892970 | x64 | PlayFab rejects Spacewar ticket | "Ticket for other app" |
+| 2 | Core Keeper | 1621690 | x64 | PlayFab auth | Server-side validation |
+| 3 | Factorio | 427520 | x64 | Ticket verification | Server checks ticket AppID |
+| 4 | Bread & Fred | 1607680 | x86 | Menu bug | Launches but MP menu broken |
+| 5 | Cuphead | 497950 | x64 | Local co-op only | No online MP to test |
+| 6 | PlateUp | 1599600 | x64 | Menu bug | Launches but MP menu broken |
+| 7 | DRG | 548430 | x64 | Needs tutorial | Complete tutorial to unlock MP |
 
-| # | Game | Arch | Issue |
-|---|------|------|-------|
-| 14 | Moon Sweepers | x64 | New build crashes in hook mode, proxy mode fails ownership check. Works with legacy 250,368B hook-mode build only. |
-| 15 | Terraria | x86 | Pure .NET exe (only imports mscoree.dll), winmm injection impossible. Proxy steam_api.dll loads but game window never appears. |
+## Broken (2)
 
-## Technical Notes
+| # | Game | AppID | Arch | Issue | Root Cause |
+|---|------|-------|------|-------|------------|
+| 1 | Necesse | 1169040 | x64 | Crashes on launch | Game files corrupted (NUL bytes in Necesse.json, jvm.cfg). Needs re-download. |
+| 2 | Terraria | 105600 | x86 | No window appears | Init succeeds but game freezes at 173KB after ManualDispatch_Init. x86 FNA issue. |
 
-- All 13 working games use proxy mode (8 callback hooks + GPA redirects)
-- Proxy mode detects real Valve steam_api by SizeOfImage and export count
-- BIsSubscribed/BLoggedOn/GetAppID intercepted via GetProcAddress redirect (not inline hooks)
-- Flat API inline hooks removed — they corrupt adjacent thunks (only 16 bytes between exports)
-- Moon Sweepers needs inline hooks on BIsSubscribed because Steamworks.NET caches P/Invoke pointers before GPA redirect activates
-- Terraria needs a different injection strategy — exe doesn't import any DLL we can proxy
+## Hook Mode Games (Working, not custom emu)
+
+| Game | Mode | Notes |
+|------|------|-------|
+| The Forest | winmm.dll hook | GameServer forwarding, hook mode works |
+| Defilade | Proxy + hook | Both proxy and hook mode work |
+
+## Round 10 Fixes Applied
+
+1. **SteamAPI_Shutdown → no-op**: Games that call Init→Shutdown→Init (RoR2, Moon Sweepers) would fail because valve DLL state was inconsistent. Shutdown now preserves all state.
+2. **g_valve_ever_inited tracking**: Prevents double-initialization of valve DLL after Shutdown/re-Init cycles.
+3. **Export union expanded**: Collected 1,536 x64 exports from 36 valve DLLs (up from 1,489). Fixed Defilade missing export crash.
+4. **PhotonAuthBypass.dll deployment**: REPO loads PhotonAuthBypass.dll via dlllist.txt to skip Photon Steam auth.
+5. **SteamStub bypass**: Ravenswatch uses unpacked exe to bypass .bind section DRM check.
+6. **Config fixes**: Fixed steam_appid.txt for multiple games, cleaned up stale dlllist.txt files.
+7. **Performance**: SteamOverlay DLL no longer loaded by default, relay pump throttled to 100ms, log fflush throttled.
+
+## Auth Categories
+
+### P2P Games (Local validation — FIXED)
+BeginAuthSession override forces OK, ManualDispatch callback 143/207 intercepted.
+- Barotrauma, Lethal Company, DRG, Core Keeper, Golf With Friends, Stardew Valley, etc.
+
+### Server-Validated Games (UNFIXABLE client-side)
+Server checks ticket AppID against Steam Web API — tickets stamped with 480 get rejected.
+- **Valheim**: PlayFab returns "Ticket for other app"
+- **Core Keeper**: PlayFab auth
+- **Factorio**: Server-side ticket verification
