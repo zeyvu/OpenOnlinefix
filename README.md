@@ -2,7 +2,7 @@
 
 Open-source Steam patch tool for enabling online multiplayer on games. Reverse-engineered from the OnlineFix patch system and rebuilt from scratch.
 
-**22 games confirmed online working** — overlay, friends, invites all via real Steam.
+**22 games confirmed online working** — overlay, friends, invites all via real Steam. 40+ games tested total.
 
 ## Three Patch Modes
 
@@ -60,49 +60,88 @@ In Universal Proxy mode, click **Scan All Games** to scan every game in `C:\Game
 - Detects architecture, engine, AppID
 - Identifies Photon/PlayFab games needing bypass DLLs
 
-## Game Status (22 Online Working)
+## Game Status
 
 All patching is **fully automatic** — the tool detects injection method, architecture, engine, DRM, and third-party auth by scanning game files.
 
-### Online Working (22)
+### Online Working (22) — Overlay + Lobby Confirmed
 
-| # | Game | AppID | Arch | Engine | Notes |
-|---|------|-------|------|--------|-------|
-| 1 | Lethal Company | 1966720 | x64 | Unity | ManualDispatch, overlay works |
-| 2 | Stardew Valley | 413150 | x64 | MonoGame | |
-| 3 | Gamble With Friends | 2793440 | x64 | Unity | Overlay + invites confirmed |
-| 4 | Teardown | 1167630 | x64 | Custom | SteamStub DRM bypass |
-| 5 | Stick Fight | 674940 | x64 | Unity | |
-| 6 | Dome Keeper | 1637320 | x64 | Godot | |
-| 7 | RV There Yet | 2817990 | x64 | UE5 | |
-| 8 | Satisfactory | 526870 | x64 | UE5 | |
-| 9 | Barotrauma | 602960 | x64 | Custom | UGC queries working |
-| 10 | REPO | 3241660 | x64 | Unity | Photon auth bypass |
-| 11 | Risk of Rain 2 | 632360 | x64 | Unity | |
-| 12 | Ravenswatch | 2071280 | x64 | Custom | SteamStub DRM bypass |
-| 13 | Defilade | 2529180 | x64 | Godot | |
-| 14 | Moon Sweepers | 5335510 | x64 | Unity | |
-| 15 | Golf With Friends | 431240 | x64 | Unity | UGC AppID rewriting |
-| 16 | Bread & Fred | 1607680 | x64 | Unity+EOS | |
-| 17 | Valheim | 892970 | x64 | Unity Mono | PlayFab bypass |
-| 18 | Core Keeper | 1621690 | x64 | Unity Mono | PlayFab bypass |
-| 19 | Project Zomboid | 108600 | x64 | Java | |
-| 20 | Necesse | 1169040 | x64 | Java/LWJGL | JAR-patched steamworks4j |
-| 21 | Deep Rock Galactic | 548430 | x64 | UE4 | |
-| 22 | Portal 2 | 620 | x86 | Source | x86 proxy in bin/ |
+| # | Game | Arch | Engine | Patch Mode | Notes |
+|---|------|------|--------|------------|-------|
+| 1 | Lethal Company | x64 | Unity | Hook | ManualDispatch, overlay works |
+| 2 | Stardew Valley | x64 | MonoGame | Hook | |
+| 3 | Gamble With Friends | x64 | Unity | Hook | Overlay + invites confirmed |
+| 4 | Teardown | x64 | Custom | Hook | SteamStub DRM bypass |
+| 5 | Stick Fight | x64 | Unity | Proxy | Old steam_api |
+| 6 | Dome Keeper | x64 | Godot | Hook | |
+| 7 | RV There Yet | x64 | UE5 | Hook (version.dll) | EOS |
+| 8 | Satisfactory | x64 | UE5 | Hook (version.dll) | EOS |
+| 9 | Barotrauma | x64 | Custom | Hook | UGC queries working |
+| 10 | REPO | x64 | Unity Mono | Hook | Photon auth bypass |
+| 11 | Risk of Rain 2 | x64 | Unity Mono | Proxy | EOS |
+| 12 | Ravenswatch | x64 | Custom | Hook | SteamStub DRM bypass, EOS |
+| 13 | Defilade | x64 | Godot 4.7 | Hook | |
+| 14 | Moon Sweepers | x64 | Unity | Hook | |
+| 15 | Golf With Friends | x64 | Unity | Hook | UGC AppID rewriting |
+| 16 | Bread & Fred | x86 | Unity+EOS | Proxy | Old steam_api |
+| 17 | Valheim | x64 | Unity Mono | Hook | PlayFab bypass |
+| 18 | Core Keeper | x64 | Unity Mono | Hook | PlayFab bypass |
+| 19 | Project Zomboid | x64 | Java | Proxy | |
+| 20 | Necesse | x64 | Java/LWJGL | Hook | JAR-patched steamworks4j |
+| 21 | Deep Rock Galactic | x64 | UE4 | Hook | DisableLLHooks=1 |
+| 22 | Portal 2 | x86 | Source | Proxy | x86 proxy in bin/ |
 
-### Launches OK / MP Needs Test (11)
+### Lobby Works / MP Not Tested with 2 Players (8)
 
-Palworld, Overcooked, Rivals of Aether 2, Gang Beasts, Human Fall Flat, Moving Out 2, Noita, Ultimate Chicken Horse, Cuphead, The Forest, Factorio
+Overlay and lobby creation work, but we haven't tested actual 2-player multiplayer yet.
 
-### Broken (4)
+| Game | Arch | Engine | Patch Mode | Notes |
+|------|------|--------|------------|-------|
+| PlateUp | x64 | Unity Mono | Hook | |
+| Bodycam | x64 | UE5 | Hook | EOS proxy, EAC bypass |
+| Cuphead | x64 | Custom | Proxy | Old steam_api |
+| Rivals of Aether | x64 | GameMaker | Proxy | Online versus |
+| Gang Beasts | x64 | Unity | Proxy | Online brawler |
+| Killing Floor 2 | x64 | UE3 | Hook | Online co-op |
+| Ultimate Chicken Horse | x64 | Unity | Proxy | Online party |
+| Hearts of Iron IV | x64 | Paradox Clausewitz | Hook | Grand strategy MP |
 
-| Game | Issue |
-|------|-------|
-| Terraria | x86 FNA, freezes after Steam init |
-| Raft | SteamStub + Unity, freezes during init |
-| Payday 2 | Diesel engine stalls after Steam init |
-| Phasmophobia | IL2CPP + Photon, can't hook without Mono |
+### Not Tested / Old Patches (3)
+
+| Game | Arch | Notes |
+|------|------|-------|
+| Factorio | x64 | Old patch, never launched |
+| Meccha Chameleon | x64 | Old patch, empty log |
+| Terraria | x86 | XNA, freezes after 11s of Steam init — ManualDispatch works but game hangs |
+
+### Broken / Needs Fix (5)
+
+| Game | Arch | Issue |
+|------|------|-------|
+| The Forest | x64 | Unity Mono — no Shift+Tab overlay, can't host a match |
+| Raft | x64 | Unity — PlayFab server-side auth rejects Spacewar tickets, no overlay |
+| Payday 2 | x64 | Diesel engine — stalls at 144MB after successful Steam init |
+| Phasmophobia | x64 | Unity IL2CPP — cloud auth rejects Spacewar token, can't hook without Mono |
+| Palworld | x64 | UE5 GDK — single player works, MP blocked by EOS server-side token validation |
+
+### Broken / Old Patches (5)
+
+Games that broke with old hook/proxy patches and haven't been retested with our emulator.
+
+| Game | Arch | Issue |
+|------|------|-------|
+| Castle Crashers | x86 | SteamStub DRM exits before SteamAPI_Init is reached |
+| Overcooked | x86 | Old CSteamworks P/Invoke path, hooks never trigger |
+| Human Fall Flat | x86 | Crashes during ISteamMatchmaking vtable patching |
+| Moving Out 2 | x64 | Game exits without ever calling SteamAPI_Init |
+| Noita | x86 | Doesn't open with patch applied |
+
+### Can't Work / Server-Side Blocked (2)
+
+| Game | Arch | Issue |
+|------|------|-------|
+| Rust | x64 | Unity IL2CPP + EAC — Facepunch API rejects Spacewar tickets (401). Not possible |
+| PEAK | x64 | GDK game — original OnlineFix is for MS Store version (GDK/Xbox auth), not Steam |
 
 ## Project Structure
 
