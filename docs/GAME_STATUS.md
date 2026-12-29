@@ -1,14 +1,17 @@
 # Game Status Report
 
-Updated: 2026-12-29 (Round 13)
+Updated: 2026-12-29 (Round 14)
 
 ## Summary
 
-- **Universal Proxy deployed**: 38 x64 locations + 7 x86 locations (45 total)
-- **Online working**: 22 games (confirmed in Rounds 10-14, incl. Portal 2)
-- **Launches OK**: 11 games (8 new in Round 13, PlateUp removed)
-- **Broken**: 4 games (Raft, Payday 2, Phasmophobia, Terraria)
-- **Build**: 34 overrides + ~1,500 forwarded exports (x64) / ~1,314 (x86)
+- **Online working**: 22 games (overlay + lobby confirmed)
+- **Lobby works / MP not tested**: 8 games (overlay works, need 2-player test)
+- **Not tested / old patches**: 3 games
+- **Broken / needs fix**: 5 games (The Forest, Raft, Payday 2, Phasmophobia, Palworld)
+- **Broken / old patches**: 5 games (Castle Crashers, Overcooked, Human Fall Flat, Moving Out 2, Noita)
+- **Server-side blocked**: 2 games (Rust, PEAK)
+- **Total tested**: 45 games
+- **Build**: 38 overrides + ~1,500 forwarded exports (x64) / ~1,078 (x86)
 - **PlayFab bypass**: LoginWithSteam → LoginWithCustomID JIT hook working (Valheim confirmed)
 
 ## Online Working (22)
@@ -38,30 +41,57 @@ Updated: 2026-12-29 (Round 13)
 | 21 | Deep Rock Galactic | 548430 | x64 | UE4 | Proxy | Shift+Tab overlay, invites via Spacewar confirmed |
 | 22 | Portal 2 | 620 | x86 | Source | Proxy | x86 proxy deployed to bin/ — Source engine loads from there |
 
-## Launches OK / MP Needs Test (11)
+## Lobby Works / MP Not Tested with 2 Players (8)
 
-| # | Game | AppID | Arch | Engine | Init | Notes |
-|---|------|-------|------|--------|------|-------|
-| 1 | Factorio | 427520 | x64 | Custom | OK | Server checks ticket AppID — MP blocked |
-| 2 | Cuphead | 497950 | x64 | Unity | OK | Local co-op only |
-| 3 | The Forest | 242760 | x64 | Unity | InitSafe->1 | Old SDK, no overlay, no MP — may need hook mode |
-| 4 | Palworld | 1623730 | x64 | UE5 | Init->1 | Steamless required (SteamStub), 1 GB+ |
-| 5 | Overcooked | 448510 | x86 | Unity | InitSafe->1 | x86 proxy, loads from root |
-| 6 | Rivals of Aether 2 | 2217000 | x86 | GameMaker | InitSafe->1 | x86, Steamworks.gml, 581 MB |
-| 7 | Gang Beasts | 467530 | x64 | Unity | Init->1 | ManualDispatch, 1.35 GB |
-| 8 | Human Fall Flat | 477160 | x86 | Unity Mono | Init->0 | Valve init fails but game runs, 1.3 GB |
-| 9 | Moving Out 2 | 1693980 | x64 | Unity | Init->1 | ManualDispatch, 662 MB |
-| 10 | Noita | 881100 | x86 | Custom | Init->1 | Single player only, 256 MB |
-| 11 | Ultimate Chicken Horse | 386940 | x64 | Unity | Init->1 | ManualDispatch, 680 MB |
+Overlay and lobby creation work, but we haven't tested actual 2-player multiplayer yet.
 
-## Broken (4)
+| # | Game | Arch | Engine | Patch Mode | Notes |
+|---|------|------|--------|------------|-------|
+| 1 | PlateUp | x64 | Unity Mono | Hook | Photon auth bypass deployed |
+| 2 | Bodycam | x64 | UE5 | Hook | EOS proxy, EAC bypass |
+| 3 | Cuphead | x64 | Custom | Proxy | Old steam_api |
+| 4 | Rivals of Aether | x64 | GameMaker | Proxy | Online versus |
+| 5 | Gang Beasts | x64 | Unity | Proxy | Online brawler, ManualDispatch |
+| 6 | Killing Floor 2 | x64 | UE3 | Hook | Online co-op |
+| 7 | Ultimate Chicken Horse | x64 | Unity | Proxy | Online party, ManualDispatch |
+| 8 | Hearts of Iron IV | x64 | Paradox Clausewitz | Hook | Grand strategy MP |
 
-| # | Game | AppID | Arch | Issue | Root Cause |
-|---|------|-------|------|-------|------------|
-| 1 | Terraria | 105600 | x86 | Frozen after init | x86 FNA + GameNetworkingSockets, freeze during GNS init |
-| 2 | Raft | 648800 | x64 | Frozen at 21 MB | SteamStub unpacked but Unity freezes during init |
-| 3 | Payday 2 | 218620 | x64 | Stuck at 144 MB | Steam init OK but Diesel engine stalls, never reaches menu |
-| 4 | Phasmophobia | 739630 | x64 | Crash after init | IL2CPP, Photon auth — can't JIT hook without Mono |
+## Not Tested / Old Patches (3)
+
+| # | Game | Arch | Notes |
+|---|------|------|-------|
+| 1 | Factorio | x64 | Old patch, never launched |
+| 2 | Meccha Chameleon | x64 | Old patch, empty log |
+| 3 | Terraria | x86 | XNA, ManualDispatch works but game freezes after 11s |
+
+## Broken / Needs Fix (5)
+
+| # | Game | Arch | Issue | Root Cause |
+|---|------|------|-------|------------|
+| 1 | The Forest | x64 | No overlay, can't host | Unity Mono, old SDK — no Shift+Tab overlay, no multiplayer |
+| 2 | Raft | x64 | No overlay, no online | PlayFab server-side auth rejects Spacewar tickets, CancelAuthTicket loop |
+| 3 | Payday 2 | x64 | Stuck at 144 MB | Steam init OK but Diesel engine stalls, never reaches menu |
+| 4 | Phasmophobia | x64 | Crash after init | IL2CPP + Unity Cloud auth rejects Spacewar token, can't hook without Mono |
+| 5 | Palworld | x64 | SP works, MP blocked | UE5 GDK — EOS server-side token validation blocks multiplayer |
+
+## Broken / Old Patches (5)
+
+Games that broke with old hook/proxy patches and haven't been retested with our emulator.
+
+| # | Game | Arch | Issue |
+|---|------|------|-------|
+| 1 | Castle Crashers | x86 | SteamStub DRM exits before SteamAPI_Init is reached |
+| 2 | Overcooked | x86 | Old CSteamworks P/Invoke path, hooks never trigger |
+| 3 | Human Fall Flat | x86 | Crashes during ISteamMatchmaking vtable patching |
+| 4 | Moving Out 2 | x64 | Game exits without ever calling SteamAPI_Init |
+| 5 | Noita | x86 | Doesn't open with patch applied |
+
+## Server-Side Blocked (2)
+
+| # | Game | Arch | Issue |
+|---|------|------|-------|
+| 1 | Rust | x64 | Unity IL2CPP + EAC — Facepunch API rejects Spacewar tickets (401). Not possible |
+| 2 | PEAK | x64 | GDK game — original OnlineFix is for MS Store version (GDK/Xbox auth), not Steam |
 
 ## Round 13 — 12 New Games Tested
 
