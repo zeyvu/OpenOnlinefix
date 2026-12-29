@@ -91,57 +91,57 @@ All patching is **fully automatic** — the tool detects injection method, archi
 | 21 | Deep Rock Galactic | x64 | UE4 |
 | 22 | Portal 2 | x86 | Source |
 
-### Lobby Works / MP Not Tested with 2 Players (8)
+### Emulator Deployed, Steam Init OK — Needs Testing (9)
 
-Overlay and lobby creation work, but we haven't tested actual 2-player multiplayer yet.
+Proxy is deployed and Steam init succeeds, but we haven't launched and checked if overlay/lobby/online actually works.
 
 | Game | Arch | Engine |
 |------|------|--------|
-| PlateUp | x64 | Unity Mono |
-| Bodycam | x64 | UE5 |
 | Cuphead | x64 | Custom |
-| Rivals of Aether | x64 | GameMaker |
+| Rivals of Aether 2 | x86 | GameMaker |
 | Gang Beasts | x64 | Unity |
-| Killing Floor 2 | x64 | UE3 |
 | Ultimate Chicken Horse | x64 | Unity |
-| Hearts of Iron IV | x64 | Paradox Clausewitz |
+| Moving Out 2 | x64 | Unity |
+| Overcooked | x86 | Unity |
+| Noita | x86 | Custom |
+| Factorio | x64 | Custom |
+| Meccha Chameleon | x64 | UE5 |
 
-### Not Tested / Old Patches (3)
-
-| Game | Arch | Notes |
-|------|------|-------|
-| Factorio | x64 | Never launched |
-| Meccha Chameleon | x64 | Empty log |
-| Terraria | x86 | Freezes after Steam init, game hangs |
-
-### Broken / Needs Fix (5)
+### Broken (7)
 
 | Game | Arch | Issue |
 |------|------|-------|
+| Terraria | x86 | XNA — Steam init OK, game freezes after 11s |
 | The Forest | x64 | Unity Mono — no Shift+Tab overlay, can't host a match |
-| Raft | x64 | Unity — PlayFab server-side auth rejects Spacewar tickets, no overlay |
-| Payday 2 | x64 | Diesel engine — stalls at 144MB after successful Steam init |
+| Raft | x64 | Unity — PlayFab server rejects Spacewar tickets, no overlay |
+| Payday 2 | x64 | Diesel engine — stalls at 144MB after Steam init |
 | Phasmophobia | x64 | Unity IL2CPP — cloud auth rejects Spacewar token, can't hook without Mono |
-| Palworld | x64 | UE5 GDK — single player works, MP blocked by EOS server-side token validation |
-
-### Broken / Old Patches (5)
-
-Games that broke with old hook/proxy patches and haven't been retested with our emulator.
-
-| Game | Arch | Issue |
-|------|------|-------|
+| Palworld | x64 | UE5 GDK — single player works, MP blocked by EOS server-side |
 | Castle Crashers | x86 | SteamStub DRM exits before SteamAPI_Init is reached |
-| Overcooked | x86 | Old CSteamworks P/Invoke path, hooks never trigger |
-| Human Fall Flat | x86 | Crashes during ISteamMatchmaking vtable patching |
-| Moving Out 2 | x64 | Game exits without ever calling SteamAPI_Init |
-| Noita | x86 | Doesn't open with patch applied |
+| Human Fall Flat | x86 | Crashes during init |
 
-### Can't Work / Server-Side Blocked (2)
+### Not Deployed — No Emulator Proxy (6)
 
-| Game | Arch | Issue |
-|------|------|-------|
-| Rust | x64 | Unity IL2CPP + EAC — Facepunch API rejects Spacewar tickets (401). Not possible |
-| PEAK | x64 | GDK game — original OnlineFix is for MS Store version (GDK/Xbox auth), not Steam |
+Games installed in C:\Games but our emulator proxy hasn't been deployed yet.
+
+| Game | Arch | Engine |
+|------|------|--------|
+| Bodycam | x64 | UE5 |
+| PlateUp | x64 | Unity Mono |
+| Hearts of Iron IV | x64 | Paradox Clausewitz |
+| PEAK | x64 | GDK |
+| Rust | x64 | Unity IL2CPP |
+| Killing Floor 2 | — | Not installed |
+
+### Server-Side Blocked (3)
+
+Even with our emulator working, these games reject Spacewar auth tickets on their backend servers.
+
+| Game | Issue |
+|------|-------|
+| Rust | Facepunch API rejects Spacewar tickets (401) |
+| PEAK | GDK game — OnlineFix was for MS Store version, not Steam |
+| Palworld | EOS server-side token validation blocks multiplayer |
 
 ## Project Structure
 
