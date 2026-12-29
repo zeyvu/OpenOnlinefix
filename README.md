@@ -2,7 +2,7 @@
 
 Open-source Steam patch tool for enabling online multiplayer on games. Reverse-engineered from the OnlineFix patch system and rebuilt from scratch.
 
-**22 games confirmed online working** — overlay, friends, invites all via real Steam. 40+ games tested total.
+**25 games confirmed online working** — overlay, friends, invites all via real Steam. 45+ games tested total.
 
 ## Three Patch Modes
 
@@ -64,7 +64,7 @@ In Universal Proxy mode, click **Scan All Games** to scan every game in `C:\Game
 
 All patching is **fully automatic** — the tool detects injection method, architecture, engine, DRM, and third-party auth by scanning game files.
 
-### Online Working (22) — Overlay + Lobby Confirmed
+### Online Working (25) — Overlay + Lobby Confirmed
 
 | # | Game | Arch | Engine |
 |---|------|------|--------|
@@ -90,50 +90,44 @@ All patching is **fully automatic** — the tool detects injection method, archi
 | 20 | Necesse | x64 | Java/LWJGL |
 | 21 | Deep Rock Galactic | x64 | UE4 |
 | 22 | Portal 2 | x86 | Source |
+| 23 | Rivals of Aether 2 | x86 | GameMaker |
+| 24 | Noita | x86 | Custom |
+| 25 | Factorio | x64 | Custom |
 
-### Emulator Deployed, Steam Init OK — Needs Testing (9)
+### Lobby Works / MP Not Tested (3)
 
-Proxy is deployed and Steam init succeeds, but we haven't launched and checked if overlay/lobby/online actually works.
+Proxy deployed and overlay works, but multiplayer not tested with another player yet.
 
 | Game | Arch | Engine |
 |------|------|--------|
-| Cuphead | x64 | Custom |
-| Rivals of Aether 2 | x86 | GameMaker |
-| Gang Beasts | x64 | Unity |
-| Ultimate Chicken Horse | x64 | Unity |
-| Moving Out 2 | x64 | Unity |
-| Overcooked | x86 | Unity |
-| Noita | x86 | Custom |
-| Factorio | x64 | Custom |
-| Meccha Chameleon | x64 | UE5 |
+| PlateUp | x64 | Unity Mono |
+| Bodycam | x64 | UE5 |
+| Hearts of Iron IV | x64 | Paradox Clausewitz |
 
-### Broken (7)
+### Broken (10)
 
 | Game | Arch | Issue |
 |------|------|-------|
+| Cuphead | x64 | Valve init fails (SteamAPI_InitSafe -> 0), no overlay |
+| Ultimate Chicken Horse | x64 | Steam init OK but no Shift+Tab or online features |
+| Meccha Chameleon | x64 | UE5 delay-load crash — 449 missing exports in valve DLL |
 | Terraria | x86 | XNA — Steam init OK, game freezes after 11s |
 | The Forest | x64 | Unity Mono — no Shift+Tab overlay, can't host a match |
 | Raft | x64 | Unity — PlayFab server rejects Spacewar tickets, no overlay |
 | Payday 2 | x64 | Diesel engine — stalls at 144MB after Steam init |
-| Phasmophobia | x64 | Unity IL2CPP — cloud auth rejects Spacewar token, can't hook without Mono |
-| Palworld | x64 | UE5 GDK — single player works, MP blocked by EOS server-side |
+| Phasmophobia | x64 | Unity IL2CPP — cloud auth rejects Spacewar token |
 | Castle Crashers | x86 | SteamStub DRM exits before SteamAPI_Init is reached |
 | Human Fall Flat | x86 | Crashes during init |
 
-### Not Deployed — No Emulator Proxy (6)
+### Broken — Old Patches (3)
 
-Games installed in C:\Games but our emulator proxy hasn't been deployed yet.
-
-| Game | Arch | Engine |
-|------|------|--------|
-| Bodycam | x64 | UE5 |
-| PlateUp | x64 | Unity Mono |
-| Hearts of Iron IV | x64 | Paradox Clausewitz |
-| PEAK | x64 | GDK |
-| Rust | x64 | Unity IL2CPP |
+| Game | Arch | Issue |
+|------|------|-------|
+| Overcooked | x86 | Valve init fails, no overlay |
+| Moving Out 2 | x64 | Needs Team17 server connection |
 | Killing Floor 2 | — | Not installed |
 
-### Server-Side Blocked (3)
+### Server-Side Blocked (4)
 
 Even with our emulator working, these games reject Spacewar auth tickets on their backend servers.
 
@@ -142,6 +136,7 @@ Even with our emulator working, these games reject Spacewar auth tickets on thei
 | Rust | Facepunch API rejects Spacewar tickets (401) |
 | PEAK | GDK game — OnlineFix was for MS Store version, not Steam |
 | Palworld | EOS server-side token validation blocks multiplayer |
+| Moving Out 2 | Team17 server authentication required |
 
 ## Project Structure
 
