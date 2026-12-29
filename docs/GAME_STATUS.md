@@ -1,14 +1,15 @@
 # Game Status Report
 
-Updated: 2026-12-29 (Round 10)
+Updated: 2026-12-29 (Round 11)
 
 ## Summary
 
 - **Universal Proxy deployed**: 36 x64 locations + 7 x86 locations (43 total)
-- **Online working**: 15 games
-- **Launches OK**: 7 games (MP blocked by external auth or needs tutorial)
+- **Online working**: 17 games (was 15 at Round 10 start)
+- **Launches OK**: 6 games (MP blocked by external auth or needs tutorial)
 - **Broken**: 2 games (file corruption, x86 freeze)
 - **Build**: 34 overrides + ~1,500 forwarded exports (x64) / ~1,314 (x86)
+- **PlayFab bypass**: LoginWithSteam → LoginWithCustomID JIT hook working (Valheim confirmed)
 
 ## Online Working (15)
 
@@ -29,18 +30,19 @@ Updated: 2026-12-29 (Round 10)
 | 13 | Defilade | 2529180 | x64 | Godot | Proxy | Export union expanded to 1536 |
 | 14 | Moon Sweepers | 5335510 | x64 | Unity | Proxy | valve_ever_inited fix |
 | 15 | Golf With Friends | 431240 | x64 | Unity | Proxy | UGC AppID rewriting works |
+| 16 | Bread & Fred | 1607680 | x64 | Unity+EOS | Proxy | Hosting confirmed, no overlay |
+| 17 | Valheim | 892970 | x64 | Unity Mono | Proxy | PlayFabBypass.dll — LoginWithCustomID hook |
 
-## Launches OK / MP Blocked (7)
+## Launches OK / MP Blocked (6)
 
 | # | Game | AppID | Arch | Issue | Notes |
 |---|------|-------|------|-------|-------|
-| 1 | Valheim | 892970 | x64 | PlayFab rejects Spacewar ticket | "Ticket for other app" |
-| 2 | Core Keeper | 1621690 | x64 | PlayFab auth | Server-side validation |
-| 3 | Factorio | 427520 | x64 | Ticket verification | Server checks ticket AppID |
-| 4 | Bread & Fred | 1607680 | x86 | Menu bug | Launches but MP menu broken |
-| 5 | Cuphead | 497950 | x64 | Local co-op only | No online MP to test |
-| 6 | PlateUp | 1599600 | x64 | Menu bug | Launches but MP menu broken |
-| 7 | DRG | 548430 | x64 | Needs tutorial | Complete tutorial to unlock MP |
+| 1 | Core Keeper | 1621690 | x64 | PlayFab auth | PlayFabBypass deployed, needs test |
+| 2 | Factorio | 427520 | x64 | Ticket verification | Server checks ticket AppID |
+| 3 | Cuphead | 497950 | x64 | Local co-op only | No online MP to test |
+| 4 | PlateUp | 1599600 | x64 | Photon auth | PhotonAuthBypass deployed, needs test |
+| 5 | DRG | 548430 | x64 | Needs tutorial | Complete tutorial to unlock MP |
+| 6 | The Forest | 242760 | x64 | No overlay | Steam init succeeds, needs MP test |
 
 ## Broken (2)
 
@@ -49,12 +51,12 @@ Updated: 2026-12-29 (Round 10)
 | 1 | Necesse | 1169040 | x64 | Crashes on launch | Game files corrupted (NUL bytes in Necesse.json, jvm.cfg). Needs re-download. |
 | 2 | Terraria | 105600 | x86 | No window appears | Init succeeds but game freezes at 173KB after ManualDispatch_Init. x86 FNA issue. |
 
-## Hook Mode Games (Working, not custom emu)
+## Round 11 Fixes Applied
 
-| Game | Mode | Notes |
-|------|------|-------|
-| The Forest | winmm.dll hook | GameServer forwarding, hook mode works |
-| Defilade | Proxy + hook | Both proxy and hook mode work |
+1. **PlayFabBypass.dll**: JIT hook redirects LoginWithSteam → LoginWithCustomID using Mono embedding API. Finds assemblies via `mono_assembly_foreach` with exact name match. Uses `mono_object_new` + `mono_field_set_value` for proper object construction including Nullable<bool> handling.
+2. **Bread & Fred proxy deployment**: Deployed to `Bread&Fred_Data/Plugins/x86_64/` (Unity loads from Plugins, not root). Game is x64, not x86.
+3. **The Forest proxy deployment**: Deployed to `TheForest_Data/Plugins/` where Unity actually loads from. Disabled winmm.dll hook mode.
+4. **PlateUp PhotonAuthBypass**: PlateUp uses Photon networking — deployed PhotonAuthBypass.dll via dlllist.txt.
 
 ## Round 10 Fixes Applied
 
@@ -70,10 +72,13 @@ Updated: 2026-12-29 (Round 10)
 
 ### P2P Games (Local validation — FIXED)
 BeginAuthSession override forces OK, ManualDispatch callback 143/207 intercepted.
-- Barotrauma, Lethal Company, DRG, Core Keeper, Golf With Friends, Stardew Valley, etc.
+- Barotrauma, Lethal Company, DRG, Golf With Friends, Stardew Valley, etc.
+
+### PlayFab Games (LoginWithCustomID bypass — FIXED)
+PlayFabBypass.dll hooks LoginWithSteam via Mono JIT, redirects to LoginWithCustomID with machine-unique CustomId.
+- **Valheim**: WORKING — PlayFab login succeeds, entity ID assigned
+- **Core Keeper**: PlayFabBypass deployed, needs test
 
 ### Server-Validated Games (UNFIXABLE client-side)
 Server checks ticket AppID against Steam Web API — tickets stamped with 480 get rejected.
-- **Valheim**: PlayFab returns "Ticket for other app"
-- **Core Keeper**: PlayFab auth
 - **Factorio**: Server-side ticket verification

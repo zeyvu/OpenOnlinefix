@@ -36,11 +36,16 @@ static MonoDomain  (*mono_get_root_domain)(void);
 static void        (*mono_thread_attach)(MonoDomain);
 static MonoAssembly* (*mono_domain_assembly_open)(MonoDomain, const char*);
 static MonoImage*  (*mono_assembly_get_image)(MonoAssembly);
+static const char* (*mono_image_get_name)(MonoImage);
+static void        (*mono_assembly_foreach)(void (*func)(MonoAssembly*, void*), void*);
 static MonoClass*  (*mono_class_from_name)(MonoImage, const char*, const char*);
 static MonoMethod* (*mono_class_get_method_from_name)(MonoClass, const char*, int);
 static void*       (*mono_compile_method)(MonoMethod);
 static MonoString* (*mono_string_new)(MonoDomain, const char*);
 static MonoObject* (*mono_runtime_invoke)(MonoMethod, void*, void**, MonoObject**);
+static MonoObject* (*mono_object_new)(MonoDomain, MonoClass);
+static void*       (*mono_class_get_field_from_name)(MonoClass, const char*);
+static void        (*mono_field_set_value)(MonoObject*, void*, void*);
 static void*       (*mono_domain_get)(void);
 
 static FILE* g_log = NULL;
@@ -68,6 +73,25 @@ static void dlog(const char* fmt, ...) {
     fprintf(g_log, "\n");
     fflush(g_log);
     va_end(ap);
+}
+
+typedef struct {
+    const char* target_name;
+    MonoImage* found_image;
+} PlayFabSearchCtx;
+
+static void pf_assembly_search_cb(MonoAssembly* assembly, void* user_data) {
+    PlayFabSearchCtx* ctx = (PlayFabSearchCtx*)user_data;
+    MonoImage* image;
+    const char* name;
+    if (ctx->found_image) return;
+    image = (MonoImage*)mono_assembly_get_image(assembly);
+    if (!image) return;
+    name = mono_image_get_name(image);
+    if (name && strcmp(name, ctx->target_name) == 0) {
+        ctx->found_image = image;
+        dlog("Found assembly: %s", name);
+    }
 }
 
 static int load_mono(void) {
@@ -102,11 +126,16 @@ static int load_mono(void) {
     RESOLVE(mono_thread_attach)
     RESOLVE(mono_domain_assembly_open)
     RESOLVE(mono_assembly_get_image)
+    RESOLVE(mono_image_get_name)
+    RESOLVE(mono_assembly_foreach)
     RESOLVE(mono_class_from_name)
     RESOLVE(mono_class_get_method_from_name)
     RESOLVE(mono_compile_method)
     RESOLVE(mono_string_new)
     RESOLVE(mono_runtime_invoke)
+    RESOLVE(mono_object_new)
+    RESOLVE(mono_class_get_field_from_name)
+    RESOLVE(mono_field_set_value)
     RESOLVE(mono_domain_get)
 #undef RESOLVE
 
@@ -118,7 +147,6 @@ static void __stdcall hooked_LoginWithSteam(void* request, void* onSuccess,
     void* onError, void* customData, void* extraHeaders)
 {
     MonoDomain* domain;
-    MonoAssembly* pfAsm;
     MonoImage* pfImg;
     MonoClass* reqClass;
     MonoMethod* ctor;
@@ -145,12 +173,15 @@ static void __stdcall hooked_LoginWithSteam(void* request, void* onSuccess,
     }
     mono_thread_attach(domain);
 
-    pfAsm = (MonoAssembly*)mono_domain_assembly_open(domain, "PlayFab");
-    if (!pfAsm) {
-        dlog("Cannot open PlayFab assembly in hook");
+    {
+        PlayFabSearchCtx ctx = { "PlayFab", NULL };
+        mono_assembly_foreach(pf_assembly_search_cb, &ctx);
+        pfImg = ctx.found_image;
+    }
+    if (!pfImg) {
+        dlog("Cannot find PlayFab assembly in hook");
         return;
     }
-    pfImg = (MonoImage*)mono_assembly_get_image(pfAsm);
 
     reqClass = (MonoClass*)mono_class_from_name(pfImg,
         "PlayFab.ClientModels", "LoginWithCustomIDRequest");
@@ -159,17 +190,20 @@ static void __stdcall hooked_LoginWithSteam(void* request, void* onSuccess,
         return;
     }
 
+    reqObj = (MonoObject*)mono_object_new(domain, reqClass);
+    if (!reqObj) {
+        dlog("Failed to allocate LoginWithCustomIDRequest");
+        return;
+    }
     ctor = (MonoMethod*)mono_class_get_method_from_name(reqClass, ".ctor", 0);
-    if (!ctor) {
-        dlog("LoginWithCustomIDRequest .ctor not found");
-        return;
+    if (ctor) {
+        mono_runtime_invoke(ctor, reqObj, NULL, &exc);
+        if (exc) {
+            dlog("LoginWithCustomIDRequest .ctor threw exception");
+            exc = NULL;
+        }
     }
-
-    reqObj = (MonoObject*)mono_runtime_invoke(ctor, NULL, NULL, &exc);
-    if (exc || !reqObj) {
-        dlog("Failed to create LoginWithCustomIDRequest");
-        return;
-    }
+    dlog("Created LoginWithCustomIDRequest object");
 
     /* Generate a device-unique ID from computer name */
     sz = sizeof(hwid);
@@ -180,12 +214,23 @@ static void __stdcall hooked_LoginWithSteam(void* request, void* onSuccess,
 
     customId = (MonoString*)mono_string_new(domain, hwid);
 
+    /* Try property setter first, fall back to direct field set */
     setCustomId = (MonoMethod*)mono_class_get_method_from_name(reqClass,
         "set_CustomId", 1);
     if (setCustomId) {
         args[0] = customId;
         mono_runtime_invoke(setCustomId, reqObj, args, &exc);
-        dlog("Set CustomId = %s", hwid);
+        dlog("Set CustomId via setter = %s (exc=%d)", hwid, exc ? 1 : 0);
+        exc = NULL;
+    } else {
+        void* field = mono_class_get_field_from_name(reqClass, "<CustomId>k__BackingField");
+        if (!field) field = mono_class_get_field_from_name(reqClass, "CustomId");
+        if (field) {
+            mono_field_set_value(reqObj, field, customId);
+            dlog("Set CustomId via field = %s", hwid);
+        } else {
+            dlog("WARNING: Could not find CustomId field!");
+        }
     }
 
     setCreateAccount = (MonoMethod*)mono_class_get_method_from_name(reqClass,
@@ -194,7 +239,20 @@ static void __stdcall hooked_LoginWithSteam(void* request, void* onSuccess,
         int bTrue = 1;
         args[0] = &bTrue;
         mono_runtime_invoke(setCreateAccount, reqObj, args, &exc);
-        dlog("Set CreateAccount = true");
+        dlog("Set CreateAccount via setter (exc=%d)", exc ? 1 : 0);
+        exc = NULL;
+    } else {
+        /* Nullable<bool> backing field — try auto-property pattern first */
+        void* field = mono_class_get_field_from_name(reqClass, "<CreateAccount>k__BackingField");
+        if (!field) field = mono_class_get_field_from_name(reqClass, "CreateAccount");
+        if (field) {
+            /* Nullable<bool> is { bool hasValue; bool value; } = { 1, 1 } for true */
+            unsigned char nbool[2] = { 1, 1 };
+            mono_field_set_value(reqObj, field, nbool);
+            dlog("Set CreateAccount via field (Nullable<bool>)");
+        } else {
+            dlog("WARNING: Could not find CreateAccount field!");
+        }
     }
 
     /* Call LoginWithCustomID(request, onSuccess, onError, customData, extraHeaders) */
@@ -214,8 +272,7 @@ static void __stdcall hooked_LoginWithSteam(void* request, void* onSuccess,
 static DWORD WINAPI bypass_thread(LPVOID param) {
     int waited;
     MonoDomain* domain = NULL;
-    MonoAssembly* pfAsm = NULL;
-    MonoImage* pfImg;
+    MonoImage* pfImg = NULL;
     MonoClass* clientApiClass;
     MonoMethod* loginSteam;
     void* jit_addr;
@@ -250,19 +307,20 @@ static DWORD WINAPI bypass_thread(LPVOID param) {
     dlog("Attached to Mono domain");
 
     waited = 0;
-    while (waited < 60) {
-        pfAsm = (MonoAssembly*)mono_domain_assembly_open(domain, "PlayFab");
-        if (pfAsm) break;
+    pfImg = NULL;
+    while (waited < 120) {
+        PlayFabSearchCtx ctx = { "PlayFab", NULL };
+        mono_assembly_foreach(pf_assembly_search_cb, &ctx);
+        if (ctx.found_image) { pfImg = ctx.found_image; break; }
         Sleep(1000);
         waited++;
+        if (waited % 15 == 0) dlog("PlayFab assembly not loaded yet (%ds)", waited);
     }
-    if (!pfAsm) {
-        dlog("PlayFab assembly not found after 60s");
+    if (!pfImg) {
+        dlog("PlayFab assembly not found after 120s");
         return 1;
     }
-
-    pfImg = (MonoImage*)mono_assembly_get_image(pfAsm);
-    dlog("Found PlayFab assembly");
+    dlog("Found PlayFab assembly image");
 
     clientApiClass = (MonoClass*)mono_class_from_name(pfImg, "PlayFab", "PlayFabClientAPI");
     if (!clientApiClass) {
