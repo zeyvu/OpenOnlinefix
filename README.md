@@ -104,12 +104,13 @@ Proxy deployed and overlay works, but multiplayer not tested with another player
 | Bodycam | x64 | UE5 |
 | Hearts of Iron IV | x64 | Paradox Clausewitz |
 
-### Broken (10)
+### Broken (11)
 
 | Game | Arch | Issue |
 |------|------|-------|
 | Cuphead | x64 | Partial overlay — friend list works, but incomplete Shift+Tab |
-| Ultimate Chicken Horse | x64 | Steam init OK but no Shift+Tab or online features |
+| Ultimate Chicken Horse | x64 | Steam init OK, Spacewar runs, but no Shift+Tab overlay or hosting |
+| Gang Beasts | x64 | Unity IL2CPP — Coatsink platform SDK NullRef on PrimaryUser after init |
 | Meccha Chameleon | x64 | UE5 delay-load crash — 449 missing exports in valve DLL |
 | Terraria | x86 | XNA — Steam init OK, game freezes after 11s |
 | The Forest | x64 | Unity Mono — no Shift+Tab overlay, can't host a match |

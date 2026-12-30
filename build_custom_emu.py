@@ -398,35 +398,22 @@ static void post_init(int success) {{
         emu_log("WARNING: Valve init failed, Steam features may not work");
     }}
 
-    // Now restore SteamAppId to RealAppId for games that read env var after init
-    // Keep SteamGameId as FakeAppId (480) -- Steam client uses this for overlay injection
+    // Keep ALL env vars as FakeAppId (480/Spacewar) -- do NOT restore SteamAppId
+    // The Steam client caches AppId from env vars. If we switch to an unowned RealAppId,
+    // the overlay disconnects and friends/invites break. Games get RealAppId from
+    // ISteamUtils::GetAppID() override and ISteamApps overrides, not from env vars.
     {{
-        char real_str[16], fake_str[16];
-        snprintf(real_str, sizeof(real_str), "%u", g_real_app_id);
+        char fake_str[16];
         snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
-        SetEnvironmentVariableA("SteamAppId", real_str);
+        SetEnvironmentVariableA("SteamAppId", fake_str);
         SetEnvironmentVariableA("SteamGameId", fake_str);
-        emu_log("Env restored: SteamAppId=%u (real), SteamGameId=%u (Spacewar), OverlayGameId=%u (Spacewar)", g_real_app_id, g_app_id, g_app_id);
+        SetEnvironmentVariableA("SteamOverlayGameId", fake_str);
+        emu_log("Env kept: SteamAppId=%u SteamGameId=%u (all Spacewar) -- RealAppId=%u via API overrides only", g_app_id, g_app_id, g_real_app_id);
     }}
 
-    // Write steam_appid.txt with RealAppId now (games read this after init)
-    {{
-        char txt_path[MAX_PATH]; FILE* f;
-        snprintf(txt_path, MAX_PATH, "%s\\\\steam_appid.txt", g_our_path);
-        f = fopen(txt_path, "w");
-        if (f) {{ fprintf(f, "%u", g_real_app_id); fclose(f); }}
-        {{
-            char exe_dir[MAX_PATH];
-            GetModuleFileNameA(NULL, exe_dir, MAX_PATH);
-            char* sl = strrchr(exe_dir, '\\\\');
-            if (sl) *sl = 0;
-            if (_stricmp(exe_dir, g_our_path) != 0) {{
-                snprintf(txt_path, MAX_PATH, "%s\\\\steam_appid.txt", exe_dir);
-                f = fopen(txt_path, "w");
-                if (f) {{ fprintf(f, "%u", g_real_app_id); fclose(f); }}
-            }}
-        }}
-    }}
+    // Keep steam_appid.txt as FakeAppId (480) -- don't change to RealAppId
+    // The valve DLL and Steam client read this file; changing it mid-run
+    // causes the overlay and IPC to lose sync with Spacewar session.
 }}
 
 // ==================== Overridden Exports ====================
@@ -1127,15 +1114,26 @@ static const char* g_valve_names[VALVE_THUNK_COUNT] = {{
     for exp in forwarded_exports:
         c_table += f'    "{exp}",\n'
     c_table += "};\n\n"
-    c_table += """static void populate_valve_procs(void) {
+    ptr_type = "UINT64" if is_x64 else "UINT32"
+    c_table += """// Stub for unresolved exports — returns 0 instead of crashing
+static """ + ptr_type + """ __cdecl valve_stub(void) {
+    return 0;
+}
+
+static void populate_valve_procs(void) {
     if (!g_valve_dll) return;
+    int resolved = 0;
+    """ + ptr_type + """ stub_addr = (""" + ptr_type + """)&valve_stub;
     for (int i = 0; i < VALVE_THUNK_COUNT; i++) {
         FARPROC fn = GetProcAddress(g_valve_dll, g_valve_names[i]);
         if (fn) {
-            g_valve_procs[i] = (""" + ("UINT64" if is_x64 else "UINT32") + """)fn;
+            g_valve_procs[i] = (""" + ptr_type + """)fn;
+            resolved++;
+        } else {
+            g_valve_procs[i] = stub_addr;
         }
     }
-    emu_log("Populated %d/%d valve thunk procs", VALVE_THUNK_COUNT, VALVE_THUNK_COUNT);
+    emu_log("Valve thunks: %d/%d resolved, %d stubbed", resolved, VALVE_THUNK_COUNT, VALVE_THUNK_COUNT - resolved);
 }
 """
 
