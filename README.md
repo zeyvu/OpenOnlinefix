@@ -1,44 +1,21 @@
 # OpenOnlineFix
 
-Open-source Steam patch tool for enabling online multiplayer on games. Reverse-engineered from the OnlineFix patch system and rebuilt from scratch.
+Open-source Steam patch tool for enabling online multiplayer. Reverse-engineered from OnlineFix and rebuilt from scratch.
 
-**25 games confirmed online working** — overlay, friends, invites all via real Steam. 45 games tested total.
+**25 games working online** — Steam overlay, friends, invites all via real Steam.
 
-## Three Patch Modes
+## How It Works
 
-### 1. Universal Proxy (Custom Emulator) — Recommended
+Our custom transparent proxy replaces `steam_api64.dll`. It forwards ~1,500 exports to the real Valve DLL and overrides ~38 for AppID spoofing and auth. The game talks to real Steam — overlay, friends, invites all work natively.
 
-Our custom-built transparent proxy DLL. Replaces `steam_api64.dll`, forwards ~1,500 exports to the real Valve DLL, overrides only ~38 for AppID spoofing, auth, and workshop. The game talks to real Steam — overlay, friends list, invites all work natively.
-
-**Features:**
-- Automatic AppID spoofing (FakeAppId=480 Spacewar for overlay, RealAppId for auth)
-- Steam overlay via Shift+Tab (shows Spacewar)
-- Friend invites and join game via Steam
-- Achievement popup overlay (custom GDI toast, Steam-style)
-- Workshop/UGC support with AppID rewriting
-- Auth ticket emulation (BeginAuthSession override)
-- ManualDispatch callback interception
-- PlayFab bypass (LoginWithSteam → LoginWithCustomID via Mono hook)
-- Photon auth bypass (AuthType=None via Mono hook)
-- Auto-detection of game architecture, engine, DRM, and third-party auth
-- SteamStub DRM unpacking via Steamless
-
-### 2. Hook/Proxy Mode (Real Steam)
-
-The original OnlineFix approach. Uses `winmm.dll` (or `version.dll`) as a loader that injects `OnlineFix64.dll`, which hooks Steam API functions at runtime. Good for games where DLL replacement isn't possible.
-
-**Files:** `winmm.dll` → `OnlineFix64.dll` → hooks `steam_api64.dll` in memory
-
-### 3. Emulator Mode (Goldberg LAN)
-
-Uses Goldberg Steam Emulator (GBE) for LAN-only play without Steam running. No internet required.
-
-## Requirements
-
-- **Windows 10/11** (x64)
-- **Python 3.10+** with `pefile` package
-- **Visual Studio 2022+** (Build Tools with C++ workload)
-- **Steam** running (for Universal Proxy and Hook modes)
+```
+Game loads steam_api64.dll (our proxy)
+    ├── Forwards ~1,500 exports → steam_api64_valve.dll (real Valve DLL)
+    ├── Overrides Init → FakeAppId=480 (Spacewar) for overlay
+    ├── Overrides ISteamApps → RealAppId for auth/ownership
+    ├── Overrides ISteamUserStats → achievement popup
+    └── All other calls → real Steam (overlay, friends, invites, P2P)
+```
 
 ## Quick Start
 
@@ -47,24 +24,16 @@ pip install pefile
 python gui.py
 ```
 
-1. Select your patch mode (Universal Proxy recommended)
-2. Click **Browse** to select the game directory
-3. The tool auto-detects architecture, engine, DRM, AppID, and third-party auth
-4. Click **Build & Deploy** to compile and install the patch
-5. Launch the game — Shift+Tab for Steam overlay
+1. Click **Browse** to select the game folder
+2. Auto-detects architecture, engine, DRM, AppID
+3. Click **Build & Deploy**
+4. Launch the game — Shift+Tab for Steam overlay
 
-### Batch Scan
-
-In Universal Proxy mode, click **Scan All Games** to scan every game in `C:\Games`:
-- Shows patched/unpatched status per game
-- Detects architecture, engine, AppID
-- Identifies Photon/PlayFab games needing bypass DLLs
+**Requirements:** Windows 10/11, Python 3.10+, Visual Studio Build Tools (C++), Steam running.
 
 ## Game Status
 
-All patching is **fully automatic** — the tool detects injection method, architecture, engine, DRM, and third-party auth by scanning game files.
-
-### Online Working (25) — Overlay + Lobby Confirmed
+### Working (25)
 
 | # | Game | Arch | Engine |
 |---|------|------|--------|
@@ -94,113 +63,67 @@ All patching is **fully automatic** — the tool detects injection method, archi
 | 24 | Noita | x86 | Custom |
 | 25 | Factorio | x64 | Custom |
 
-### Lobby Works / MP Not Tested (3)
+### Not Tested (3)
 
-Proxy deployed but not installed on this machine.
-
-| Game | Arch | Engine |
-|------|------|--------|
-| PlateUp | x64 | Unity Mono |
-| Bodycam | x64 | UE5 |
-| Hearts of Iron IV | x64 | Paradox Clausewitz |
+| Game | Arch | Note |
+|------|------|------|
+| PlateUp | x64 | Not installed |
+| Bodycam | x64 | Not installed |
+| Hearts of Iron IV | x64 | Not installed |
 
 ### Broken — No Overlay (5)
 
-Steam init succeeds, game runs, but Shift+Tab overlay never injects. No Spacewar in friends list, can't invite.
+Steam init works, game runs, but Shift+Tab overlay doesn't activate.
 
 | Game | Arch | Issue |
 |------|------|-------|
-| Cuphead | x64 | Partial overlay — friend list works, but incomplete Shift+Tab |
-| Ultimate Chicken Horse | x64 | Spacewar runs but no Shift+Tab, can't host |
-| The Forest | x64 | Unity Mono — Spacewar runs but no Shift+Tab, can't host |
-| Overcooked | x86 | Game runs (needs pre-set env + newer valve DLL), no overlay |
-| Human Fall Flat | x86 | Game runs (needs pre-set env + newer valve DLL), no window GUI |
+| Cuphead | x64 | Partial overlay — friend list works but incomplete |
+| Ultimate Chicken Horse | x64 | No Shift+Tab, can't host |
+| The Forest | x64 | No Shift+Tab, can't host |
+| Overcooked | x86 | Game runs, no overlay |
+| Human Fall Flat | x86 | No GUI window |
 
-### Broken — Game Crashes or Stalls (6)
+### Broken — Crashes (5)
 
 | Game | Arch | Issue |
 |------|------|-------|
-| Gang Beasts | x64 | Unity IL2CPP — Coatsink platform SDK NullRef on PrimaryUser after init |
-| Meccha Chameleon | x64 | UE5 delay-load crash — 449 missing exports in valve DLL |
-| Terraria | x86 | XNA — Steam init OK, ManualDispatch runs, but no GUI window |
-| Payday 2 | x64 | Diesel engine — exits silently after Steam init succeeds |
-| Castle Crashers | x86 | SteamStub DRM v3.1 — Steamless unpack causes 0xc0000142 |
-| Killing Floor 2 | — | Not installed |
+| Gang Beasts | x64 | Coatsink platform SDK crash |
+| Meccha Chameleon | x64 | UE5 delay-load crash |
+| Terraria | x86 | No GUI window (XNA) |
+| Payday 2 | x64 | Exits silently after init |
+| Castle Crashers | x86 | SteamStub DRM unpack fails |
 
 ### Server-Side Blocked (4)
 
-Even with our emulator working, these games reject Spacewar auth tickets on their backend servers.
+Backend servers reject Spacewar auth tickets.
 
 | Game | Issue |
 |------|-------|
-| Rust | Facepunch API rejects Spacewar tickets (401) |
-| PEAK | GDK game — OnlineFix was for MS Store version, not Steam |
-| Palworld | EOS server-side token validation blocks multiplayer |
-| Moving Out 2 | Team17 server authentication required |
+| Rust | Facepunch API rejects tickets |
+| PEAK | GDK game, not Steam |
+| Palworld | EOS server-side validation |
+| Moving Out 2 | Team17 server auth required |
 
 ## Project Structure
 
 ```
-├── gui.py                        # Main GUI (3 modes: Hook, Universal Proxy, Emulator)
-├── build_custom_emu.py           # Universal proxy DLL builder (38 overrides + ~1,500 forwarded)
-├── build_winmm_proxy.py          # winmm.dll proxy builder (hook mode loader)
-├── build_onlinefix.py            # OnlineFix DLL builder (hook mode Steam API hooks)
-├── build_relay_client.py         # RelayClient DLL builder (TCP relay)
-├── build_photon_auth_bypass.py   # Photon auth bypass (Mono hook, AuthType=None)
-├── build_playfab_bypass.py       # PlayFab bypass (Mono hook, LoginWithCustomID)
-├── build_emu_mode.py             # Goldberg emulator mode
-├── relay_server.py               # Relay server for public lobby discovery
-├── deploy_game.py                # CLI deployment automation
+├── gui.py                  # Patch tool GUI
+├── build_custom_emu.py     # Proxy DLL builder (C + ASM → DLL)
 ├── docs/
-│   ├── GAME_STATUS.md            # Detailed game compatibility report
-│   ├── HOOK_PROXY_MODE.md        # How OnlineFix hook/proxy mode works
-│   ├── UNIVERSAL_PROXY.md        # Our custom emulator architecture & features
-│   ├── THIRD_PARTY_BYPASS.md     # Photon, PlayFab, EOS bypass techniques
-│   └── RELAY_SYSTEM.md           # Relay multiplayer system documentation
-├── tools/
-│   └── Steamless/                # Steamless CLI for DRM unpacking
-├── other-ofme-games/             # Reference OnlineFix patches (16 games)
-└── build/                        # Compiled DLLs (gitignored)
+│   ├── UNIVERSAL_PROXY.md  # Architecture & features
+│   └── ONLINEFIX_*.md      # Original OnlineFix reverse engineering
+└── tools/
+    └── Steamless.CLI.exe   # DRM unpacker
 ```
 
 ## Documentation
 
-### Our Patch System
 | Doc | Description |
 |-----|-------------|
-| [Universal Proxy](docs/UNIVERSAL_PROXY.md) | Our custom emulator — architecture, all 38 overrides, config reference |
-| [Hook/Proxy Mode](docs/HOOK_PROXY_MODE.md) | How the hook/proxy injection mode works |
-| [Third-Party Bypass](docs/THIRD_PARTY_BYPASS.md) | Photon, PlayFab, EOS auth bypass techniques |
-| [Game Status](docs/GAME_STATUS.md) | Full compatibility report with all test results |
-| [Relay System](docs/RELAY_SYSTEM.md) | Public lobby discovery + relay multiplayer |
-
-### Original OnlineFix Reverse Engineering
-| Doc | Description |
-|-----|-------------|
-| [DLL Analysis](docs/ONLINEFIX_DLL_ANALYSIS.md) | Full analysis of OnlineFix DLLs — SHA-256 hashes, signatures, how they work together |
-| [Decompilation Guide](docs/ONLINEFIX_DECOMPILATION_GUIDE.md) | Detailed decompilation of OnlineFix64.dll — every function, every hook |
-| [Decompilation Index](docs/ONLINEFIX_DECOMPILATION_INDEX.md) | Function map with addresses and purposes from Ghidra/IDA output |
-| [Reference Patches](docs/REFERENCE_PATCH_ANALYSIS.md) | Analysis of original OnlineFix patches across 16 games |
-| [Patch Comparison](docs/REFERENCE_PATCH_COMPARISON.md) | Side-by-side comparison of OnlineFix vs our implementation |
-| [PE Info](docs/OnlineFix64_pe_info.txt) | PE header, sections, entry point of OnlineFix64.dll |
-| [Exports](docs/OnlineFix64_exports.txt) | Exported functions from OnlineFix64.dll |
-| [Imports](docs/OnlineFix64_imports.txt) | Imported DLLs and functions |
-| [Strings](docs/OnlineFix64_strings.txt) | Extracted strings (config keys, API names, URLs) |
-
-## How It Works (Universal Proxy)
-
-```
-Game loads steam_api64.dll (our proxy)
-    ├── Forwards ~1,500 exports to steam_api64_valve.dll (real Valve DLL)
-    ├── Overrides SteamAPI_Init → sets FakeAppId=480 for overlay
-    ├── Overrides ISteamApps → returns RealAppId for auth/ownership
-    ├── Overrides ISteamUserStats → achievement popup overlay
-    ├── Overrides ISteamUser → auth ticket handling
-    ├── Loads relay DLL if present (public lobby discovery)
-    ├── Loads bypass DLLs via dlllist.txt (Photon/PlayFab)
-    └── All other calls → real Steam (overlay, friends, invites, P2P)
-```
+| [Universal Proxy](docs/UNIVERSAL_PROXY.md) | Our proxy architecture — all 38 overrides, config, build process |
+| [OnlineFix Analysis](docs/ONLINEFIX_DLL_ANALYSIS.md) | Reverse engineering of original OnlineFix DLLs |
+| [Decompilation Guide](docs/ONLINEFIX_DECOMPILATION_GUIDE.md) | Full decompilation of OnlineFix64.dll |
 
 ## License
 
-Open source. See [GitHub](https://github.com/zeyvu/OpenOnlinefix).
+Open source. [github.com/zeyvu/OpenOnlinefix](https://github.com/zeyvu/OpenOnlinefix)

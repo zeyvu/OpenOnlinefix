@@ -540,7 +540,7 @@ __declspec(dllexport) void __cdecl SteamAPI_RunCallbacks(void) {{
         post_init(1);
     }}
     g_runcb_count++;
-    if (g_runcb_count <= 3 || g_runcb_count == 10 || g_runcb_count == 100 || g_runcb_count == 1000) {{
+    if (g_runcb_count <= 3 || g_runcb_count == 10 || g_runcb_count == 100) {{
         emu_log("RunCallbacks #%d", g_runcb_count);
     }}
     if (fn_valve_RunCallbacks) fn_valve_RunCallbacks();
@@ -565,14 +565,10 @@ __declspec(dllexport) void __cdecl SteamAPI_ManualDispatch_RunFrame(int hSteamPi
         post_init(1);
     }}
     g_runframe_count++;
-    if (g_runframe_count <= 3 || g_runframe_count == 10 || g_runframe_count == 100 || g_runframe_count == 500 || g_runframe_count == 1000) {{
+    if (g_runframe_count <= 3 || g_runframe_count == 10 || g_runframe_count == 100) {{
         emu_log("ManualDispatch_RunFrame #%d (pipe=%d)", g_runframe_count, hSteamPipe);
     }}
-    // Always forward RunFrame to valve -- DisableManualDispatch only skips Init
     if (fn_valve_RunFrame) fn_valve_RunFrame(hSteamPipe);
-    if (g_runframe_count <= 3 || g_runframe_count == 100) {{
-        emu_log("ManualDispatch_RunFrame #%d returned OK", g_runframe_count);
-    }}
     if (pfn_relay_pump) {{
         DWORD now = GetTickCount();
         if (now - g_last_relay_pump >= 100) {{

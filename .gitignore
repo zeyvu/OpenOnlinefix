@@ -1,19 +1,28 @@
+# Build artifacts
 build/
-output/
-build_peak/
-Mods/
-__pycache__/
-*.pyc
 *.obj
+*.log
+*.dll
 *.exp
 *.lib
 *.pdb
-*.ilk
-*.dll
-*.exe.unpacked.exe
-*.drm_backup
-*.log
-*.tmp.*
-archive/
-other-ofme-games/
+
+# Python
+__pycache__/
+*.pyc
+
+# IDE/Editor
+.vscode/
+*.swp
+*~
+
+# Temp/work dirs
 steamless_work/
+output/
+other-ofme-games/
+archive/
+build_peak/
+
+# OS
+Thumbs.db
+.DS_Store
