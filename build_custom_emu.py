@@ -877,41 +877,33 @@ __declspec(dllexport) int __cdecl SteamAPI_ISteamUser_UserHasLicenseForApp(void*
 // ==================== Workshop (ISteamUGC) AppID fix ====================
 // UGC queries take AppId params -- games pass 480 (Spacewar), we replace with RealAppId
 
-typedef UINT64 (__cdecl *pfn_ugc_query_all_page_t)(void*, UINT32, UINT32, UINT32, UINT32, UINT32);
-typedef UINT64 (__cdecl *pfn_ugc_query_all_cursor_t)(void*, UINT32, UINT32, UINT32, UINT32, const char*);
-typedef UINT64 (__cdecl *pfn_ugc_query_user_t)(void*, UINT32, UINT32, UINT32, UINT32, UINT32, UINT32, UINT32);
-typedef UINT64 (__cdecl *pfn_ugc_create_item_t)(void*, UINT32, UINT32);
-typedef UINT64 (__cdecl *pfn_ugc_start_update_t)(void*, UINT32, UINT64);
-typedef UINT64 (__cdecl *pfn_ugc_add_fav_t)(void*, UINT32, UINT64);
-typedef UINT64 (__cdecl *pfn_ugc_remove_fav_t)(void*, UINT32, UINT64);
-typedef int    (__cdecl *pfn_ugc_init_ws_t)(void*, UINT32, const char*);
-
-static pfn_ugc_query_all_page_t   fn_ugc_query_all_page = NULL;
-static pfn_ugc_query_all_cursor_t fn_ugc_query_all_cursor = NULL;
-static pfn_ugc_query_user_t       fn_ugc_query_user = NULL;
-static pfn_ugc_create_item_t      fn_ugc_create_item = NULL;
-static pfn_ugc_start_update_t     fn_ugc_start_update = NULL;
-static pfn_ugc_add_fav_t          fn_ugc_add_fav = NULL;
-static pfn_ugc_remove_fav_t       fn_ugc_remove_fav = NULL;
-static pfn_ugc_init_ws_t          fn_ugc_init_ws = NULL;
-
 static UINT32 fix_appid(UINT32 id) {{
     if (!g_workshop_support) return id;
     return (id == g_app_id && g_real_app_id != g_app_id) ? g_real_app_id : id;
 }}
 
+// Helper: resolve a valve UGC function pointer by name (lazy init)
+#define UGC_RESOLVE(var, type, name) \
+    if (!(var)) (var) = (type)GetProcAddress(g_valve_dll, (name))
+
+// --- Query functions (AppID remapping) ---
+
 __declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_CreateQueryAllUGCRequestPage(void* self, UINT32 queryType, UINT32 matchType, UINT32 creatorAppId, UINT32 consumerAppId, UINT32 page) {{
     UINT32 cid = fix_appid(creatorAppId), sid = fix_appid(consumerAppId);
     emu_log("UGC_CreateQueryAllPage(creator=%u->%u, consumer=%u->%u, page=%u)", creatorAppId, cid, consumerAppId, sid, page);
-    if (!fn_ugc_query_all_page) fn_ugc_query_all_page = (pfn_ugc_query_all_page_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_CreateQueryAllUGCRequestPage");
-    return fn_ugc_query_all_page ? fn_ugc_query_all_page(self, queryType, matchType, cid, sid, page) : 0;
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT32, UINT32, UINT32, UINT32, UINT32);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_CreateQueryAllUGCRequestPage");
+    return fn ? fn(self, queryType, matchType, cid, sid, page) : 0;
 }}
 
 __declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_CreateQueryAllUGCRequestCursor(void* self, UINT32 queryType, UINT32 matchType, UINT32 creatorAppId, UINT32 consumerAppId, const char* cursor) {{
     UINT32 cid = fix_appid(creatorAppId), sid = fix_appid(consumerAppId);
     emu_log("UGC_CreateQueryAllCursor(creator=%u->%u, consumer=%u->%u)", creatorAppId, cid, consumerAppId, sid);
-    if (!fn_ugc_query_all_cursor) fn_ugc_query_all_cursor = (pfn_ugc_query_all_cursor_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_CreateQueryAllUGCRequestCursor");
-    return fn_ugc_query_all_cursor ? fn_ugc_query_all_cursor(self, queryType, matchType, cid, sid, cursor) : 0;
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT32, UINT32, UINT32, UINT32, const char*);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_CreateQueryAllUGCRequestCursor");
+    return fn ? fn(self, queryType, matchType, cid, sid, cursor) : 0;
 }}
 
 __declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_CreateQueryAllUGCRequest(void* self, UINT32 queryType, UINT32 matchType, UINT32 creatorAppId, UINT32 consumerAppId, UINT32 page) {{
@@ -921,39 +913,191 @@ __declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_CreateQueryAllUGCRequest
 __declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_CreateQueryUserUGCRequest(void* self, UINT32 accountId, UINT32 listType, UINT32 matchType, UINT32 sortOrder, UINT32 creatorAppId, UINT32 consumerAppId, UINT32 page) {{
     UINT32 cid = fix_appid(creatorAppId), sid = fix_appid(consumerAppId);
     emu_log("UGC_CreateQueryUser(acct=%u, creator=%u->%u, consumer=%u->%u)", accountId, creatorAppId, cid, consumerAppId, sid);
-    if (!fn_ugc_query_user) fn_ugc_query_user = (pfn_ugc_query_user_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_CreateQueryUserUGCRequest");
-    return fn_ugc_query_user ? fn_ugc_query_user(self, accountId, listType, matchType, sortOrder, cid, sid, page) : 0;
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT32, UINT32, UINT32, UINT32, UINT32, UINT32, UINT32);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_CreateQueryUserUGCRequest");
+    return fn ? fn(self, accountId, listType, matchType, sortOrder, cid, sid, page) : 0;
 }}
+
+// --- Item creation/update (AppID remapping) ---
 
 __declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_CreateItem(void* self, UINT32 consumerAppId, UINT32 fileType) {{
     UINT32 sid = fix_appid(consumerAppId);
-    emu_log("UGC_CreateItem(app=%u->%u)", consumerAppId, sid);
-    if (!fn_ugc_create_item) fn_ugc_create_item = (pfn_ugc_create_item_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_CreateItem");
-    return fn_ugc_create_item ? fn_ugc_create_item(self, sid, fileType) : 0;
+    emu_log("UGC_CreateItem(app=%u->%u, type=%u)", consumerAppId, sid, fileType);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT32, UINT32);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_CreateItem");
+    return fn ? fn(self, sid, fileType) : 0;
 }}
 
 __declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_StartItemUpdate(void* self, UINT32 consumerAppId, UINT64 publishedFileId) {{
     UINT32 sid = fix_appid(consumerAppId);
-    if (!fn_ugc_start_update) fn_ugc_start_update = (pfn_ugc_start_update_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_StartItemUpdate");
-    return fn_ugc_start_update ? fn_ugc_start_update(self, sid, publishedFileId) : 0;
+    emu_log("UGC_StartItemUpdate(app=%u->%u, fileId=%llu)", consumerAppId, sid, publishedFileId);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT32, UINT64);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_StartItemUpdate");
+    return fn ? fn(self, sid, publishedFileId) : 0;
 }}
+
+// --- Favorites (AppID remapping) ---
 
 __declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_AddItemToFavorites(void* self, UINT32 appId, UINT64 publishedFileId) {{
     UINT32 aid = fix_appid(appId);
-    if (!fn_ugc_add_fav) fn_ugc_add_fav = (pfn_ugc_add_fav_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_AddItemToFavorites");
-    return fn_ugc_add_fav ? fn_ugc_add_fav(self, aid, publishedFileId) : 0;
+    emu_log("UGC_AddItemToFavorites(app=%u->%u, fileId=%llu)", appId, aid, publishedFileId);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT32, UINT64);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_AddItemToFavorites");
+    return fn ? fn(self, aid, publishedFileId) : 0;
 }}
 
 __declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_RemoveItemFromFavorites(void* self, UINT32 appId, UINT64 publishedFileId) {{
     UINT32 aid = fix_appid(appId);
-    if (!fn_ugc_remove_fav) fn_ugc_remove_fav = (pfn_ugc_remove_fav_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_RemoveItemFromFavorites");
-    return fn_ugc_remove_fav ? fn_ugc_remove_fav(self, aid, publishedFileId) : 0;
+    emu_log("UGC_RemoveItemFromFavorites(app=%u->%u, fileId=%llu)", appId, aid, publishedFileId);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT32, UINT64);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_RemoveItemFromFavorites");
+    return fn ? fn(self, aid, publishedFileId) : 0;
 }}
+
+// --- App dependencies (AppID remapping) ---
+
+__declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_AddAppDependency(void* self, UINT64 publishedFileId, UINT32 appId) {{
+    UINT32 aid = fix_appid(appId);
+    emu_log("UGC_AddAppDependency(fileId=%llu, app=%u->%u)", publishedFileId, appId, aid);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT64, UINT32);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_AddAppDependency");
+    return fn ? fn(self, publishedFileId, aid) : 0;
+}}
+
+__declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_RemoveAppDependency(void* self, UINT64 publishedFileId, UINT32 appId) {{
+    UINT32 aid = fix_appid(appId);
+    emu_log("UGC_RemoveAppDependency(fileId=%llu, app=%u->%u)", publishedFileId, appId, aid);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT64, UINT32);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_RemoveAppDependency");
+    return fn ? fn(self, publishedFileId, aid) : 0;
+}}
+
+__declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_GetAppDependencies(void* self, UINT64 publishedFileId) {{
+    emu_log("UGC_GetAppDependencies(fileId=%llu)", publishedFileId);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT64);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_GetAppDependencies");
+    return fn ? fn(self, publishedFileId) : 0;
+}}
+
+// --- Game server workshop init (AppID remapping) ---
 
 __declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_BInitWorkshopForGameServer(void* self, UINT32 workshopDepotId, const char* folder) {{
     UINT32 wid = fix_appid(workshopDepotId);
-    if (!fn_ugc_init_ws) fn_ugc_init_ws = (pfn_ugc_init_ws_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_BInitWorkshopForGameServer");
-    return fn_ugc_init_ws ? fn_ugc_init_ws(self, wid, folder) : 1;
+    emu_log("UGC_BInitWorkshopForGameServer(depot=%u->%u, folder=%s)", workshopDepotId, wid, folder ? folder : "(null)");
+    typedef int (__cdecl *fn_t)(void*, UINT32, const char*);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_BInitWorkshopForGameServer");
+    return fn ? fn(self, wid, folder) : 1;
+}}
+
+// --- Subscribe/Download (logging only, no AppID remapping needed) ---
+
+__declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_SubscribeItem(void* self, UINT64 publishedFileId) {{
+    emu_log("UGC_SubscribeItem(fileId=%llu)", publishedFileId);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT64);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_SubscribeItem");
+    return fn ? fn(self, publishedFileId) : 0;
+}}
+
+__declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamUGC_UnsubscribeItem(void* self, UINT64 publishedFileId) {{
+    emu_log("UGC_UnsubscribeItem(fileId=%llu)", publishedFileId);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT64);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_UnsubscribeItem");
+    return fn ? fn(self, publishedFileId) : 0;
+}}
+
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_DownloadItem(void* self, UINT64 publishedFileId, int bHighPriority) {{
+    emu_log("UGC_DownloadItem(fileId=%llu, highPri=%d)", publishedFileId, bHighPriority);
+    typedef int (__cdecl *fn_t)(void*, UINT64, int);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_DownloadItem");
+    return fn ? fn(self, publishedFileId, bHighPriority) : 0;
+}}
+
+__declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_GetItemInstallInfo(void* self, UINT64 publishedFileId, UINT64* pSizeOnDisk, char* pchFolder, UINT32 cchFolderSize, UINT32* pTimeStamp) {{
+    emu_log("UGC_GetItemInstallInfo(fileId=%llu)", publishedFileId);
+    typedef int (__cdecl *fn_t)(void*, UINT64, UINT64*, char*, UINT32, UINT32*);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_GetItemInstallInfo");
+    return fn ? fn(self, publishedFileId, pSizeOnDisk, pchFolder, cchFolderSize, pTimeStamp) : 0;
+}}
+
+__declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUGC_GetItemState(void* self, UINT64 publishedFileId) {{
+    emu_log("UGC_GetItemState(fileId=%llu)", publishedFileId);
+    typedef UINT32 (__cdecl *fn_t)(void*, UINT64);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_GetItemState");
+    return fn ? fn(self, publishedFileId) : 0;
+}}
+
+__declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUGC_GetNumSubscribedItems(void* self) {{
+    typedef UINT32 (__cdecl *fn_t)(void*);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_GetNumSubscribedItems");
+    UINT32 count = fn ? fn(self) : 0;
+    emu_log("UGC_GetNumSubscribedItems() -> %u", count);
+    return count;
+}}
+
+__declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUGC_GetSubscribedItems(void* self, UINT64* pvecPublishedFileID, UINT32 cMaxEntries) {{
+    typedef UINT32 (__cdecl *fn_t)(void*, UINT64*, UINT32);
+    static fn_t fn = NULL;
+    UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_GetSubscribedItems");
+    UINT32 count = fn ? fn(self, pvecPublishedFileID, cMaxEntries) : 0;
+    emu_log("UGC_GetSubscribedItems(max=%u) -> %u items", cMaxEntries, count);
+    return count;
+}}
+
+// --- ISteamRemoteStorage legacy workshop (AppID not in params, logging only) ---
+
+__declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamRemoteStorage_SubscribePublishedFile(void* self, UINT64 publishedFileId) {{
+    emu_log("RemoteStorage_SubscribePublishedFile(fileId=%llu)", publishedFileId);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT64);
+    static fn_t fn = NULL;
+    if (!fn) fn = (fn_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamRemoteStorage_SubscribePublishedFile");
+    return fn ? fn(self, publishedFileId) : 0;
+}}
+
+__declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamRemoteStorage_UnsubscribePublishedFile(void* self, UINT64 publishedFileId) {{
+    emu_log("RemoteStorage_UnsubscribePublishedFile(fileId=%llu)", publishedFileId);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT64);
+    static fn_t fn = NULL;
+    if (!fn) fn = (fn_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamRemoteStorage_UnsubscribePublishedFile");
+    return fn ? fn(self, publishedFileId) : 0;
+}}
+
+__declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamRemoteStorage_EnumerateUserPublishedFiles(void* self, UINT32 startIndex) {{
+    emu_log("RemoteStorage_EnumerateUserPublishedFiles(start=%u)", startIndex);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT32);
+    static fn_t fn = NULL;
+    if (!fn) fn = (fn_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamRemoteStorage_EnumerateUserPublishedFiles");
+    return fn ? fn(self, startIndex) : 0;
+}}
+
+__declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamRemoteStorage_EnumerateUserSubscribedFiles(void* self, UINT32 startIndex) {{
+    emu_log("RemoteStorage_EnumerateUserSubscribedFiles(start=%u)", startIndex);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT32);
+    static fn_t fn = NULL;
+    if (!fn) fn = (fn_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamRemoteStorage_EnumerateUserSubscribedFiles");
+    return fn ? fn(self, startIndex) : 0;
+}}
+
+__declspec(dllexport) UINT64 __cdecl SteamAPI_ISteamRemoteStorage_GetPublishedFileDetails(void* self, UINT64 publishedFileId, UINT32 maxSecondsOld) {{
+    emu_log("RemoteStorage_GetPublishedFileDetails(fileId=%llu, maxAge=%u)", publishedFileId, maxSecondsOld);
+    typedef UINT64 (__cdecl *fn_t)(void*, UINT64, UINT32);
+    static fn_t fn = NULL;
+    if (!fn) fn = (fn_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamRemoteStorage_GetPublishedFileDetails");
+    return fn ? fn(self, publishedFileId, maxSecondsOld) : 0;
 }}
 
 // ==================== DllMain ====================
