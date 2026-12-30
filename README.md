@@ -107,14 +107,23 @@ Backend servers reject Spacewar auth tickets.
 ## Project Structure
 
 ```
-├── gui.py                  # Patch tool GUI
-├── build_custom_emu.py     # Proxy DLL builder (C + ASM → DLL)
+├── gui.py                      # Patch tool GUI — auto-detect, build, deploy
+├── build_custom_emu.py         # Universal proxy DLL builder (C + ASM → DLL)
+├── build_hook_mode.py          # Hook mode loader (winmm.dll proxy)
+├── build_onlinefix_hooks.py    # OnlineFix-style Steam API hooks DLL
+├── build_photon_bypass.py      # Photon auth bypass (Mono hook → AuthType=None)
+├── build_playfab_bypass.py     # PlayFab bypass (Mono hook → LoginWithCustomID)
+├── build_emu_mode.py           # Goldberg emulator mode (LAN multiplayer)
+├── build_relay_client.py       # Relay client DLL (public lobby discovery)
+├── build_overlay.py            # Achievement popup overlay (GDI toast)
 ├── docs/
-│   ├── UNIVERSAL_PROXY.md  # Architecture & features
-│   └── ONLINEFIX_*.md      # Original OnlineFix reverse engineering
+│   ├── UNIVERSAL_PROXY.md      # Our proxy architecture & features
+│   └── ONLINEFIX_*.md          # Original OnlineFix reverse engineering
 └── tools/
-    └── Steamless.CLI.exe   # DRM unpacker
+    └── Steamless.CLI.exe       # DRM unpacker
 ```
+
+Each build script generates a C source file + compiles it to a DLL. You can read any script to understand exactly how that component works.
 
 ## Documentation
 
