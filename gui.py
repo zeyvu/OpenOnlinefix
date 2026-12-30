@@ -691,8 +691,8 @@ def get_hook_dlls(arch="x64"):
 class PatchBuilderApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("OpenOnlineFix — Universal Patch Tool")
-        self.root.geometry("780x720")
+        self.root.title("Steam Patch Builder — Hook Mode")
+        self.root.geometry("860x780")
         self.root.minsize(700, 600)
         self.root.configure(bg="#1e1e2e")
         self.building = False
@@ -707,8 +707,32 @@ class PatchBuilderApp:
         main = ttk.Frame(root, padding=12)
         main.pack(fill="both", expand=True)
 
-        # Always use Universal Proxy mode
-        self.mode_var = tk.StringVar(value="universal_proxy")
+        mode_frame = ttk.Frame(main)
+        mode_frame.pack(fill="x", pady=(0, 8))
+
+        self.mode_var = tk.StringVar(value="hook")
+        ttk.Label(mode_frame, text="Mode:", font=("Segoe UI", 11, "bold")).pack(side="left")
+
+        self.hook_rb = tk.Radiobutton(mode_frame, text="Hook Mode (real Steam)",
+                                       variable=self.mode_var, value="hook",
+                                       bg="#1e1e2e", fg="#f9e2af", activebackground="#1e1e2e",
+                                       activeforeground="#f9e2af", selectcolor="#313244",
+                                       font=("Segoe UI", 10), command=self._on_mode_change)
+        self.hook_rb.pack(side="left", padx=(12, 8))
+
+        self.uproxy_rb = tk.Radiobutton(mode_frame, text="Universal Proxy",
+                                        variable=self.mode_var, value="universal_proxy",
+                                        bg="#1e1e2e", fg="#94e2d5", activebackground="#1e1e2e",
+                                        activeforeground="#94e2d5", selectcolor="#313244",
+                                        font=("Segoe UI", 10, "bold"), command=self._on_mode_change)
+        self.uproxy_rb.pack(side="left", padx=(0, 8))
+
+        self.emu_rb = tk.Radiobutton(mode_frame, text="Emulator (LAN)",
+                                      variable=self.mode_var, value="emulator",
+                                      bg="#1e1e2e", fg="#a6e3a1", activebackground="#1e1e2e",
+                                      activeforeground="#a6e3a1", selectcolor="#313244",
+                                      font=("Segoe UI", 10), command=self._on_mode_change)
+        self.emu_rb.pack(side="left", padx=(0, 8))
 
         # === Config Section ===
         self.cfg_frame = cfg_frame = ttk.LabelFrame(main, text=" Game Configuration ", padding=10)
@@ -753,8 +777,8 @@ class PatchBuilderApp:
         row2c = ttk.Frame(cfg_frame)
         row2c.pack(fill="x", pady=2)
         ttk.Label(row2c, text="Injection:").pack(side="left")
-        self.injection_var = tk.StringVar(value="universal_proxy")
-        self.injection_label = ttk.Label(row2c, text="Universal Proxy", foreground="#94e2d5",
+        self.injection_var = tk.StringVar(value="auto")
+        self.injection_label = ttk.Label(row2c, text="Hook Mode (winmm.dll)", foreground="#a6e3a1",
                                           font=("Segoe UI", 9, "bold"))
         self.injection_label.pack(side="left", padx=(8, 12))
 
@@ -763,12 +787,27 @@ class PatchBuilderApp:
         self.unlock_dlc = tk.BooleanVar(value=True)
         ttk.Checkbutton(row3, text="Unlock All DLC", variable=self.unlock_dlc).pack(side="left")
         self.needs_stubdrm = tk.BooleanVar(value=False)
-        self.oep_rva = tk.StringVar(value="")
+        ttk.Checkbutton(row3, text="Needs StubDRM", variable=self.needs_stubdrm).pack(side="left", padx=(20, 0))
 
-        # Legacy vars (kept for compatibility with save/load config)
+        row3b = ttk.Frame(cfg_frame)
+        row3b.pack(fill="x", pady=2)
+        ttk.Label(row3b, text="OEP RVA (hex):").pack(side="left")
+        self.oep_rva = tk.StringVar(value="")
+        ttk.Entry(row3b, textvariable=self.oep_rva, width=16).pack(side="left", padx=(8, 0))
+
+        # === Relay Settings ===
+        relay_frame = ttk.LabelFrame(main, text=" Relay Server ", padding=6)
+        relay_frame.pack(fill="x", pady=(0, 8))
+        rrow = ttk.Frame(relay_frame)
+        rrow.pack(fill="x", pady=2)
+        ttk.Label(rrow, text="Server:").pack(side="left")
         self.relay_server = tk.StringVar(value="127.0.0.1")
+        ttk.Entry(rrow, textvariable=self.relay_server, width=20).pack(side="left", padx=(8, 12))
+        ttk.Label(rrow, text="Port:").pack(side="left")
         self.relay_port = tk.StringVar(value="1337")
+        ttk.Entry(rrow, textvariable=self.relay_port, width=8).pack(side="left", padx=(8, 12))
         self.relay_enabled = tk.BooleanVar(value=True)
+        ttk.Checkbutton(rrow, text="Enabled", variable=self.relay_enabled).pack(side="left", padx=(12, 0))
 
         # === Emulator Settings (hidden by default, shown only in emu mode) ===
         self.emu_frame = ttk.LabelFrame(main, text=" Emulator Settings ", padding=10)
@@ -826,9 +865,6 @@ class PatchBuilderApp:
         self.up_achievements = tk.BooleanVar(value=True)
         ttk.Checkbutton(uprow1, text="Achievement Popups (via Steam overlay)",
                         variable=self.up_achievements).pack(side="left")
-        self.up_emulate_ticket = tk.BooleanVar(value=False)
-        ttk.Checkbutton(uprow1, text="Emulate Auth Ticket",
-                        variable=self.up_emulate_ticket).pack(side="left", padx=(20, 0))
 
         uprow2 = ttk.Frame(self.uproxy_frame)
         uprow2.pack(fill="x", pady=2)
@@ -848,25 +884,33 @@ class PatchBuilderApp:
         btn_frame = ttk.Frame(main)
         btn_frame.pack(fill="x", pady=(0, 8))
 
-        self.auto_btn = ttk.Button(btn_frame, text="Patch Game", style="Build.TButton",
+        self.auto_btn = ttk.Button(btn_frame, text="Auto Patch", style="Build.TButton",
                                     command=self.start_auto_patch)
         self.auto_btn.pack(side="left", padx=(0, 8))
+
+        self.build_btn = ttk.Button(btn_frame, text="Build", command=self.start_build)
+        self.build_btn.pack(side="left", padx=(0, 8))
+
+        self.deploy_btn = ttk.Button(btn_frame, text="Deploy to Game",
+                                      style="Deploy.TButton", command=self.start_deploy)
+        self.deploy_btn.pack(side="left", padx=(0, 8))
 
         self.restore_btn = ttk.Button(btn_frame, text="Restore Original",
                                        style="Restore.TButton", command=self.restore)
         self.restore_btn.pack(side="left", padx=(0, 8))
 
-        self.launch_btn = ttk.Button(btn_frame, text="Launch Game",
+        self.scan_btn = ttk.Button(btn_frame, text="Scan DLLs",
+                                    command=self.scan_dlls)
+        self.scan_btn.pack(side="left", padx=(0, 8))
+
+        self.launch_btn = ttk.Button(btn_frame, text="Launch",
                                       style="Launch.TButton", command=self.launch_game)
-        self.launch_btn.pack(side="left", padx=(0, 8))
+        self.launch_btn.pack(side="left")
 
-        self.scan_btn = ttk.Button(btn_frame, text="Scan All Games",
-                                    command=self.batch_scan_games)
-        self.scan_btn.pack(side="left")
-
-        # Keep build/deploy for advanced use but reference them
-        self.build_btn = ttk.Button(btn_frame, text="Build Only", command=self.start_build)
-        self.deploy_btn = ttk.Button(btn_frame, text="Deploy", command=self.start_deploy)
+        cfg_btns = ttk.Frame(btn_frame)
+        cfg_btns.pack(side="right")
+        ttk.Button(cfg_btns, text="Save Config", command=self.save_config).pack(side="left", padx=2)
+        ttk.Button(cfg_btns, text="Load Config", command=self.load_config).pack(side="left", padx=2)
 
         # === Progress ===
         prog_frame = ttk.Frame(main)
@@ -952,6 +996,8 @@ class PatchBuilderApp:
                 self.scan_btn.configure(text="Scan DLLs", command=self.scan_dlls)
                 self.root.title("Steam Patch Builder — Emulator Mode (Goldberg LAN)")
             elif mode == "universal_proxy":
+                self.uproxy_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
+                self.build_btn.configure(text="Build + Deploy Proxy")
                 self.scan_btn.configure(text="Scan All Games", command=self.batch_scan_games)
                 self.root.title("OpenOnlineFix — Universal Patch Tool")
             else:
@@ -1625,7 +1671,7 @@ class PatchBuilderApp:
     # ===================== BUILD =====================
 
     def start_auto_patch(self):
-        """One-click: detect, build proxy, deploy to game."""
+        """One-click: detect, build, deploy to game. Routes based on mode."""
         game_dir = self.game_dir.get().strip()
         if not game_dir or not Path(game_dir).exists():
             d = filedialog.askdirectory(title="Select Game Directory")
@@ -1649,21 +1695,26 @@ class PatchBuilderApp:
         if self.building:
             return
 
+        mode = self.mode_var.get()
         self.building = True
         self.clear_log()
         self.set_buttons(False)
         self.set_status("Patching...", "#89b4fa")
-        self.log("PATCH GAME (Universal Proxy)\n", "info")
-        self.log("=" * 60 + "\n", "dim")
 
         arch = self.arch_var.get()
+        mode_label = {"universal_proxy": "Universal Proxy", "hook": "Hook Mode", "emulator": "Emulator (Goldberg)"}.get(mode, mode)
+        self.log(f"AUTO PATCH ({mode_label})\n", "info")
+        self.log("=" * 60 + "\n", "dim")
         self.log(f"  Game:  {self.game_name.get()}\n", "ok")
-        self.log(f"  Arch:  {arch}\n", "ok")
+        self.log(f"  Mode:  {mode_label}  |  Arch: {arch}\n", "ok")
         self.log(f"  AppID: {real_appid} -> {self.fake_appid.get()} (Spacewar)\n", "dim")
         self.log(f"  Dir:   {game_dir}\n", "dim")
         self.log("=" * 60 + "\n", "dim")
 
-        threading.Thread(target=self._auto_patch_universal_thread, daemon=True).start()
+        if mode == "universal_proxy":
+            threading.Thread(target=self._auto_patch_universal_thread, daemon=True).start()
+        else:
+            threading.Thread(target=self._auto_patch_thread, daemon=True).start()
 
     def _auto_patch_universal_thread(self):
         """Build custom emu proxy and deploy to game. This is the main patch flow."""
