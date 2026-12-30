@@ -1818,15 +1818,12 @@ class PatchBuilderApp:
                 f"[Main]\n"
                 f"RealAppId={real_appid}\n"
                 f"FakeAppId={fake_appid}\n"
-                f"#Language=english\n"
-                f"BuildId=0\n"
-                f"InstallDir=\n"
-                f"UnlockAllDLC={unlock}\n"
+                f"Language=english\n"
+                f"AchievementPopups=1\n"
                 f"\n"
                 f"[Misc]\n"
-                f"ExtraProtection=false\n"
-                f"PhotonIntegration=false\n"
-                f"EmulateTicket=false\n"
+                f"Debug=1\n"
+                f"DisableManualDispatch=0\n"
             )
             (deploy_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
             self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
