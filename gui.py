@@ -859,6 +859,9 @@ class PatchBuilderApp:
         self.up_enable_workshop = tk.BooleanVar(value=False)
         ttk.Checkbutton(uprow0, text="Workshop Support",
                         variable=self.up_enable_workshop).pack(side="left", padx=(20, 0))
+        self.up_emulate_ticket = tk.BooleanVar(value=False)
+        ttk.Checkbutton(uprow0, text="Emulate Auth Ticket",
+                        variable=self.up_emulate_ticket).pack(side="left", padx=(20, 0))
 
         uprow1 = ttk.Frame(self.uproxy_frame)
         uprow1.pack(fill="x", pady=2)
@@ -3457,19 +3460,19 @@ class PatchBuilderApp:
                 f"FakeAppId={fake_appid}",
                 f"Language={language}",
             ]
-            if self.up_disable_manual_dispatch.get():
-                ini_lines.append("DisableManualDispatch=1")
             if not self.up_unlock_dlc.get():
                 ini_lines.append("UnlockDLC=0")
-            if self.up_enable_workshop.get():
-                ini_lines.append("EnableWorkshop=1")
-            if self.up_emulate_ticket.get():
-                ini_lines.append("EmulateTicket=1")
             ini_lines.append("")
             ini_lines.append("[Misc]")
             ini_lines.append("Debug=1")
+            if self.up_disable_manual_dispatch.get():
+                ini_lines.append("DisableManualDispatch=1")
             if self.up_achievements.get():
                 ini_lines.append("AchievementPopups=1")
+            if self.up_enable_workshop.get():
+                ini_lines.append("WorkshopSupport=1")
+            if self.up_emulate_ticket.get():
+                ini_lines.append("EmulateTicket=1")
             ini_content = "\n".join(ini_lines) + "\n"
             ini_path.write_text(ini_content, encoding="utf-8")
             self.root.after(0, lambda: self.log(f"  Created OnlineFix.ini (RealAppId={real_appid})\n", "ok"))

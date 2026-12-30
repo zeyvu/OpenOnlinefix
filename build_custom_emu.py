@@ -82,6 +82,8 @@ static HINSTANCE g_hinstDLL = NULL;
 static volatile int g_initialized = 0;
 static int g_disable_manual_dispatch = 0;
 static int g_achievement_popups = 0;
+static int g_emulate_ticket = 0;
+static int g_workshop_support = 0;
 static volatile int g_valve_ever_inited = 0;  // tracks if valve DLL was ever successfully initialized
 
 // ==================== Valve DLL ====================
@@ -352,8 +354,10 @@ static void load_config(void) {{
         g_disable_manual_dispatch = GetPrivateProfileIntA("Misc", "DisableManualDispatch", 0, use_path);
         g_achievement_popups = GetPrivateProfileIntA("Misc", "AchievementPopups", 0, use_path);
         if (!g_achievement_popups) g_achievement_popups = GetPrivateProfileIntA("Main", "AchievementPopups", 0, use_path);
+        g_emulate_ticket = GetPrivateProfileIntA("Misc", "EmulateTicket", 0, use_path);
+        g_workshop_support = GetPrivateProfileIntA("Misc", "WorkshopSupport", 0, use_path);
         if (nobom) DeleteFileA(nobom);
-        emu_log("Config: FakeAppId=%u RealAppId=%u (from %s)", g_app_id, g_real_app_id, ini_path);
+        emu_log("Config: FakeAppId=%u RealAppId=%u EmulateTicket=%d WorkshopSupport=%d (from %s)", g_app_id, g_real_app_id, g_emulate_ticket, g_workshop_support, ini_path);
     }} else {{
         // No OnlineFix.ini -- try steam_appid.txt
         UINT32 txt_id = read_appid_from_file(g_our_path);
@@ -815,13 +819,13 @@ __declspec(dllexport) int __cdecl SteamAPI_ManualDispatch_GetNextCallback(int hS
     }}
     if (!fn_valve_GetNextCB) return 0;
     int ret = fn_valve_GetNextCB(hSteamPipe, pMsg);
-    if (ret && pMsg && pMsg->m_pubParam) {{
+    if (ret && pMsg && pMsg->m_pubParam && g_emulate_ticket) {{
         // ValidateAuthTicketResponse_t (143) or GSValidateAuthTicketResponse (207)
         // Layout: UINT64 SteamID (8), int eAuthSessionResponse (4), UINT64 OwnerSteamID (8)
         if ((pMsg->m_iCallback == 143 || pMsg->m_iCallback == 207) && pMsg->m_cubParam >= 12) {{
             int* pResponse = (int*)(pMsg->m_pubParam + 8);
             if (*pResponse != 0) {{
-                emu_log("Auth callback %d: forcing response %d -> OK (0)", pMsg->m_iCallback, *pResponse);
+                emu_log("Auth callback %d: forcing response %d -> OK (0, EmulateTicket=1)", pMsg->m_iCallback, *pResponse);
                 *pResponse = 0;  // k_EAuthSessionResponseOK
             }}
         }}
@@ -830,14 +834,30 @@ __declspec(dllexport) int __cdecl SteamAPI_ManualDispatch_GetNextCallback(int hS
 }}
 
 // ==================== Auth overrides ====================
-// BeginAuthSession: force OK for local/P2P validation
+// BeginAuthSession: when EmulateTicket=1, force OK; otherwise forward to valve
 __declspec(dllexport) int __cdecl SteamAPI_ISteamUser_BeginAuthSession(void* self, const void* pAuthTicket, int cbAuthTicket, UINT64 steamID) {{
-    emu_log("BeginAuthSession(ticket=%p, len=%d, steamID=%llu) -> OK (forced)", pAuthTicket, cbAuthTicket, steamID);
-    return 0;  // k_EBeginAuthSessionResultOK
+    if (g_emulate_ticket) {{
+        emu_log("BeginAuthSession(ticket=%p, len=%d, steamID=%llu) -> OK (forced, EmulateTicket=1)", pAuthTicket, cbAuthTicket, steamID);
+        return 0;  // k_EBeginAuthSessionResultOK
+    }}
+    emu_log("BeginAuthSession(ticket=%p, len=%d, steamID=%llu) -> forwarding to valve", pAuthTicket, cbAuthTicket, steamID);
+    typedef int (__cdecl *pfn_t)(void*, const void*, int, UINT64);
+    static pfn_t fn = NULL;
+    if (!fn) fn = (pfn_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUser_BeginAuthSession");
+    if (fn) return fn(self, pAuthTicket, cbAuthTicket, steamID);
+    return 0;
 }}
 
 __declspec(dllexport) void __cdecl SteamAPI_ISteamUser_EndAuthSession(void* self, UINT64 steamID) {{
-    emu_log("EndAuthSession(%llu) -> no-op", steamID);
+    if (g_emulate_ticket) {{
+        emu_log("EndAuthSession(%llu) -> no-op (EmulateTicket=1)", steamID);
+        return;
+    }}
+    emu_log("EndAuthSession(%llu) -> forwarding to valve", steamID);
+    typedef void (__cdecl *pfn_t)(void*, UINT64);
+    static pfn_t fn = NULL;
+    if (!fn) fn = (pfn_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUser_EndAuthSession");
+    if (fn) fn(self, steamID);
 }}
 
 __declspec(dllexport) void __cdecl SteamAPI_ISteamUser_CancelAuthTicket(void* self, UINT32 hAuthTicket) {{
@@ -876,6 +896,7 @@ static pfn_ugc_remove_fav_t       fn_ugc_remove_fav = NULL;
 static pfn_ugc_init_ws_t          fn_ugc_init_ws = NULL;
 
 static UINT32 fix_appid(UINT32 id) {{
+    if (!g_workshop_support) return id;
     return (id == g_app_id && g_real_app_id != g_app_id) ? g_real_app_id : id;
 }}
 
