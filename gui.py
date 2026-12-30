@@ -760,31 +760,18 @@ class PatchBuilderApp:
 
         row3 = ttk.Frame(cfg_frame)
         row3.pack(fill="x", pady=2)
-        ttk.Label(row3, text="OEP RVA (hex):").pack(side="left")
-        self.oep_rva = tk.StringVar(value="")
-        ttk.Entry(row3, textvariable=self.oep_rva, width=12).pack(side="left", padx=(8, 20))
         self.unlock_dlc = tk.BooleanVar(value=True)
-        ttk.Checkbutton(row3, text="Unlock All DLC", variable=self.unlock_dlc).pack(side="left", padx=(20, 0))
+        ttk.Checkbutton(row3, text="Unlock All DLC", variable=self.unlock_dlc).pack(side="left")
         self.needs_stubdrm = tk.BooleanVar(value=False)
-        ttk.Checkbutton(row3, text="Needs StubDRM", variable=self.needs_stubdrm).pack(side="left", padx=(20, 0))
+        self.oep_rva = tk.StringVar(value="")
 
-        # === Relay Settings ===
-        relay_frame = ttk.LabelFrame(main, text=" Relay Server ", padding=6)
-        relay_frame.pack(fill="x", pady=(0, 8))
-        rrow = ttk.Frame(relay_frame)
-        rrow.pack(fill="x", pady=2)
-        ttk.Label(rrow, text="Server:").pack(side="left")
+        # Legacy vars (kept for compatibility with save/load config)
         self.relay_server = tk.StringVar(value="127.0.0.1")
-        ttk.Entry(rrow, textvariable=self.relay_server, width=20).pack(side="left", padx=(8, 12))
-        ttk.Label(rrow, text="Port:").pack(side="left")
         self.relay_port = tk.StringVar(value="1337")
-        ttk.Entry(rrow, textvariable=self.relay_port, width=8).pack(side="left", padx=(8, 12))
         self.relay_enabled = tk.BooleanVar(value=True)
-        ttk.Checkbutton(rrow, text="Enabled", variable=self.relay_enabled).pack(side="left", padx=(12, 0))
 
-        # === Emulator Settings (shown only in emu mode) ===
+        # === Emulator Settings (hidden by default, shown only in emu mode) ===
         self.emu_frame = ttk.LabelFrame(main, text=" Emulator Settings ", padding=10)
-        self.emu_frame.pack(fill="x", pady=(0, 8))
 
         erow0 = ttk.Frame(self.emu_frame)
         erow0.pack(fill="x", pady=2)
@@ -865,29 +852,21 @@ class PatchBuilderApp:
                                     command=self.start_auto_patch)
         self.auto_btn.pack(side="left", padx=(0, 8))
 
-        self.build_btn = ttk.Button(btn_frame, text="Build Only", command=self.start_build)
-        self.build_btn.pack(side="left", padx=(0, 8))
-
         self.restore_btn = ttk.Button(btn_frame, text="Restore Original",
                                        style="Restore.TButton", command=self.restore)
         self.restore_btn.pack(side="left", padx=(0, 8))
 
+        self.launch_btn = ttk.Button(btn_frame, text="Launch Game",
+                                      style="Launch.TButton", command=self.launch_game)
+        self.launch_btn.pack(side="left", padx=(0, 8))
+
         self.scan_btn = ttk.Button(btn_frame, text="Scan All Games",
                                     command=self.batch_scan_games)
-        self.scan_btn.pack(side="left", padx=(0, 8))
+        self.scan_btn.pack(side="left")
 
-        self.launch_btn = ttk.Button(btn_frame, text="Launch",
-                                      style="Launch.TButton", command=self.launch_game)
-        self.launch_btn.pack(side="left")
-
-        self.deploy_btn = ttk.Button(btn_frame, text="Deploy",
-                                      style="Deploy.TButton", command=self.start_deploy)
-        self.deploy_btn.pack(side="left", padx=(8, 0))
-
-        cfg_btns = ttk.Frame(btn_frame)
-        cfg_btns.pack(side="right")
-        ttk.Button(cfg_btns, text="Save Config", command=self.save_config).pack(side="left", padx=2)
-        ttk.Button(cfg_btns, text="Load Config", command=self.load_config).pack(side="left", padx=2)
+        # Keep build/deploy for advanced use but reference them
+        self.build_btn = ttk.Button(btn_frame, text="Build Only", command=self.start_build)
+        self.deploy_btn = ttk.Button(btn_frame, text="Deploy", command=self.start_deploy)
 
         # === Progress ===
         prog_frame = ttk.Frame(main)
@@ -973,8 +952,6 @@ class PatchBuilderApp:
                 self.scan_btn.configure(text="Scan DLLs", command=self.scan_dlls)
                 self.root.title("Steam Patch Builder — Emulator Mode (Goldberg LAN)")
             elif mode == "universal_proxy":
-                self.uproxy_frame.pack(fill="x", pady=(0, 8), after=self.cfg_frame)
-                self.build_btn.configure(text="Build + Deploy Proxy")
                 self.scan_btn.configure(text="Scan All Games", command=self.batch_scan_games)
                 self.root.title("OpenOnlineFix — Universal Patch Tool")
             else:
@@ -1648,7 +1625,7 @@ class PatchBuilderApp:
     # ===================== BUILD =====================
 
     def start_auto_patch(self):
-        """One-click: detect, build all needed DLLs, deploy to game."""
+        """One-click: detect, build proxy, deploy to game."""
         game_dir = self.game_dir.get().strip()
         if not game_dir or not Path(game_dir).exists():
             d = filedialog.askdirectory(title="Select Game Directory")
@@ -1664,45 +1641,255 @@ class PatchBuilderApp:
             messagebox.showerror("No EXE", "Could not find game EXE. Set it manually.")
             return
 
+        real_appid = self.real_appid.get().strip()
+        if not real_appid or real_appid == "0":
+            messagebox.showerror("No AppID", "Could not detect AppID. Set it manually or click Search.")
+            return
+
         if self.building:
             return
 
         self.building = True
         self.clear_log()
         self.set_buttons(False)
-        self.set_status("Auto-patching...", "#89b4fa")
-        self.log("AUTO PATCH\n", "info")
+        self.set_status("Patching...", "#89b4fa")
+        self.log("PATCH GAME (Universal Proxy)\n", "info")
         self.log("=" * 60 + "\n", "dim")
 
-        mode = self.mode_var.get()
         arch = self.arch_var.get()
-        method = self.injection_var.get()
-        self.log(f"  Game: {self.game_name.get()}\n", "ok")
-        self.log(f"  Mode: {mode}  |  Arch: {arch}  |  Method: {method}\n", "ok")
-        self.log(f"  AppID: {self.real_appid.get()} -> {self.fake_appid.get()}\n", "dim")
-
-        if mode == "emulator":
-            self.log(f"  GBE Emulator mode — no hook DLLs needed\n", "info")
-            self.log("=" * 60 + "\n", "dim")
-            threading.Thread(target=self._auto_patch_emu_thread, daemon=True).start()
-            return
-
-        # Select all required DLLs based on detected method
-        proxy_scripts = ("build_winmm_proxy.py", "build_version_proxy.py", "build_dinput8_proxy.py")
-        for name, (var, script) in self.dll_vars.items():
-            if method == "hook" and script == "build_steamapi_proxy.py":
-                var.set(False)
-            elif method == "proxy" and script in proxy_scripts:
-                var.set(False)
-            elif "StubDRM" in name:
-                var.set(self.needs_stubdrm.get())
-            else:
-                var.set(True)
-
-        self.log(f"  Building and deploying...\n", "dim")
+        self.log(f"  Game:  {self.game_name.get()}\n", "ok")
+        self.log(f"  Arch:  {arch}\n", "ok")
+        self.log(f"  AppID: {real_appid} -> {self.fake_appid.get()} (Spacewar)\n", "dim")
+        self.log(f"  Dir:   {game_dir}\n", "dim")
         self.log("=" * 60 + "\n", "dim")
 
-        threading.Thread(target=self._auto_patch_thread, daemon=True).start()
+        threading.Thread(target=self._auto_patch_universal_thread, daemon=True).start()
+
+    def _auto_patch_universal_thread(self):
+        """Build custom emu proxy and deploy to game. This is the main patch flow."""
+        import shutil, time
+        try:
+            arch = self.arch_var.get()
+            game_dir = Path(self.game_dir.get().strip())
+            real_appid = self.real_appid.get().strip()
+            fake_appid = self.fake_appid.get().strip() or "480"
+            steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+            valve_name = steamapi.replace(".dll", "_valve.dll")
+
+            self.root.after(0, lambda: self.progress.configure(maximum=4, value=0))
+
+            # === Step 1: Build proxy DLL ===
+            self.root.after(0, lambda: (
+                self.log("[1/4] Building proxy DLL...\n", "info"),
+                self.set_status("Building proxy...", "#89b4fa"),
+                self.progress.configure(value=0),
+            ))
+
+            build_script = SCRIPT_DIR / "build_custom_emu.py"
+            if not build_script.exists():
+                self.root.after(0, lambda: self.log("  ERROR: build_custom_emu.py not found!\n", "err"))
+                raise FileNotFoundError("build_custom_emu.py")
+
+            r = subprocess.run(
+                [sys.executable, str(build_script), "--arch", arch],
+                capture_output=True, text=True, timeout=120,
+                cwd=str(SCRIPT_DIR),
+            )
+            self._log_output(r)
+            if r.returncode != 0:
+                self.root.after(0, lambda: self.log("  ERROR: Proxy build failed!\n", "err"))
+                raise RuntimeError("Proxy build failed")
+
+            proxy_dll = BUILD_DIR / "custom_emu_build" / steamapi
+            if not proxy_dll.exists():
+                self.root.after(0, lambda: self.log(f"  ERROR: Built DLL not found at {proxy_dll}\n", "err"))
+                raise FileNotFoundError(str(proxy_dll))
+
+            proxy_size = proxy_dll.stat().st_size
+            self.root.after(0, lambda s=proxy_size: self.log(f"  Built {steamapi} ({s:,} bytes)\n", "ok"))
+
+            # === Step 2: Find steam_api DLL in game directory ===
+            self.root.after(0, lambda: (
+                self.log("\n[2/4] Finding game's Steam DLL...\n", "info"),
+                self.set_status("Scanning game...", "#89b4fa"),
+                self.progress.configure(value=1),
+            ))
+
+            detection = getattr(self, '_detection_result', None)
+
+            # Find where steam_api DLL lives
+            steamapi_path = None
+            if detection and detection.get("steamapi_path"):
+                p = Path(detection["steamapi_path"])
+                if p.exists():
+                    steamapi_path = p
+            if not steamapi_path:
+                # Search common locations
+                for candidate in self._find_steamapi_dll(game_dir, steamapi):
+                    steamapi_path = candidate
+                    break
+
+            if not steamapi_path:
+                self.root.after(0, lambda sa=steamapi: self.log(
+                    f"  WARNING: {sa} not found in game directory.\n"
+                    f"  Deploying proxy to game root anyway.\n", "warn"))
+                deploy_dir = game_dir
+            else:
+                deploy_dir = steamapi_path.parent
+                self.root.after(0, lambda p=str(deploy_dir): self.log(f"  Found at: {p}\n", "ok"))
+
+            # === Step 3: Deploy proxy ===
+            self.root.after(0, lambda: (
+                self.log("\n[3/4] Deploying proxy...\n", "info"),
+                self.set_status("Deploying...", "#89b4fa"),
+                self.progress.configure(value=2),
+            ))
+
+            self._pre_deploy_cleanup(str(game_dir))
+            time.sleep(0.3)
+
+            main_dll = deploy_dir / steamapi
+            valve_dll = deploy_dir / valve_name
+            # Also check old-style backup
+            old_backup = deploy_dir / steamapi.replace(".dll", "_o.dll")
+
+            # Determine if we need to backup the original valve DLL
+            if valve_dll.exists():
+                vsize = valve_dll.stat().st_size
+                if vsize == proxy_size:
+                    self.root.after(0, lambda: self.log("  WARNING: valve backup is our proxy, removing\n", "warn"))
+                    valve_dll.unlink()
+                else:
+                    self.root.after(0, lambda n=valve_name, s=vsize: self.log(
+                        f"  Valve DLL backup exists: {n} ({s:,} bytes)\n", "ok"))
+            elif old_backup.exists():
+                # Rename old _o.dll backup to _valve.dll
+                old_backup.rename(valve_dll)
+                self.root.after(0, lambda: self.log(
+                    f"  Renamed old backup to {valve_name}\n", "ok"))
+
+            if not valve_dll.exists():
+                if main_dll.exists():
+                    msize = main_dll.stat().st_size
+                    if msize == proxy_size:
+                        self.root.after(0, lambda: self.log(
+                            f"  ERROR: {steamapi} is already our proxy and original is lost!\n"
+                            f"  Verify game files via Steam to restore, then re-patch.\n", "err"))
+                        raise RuntimeError("Original DLL lost")
+                    # Rename original to valve backup
+                    for attempt in range(4):
+                        try:
+                            main_dll.rename(valve_dll)
+                            break
+                        except (PermissionError, OSError):
+                            if attempt < 3:
+                                self.root.after(0, lambda a=attempt: self.log(
+                                    f"  DLL locked, retrying ({a+1}/4)...\n", "warn"))
+                                time.sleep(2)
+                            else:
+                                raise
+                    vsize = valve_dll.stat().st_size
+                    self.root.after(0, lambda n=valve_name, s=vsize: self.log(
+                        f"  Backed up original: {n} ({s:,} bytes)\n", "ok"))
+
+            # Copy proxy as main steam_api DLL
+            for attempt in range(4):
+                try:
+                    shutil.copy2(proxy_dll, main_dll)
+                    break
+                except (PermissionError, OSError):
+                    if attempt < 3:
+                        time.sleep(2)
+                    else:
+                        raise
+            self.root.after(0, lambda s=proxy_size: self.log(
+                f"  Deployed proxy: {steamapi} ({s:,} bytes)\n", "ok"))
+
+            # === Step 4: Write config files ===
+            self.root.after(0, lambda: (
+                self.log("\n[4/4] Writing config...\n", "info"),
+                self.set_status("Writing config...", "#89b4fa"),
+                self.progress.configure(value=3),
+            ))
+
+            # OnlineFix.ini
+            unlock = "true" if self.unlock_dlc.get() else "false"
+            ini = (
+                f"[Main]\n"
+                f"RealAppId={real_appid}\n"
+                f"FakeAppId={fake_appid}\n"
+                f"#Language=english\n"
+                f"BuildId=0\n"
+                f"InstallDir=\n"
+                f"UnlockAllDLC={unlock}\n"
+                f"\n"
+                f"[Misc]\n"
+                f"ExtraProtection=false\n"
+                f"PhotonIntegration=false\n"
+                f"EmulateTicket=false\n"
+            )
+            (deploy_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
+            self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
+
+            # steam_appid.txt (FakeAppId for dev mode)
+            (deploy_dir / "steam_appid.txt").write_text(fake_appid, encoding="ascii")
+            # Also write to game root if different
+            if deploy_dir != game_dir:
+                (game_dir / "steam_appid.txt").write_text(fake_appid, encoding="ascii")
+            self.root.after(0, lambda fid=fake_appid: self.log(
+                f"  steam_appid.txt = {fid}\n", "ok"))
+
+            # Done!
+            self.root.after(0, lambda: (
+                self.progress.configure(value=4),
+                self.set_status("Patch complete!", "#a6e3a1"),
+                self.log(f"\n{'=' * 60}\n", "dim"),
+                self.log("Patch complete! Launch the game.\n", "ok"),
+                self.log(f"  Proxy:  {steamapi} ({proxy_size:,} bytes)\n", "dim"),
+                self.log(f"  Valve:  {valve_name}\n", "dim"),
+                self.log(f"  Config: OnlineFix.ini (AppID {real_appid} -> {fake_appid})\n", "dim"),
+            ))
+        except Exception as e:
+            self.root.after(0, lambda e=e: (
+                self.log(f"\nPatch error: {e}\n", "err"),
+                self.set_status("Patch failed", "#f38ba8"),
+            ))
+        self.root.after(0, lambda: self.set_buttons(True))
+        self.building = False
+
+    def _find_steamapi_dll(self, game_dir, steamapi_name):
+        """Search for steam_api DLL in common game locations. Yields Path objects."""
+        gd = Path(game_dir)
+        # Direct locations
+        for candidate in [
+            gd / steamapi_name,
+            # Unity x64
+            gd / f"{gd.name}_Data" / "Plugins" / "x86_64" / steamapi_name,
+            # Unity x86
+            gd / f"{gd.name}_Data" / "Plugins" / steamapi_name,
+            # Godot / generic
+            gd / "bin" / "x64" / steamapi_name,
+            gd / "bin" / steamapi_name,
+        ]:
+            if candidate.exists():
+                yield candidate
+                return
+        # Search _Data/Plugins directories (Unity games with non-matching names)
+        for data_dir in gd.glob("*_Data/Plugins"):
+            for sub in [data_dir / "x86_64", data_dir]:
+                p = sub / steamapi_name
+                if p.exists():
+                    yield p
+                    return
+        # Search Engine dirs (UE4/UE5)
+        for p in gd.rglob(steamapi_name):
+            if "Engine" in str(p) or "Binaries" in str(p) or "ThirdParty" in str(p):
+                yield p
+                return
+        # Broad recursive search (last resort)
+        for p in gd.rglob(steamapi_name):
+            yield p
+            return
 
     def _auto_patch_thread(self):
         """Background: build all, then deploy."""

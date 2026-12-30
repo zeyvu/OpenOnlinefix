@@ -376,17 +376,68 @@ static void load_config(void) {{
 // ==================== Init helpers ====================
 
 static void prepare_env(void) {{
-    // Env should already be FakeAppId=480 from DllMain.
-    // Ensure it's still 480 (some games may change it between DllMain and Init)
+    // All env vars use FakeAppId (480/Spacewar) so Steam shows Spacewar in friends
     {{
         char fake_str[16];
         snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
         SetEnvironmentVariableA("SteamAppId", fake_str);
         SetEnvironmentVariableA("SteamGameId", fake_str);
+        SetEnvironmentVariableA("SteamOverlayGameId", fake_str);
     }}
-    // steam_appid.txt already written with FakeAppId in DllMain
 
     if (!g_valve_dll) load_valve_functions();
+}}
+
+static int g_overlay_loaded = 0;
+
+static void load_overlay_renderer(void) {{
+    if (g_overlay_loaded) return;
+    g_overlay_loaded = 1;
+
+    // Check if overlay renderer is already loaded
+    const char* ov_name = sizeof(void*) == 8 ? "gameoverlayrenderer64.dll" : "gameoverlayrenderer.dll";
+    HMODULE hOv = GetModuleHandleA(ov_name);
+    if (hOv) {{
+        emu_log("Overlay: %s already loaded at %p", ov_name, hOv);
+        return;
+    }}
+
+    // Find Steam install path from registry and load overlay renderer
+    // This is what OnlineFix's SteamOverlay64.dll does
+    HKEY hKey = NULL;
+    char steam_path[MAX_PATH] = {{0}};
+    DWORD sz = MAX_PATH;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\\\Valve\\\\Steam", 0, KEY_READ | KEY_WOW64_32KEY, &hKey) == 0 ||
+        RegOpenKeyExA(HKEY_CURRENT_USER, "SOFTWARE\\\\Valve\\\\Steam", 0, KEY_READ, &hKey) == 0) {{
+        RegQueryValueExA(hKey, "InstallPath", NULL, NULL, (LPBYTE)steam_path, &sz);
+        RegCloseKey(hKey);
+    }}
+    if (!steam_path[0]) {{
+        emu_log("Overlay: cannot find Steam install path");
+        return;
+    }}
+
+    char ov_path[MAX_PATH];
+    snprintf(ov_path, MAX_PATH, "%s\\\\%s", steam_path, ov_name);
+    hOv = LoadLibraryA(ov_path);
+    if (hOv) {{
+        emu_log("Overlay: loaded %s from Steam dir", ov_name);
+    }} else {{
+        // Try steamclient path
+        const char* cl_name = sizeof(void*) == 8 ? "steamclient64.dll" : "steamclient.dll";
+        HMODULE hCl = GetModuleHandleA(cl_name);
+        if (hCl) {{
+            char cl_path[MAX_PATH];
+            GetModuleFileNameA(hCl, cl_path, MAX_PATH);
+            char* sl = strrchr(cl_path, '\\\\'); if (sl) *sl = 0;
+            snprintf(ov_path, MAX_PATH, "%s\\\\%s", cl_path, ov_name);
+            hOv = LoadLibraryA(ov_path);
+            if (hOv) emu_log("Overlay: loaded %s from steamclient dir", ov_name);
+        }}
+    }}
+    if (!hOv) {{
+        emu_log("Overlay: FAILED to load %s (Shift+Tab won't work)", ov_name);
+    }}
 }}
 
 static void post_init(int success) {{
@@ -398,22 +449,18 @@ static void post_init(int success) {{
         emu_log("WARNING: Valve init failed, Steam features may not work");
     }}
 
-    // Keep ALL env vars as FakeAppId (480/Spacewar) -- do NOT restore SteamAppId
-    // The Steam client caches AppId from env vars. If we switch to an unowned RealAppId,
-    // the overlay disconnects and friends/invites break. Games get RealAppId from
-    // ISteamUtils::GetAppID() override and ISteamApps overrides, not from env vars.
+    // All env vars use FakeAppId (480/Spacewar) for friends display
     {{
         char fake_str[16];
         snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
         SetEnvironmentVariableA("SteamAppId", fake_str);
         SetEnvironmentVariableA("SteamGameId", fake_str);
         SetEnvironmentVariableA("SteamOverlayGameId", fake_str);
-        emu_log("Env kept: SteamAppId=%u SteamGameId=%u (all Spacewar) -- RealAppId=%u via API overrides only", g_app_id, g_app_id, g_real_app_id);
+        emu_log("Env: SteamAppId=%u SteamGameId=%u SteamOverlayGameId=%u (all Spacewar)", g_app_id, g_app_id, g_app_id);
     }}
 
-    // Keep steam_appid.txt as FakeAppId (480) -- don't change to RealAppId
-    // The valve DLL and Steam client read this file; changing it mid-run
-    // causes the overlay and IPC to lose sync with Spacewar session.
+    // Load overlay renderer if not already present (like OnlineFix's SteamOverlay64.dll does)
+    if (success) load_overlay_renderer();
 }}
 
 // ==================== Overridden Exports ====================
@@ -431,13 +478,22 @@ __declspec(dllexport) int __cdecl SteamAPI_Init(void) {{
         ret = fn_valve_Init();
         emu_log("Valve SteamAPI_Init -> %d", ret);
         if (ret) g_valve_ever_inited = 1;
-    }} else if (fn_valve_InitSafe) {{
+    }}
+    // Prefer modern init paths (InitFlat/InternalInit) over old InitSafe
+    // Modern init properly sets up overlay IPC channels
+    if (!g_valve_ever_inited && fn_valve_InitFlat) {{
+        int r = fn_valve_InitFlat(NULL);
+        emu_log("Valve SteamAPI_InitFlat (fallback) -> %d", r);
+        if (r == 0) {{ g_valve_ever_inited = 1; ret = 1; }}
+    }}
+    if (!g_valve_ever_inited && fn_valve_InternalInit) {{
+        int r = fn_valve_InternalInit(NULL, NULL);
+        emu_log("Valve SteamInternal_SteamAPI_Init (fallback) -> %d", r);
+        if (r == 0) {{ g_valve_ever_inited = 1; ret = 1; }}
+    }}
+    if (!g_valve_ever_inited && fn_valve_InitSafe) {{
         ret = fn_valve_InitSafe();
-        emu_log("Valve SteamAPI_InitSafe (fallback) -> %d", ret);
-        if (ret) g_valve_ever_inited = 1;
-    }} else if (fn_valve_InternalInit) {{
-        ret = fn_valve_InternalInit(NULL, NULL) == 0 ? 1 : 0;
-        emu_log("Valve SteamInternal_SteamAPI_Init (fallback) -> %d", ret);
+        emu_log("Valve SteamAPI_InitSafe (last fallback) -> %d", ret);
         if (ret) g_valve_ever_inited = 1;
     }}
     post_init(ret);
@@ -916,11 +972,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
             emu_log("Game: %s | FakeAppID=%u RealAppID=%u", exn ? exn+1 : exe_name, g_app_id, g_real_app_id);
         }}
 
-        // Set env to FakeAppId (480/Spacewar) from the START
-        // Steam client IPC caches AppId early — if it sees an unowned RealAppId,
-        // valve init fails and overlay never attaches (Cuphead, Overcooked, etc.)
-        // Keep everything as 480 until AFTER valve init succeeds.
-        // Games that need RealAppId get it from ISteamApps::GetAppId() override.
+        // All env vars use FakeAppId (480/Spacewar) so Steam shows Spacewar
         {{
             char fake_str[16];
             snprintf(fake_str, sizeof(fake_str), "%u", g_app_id);
@@ -930,7 +982,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
             SetEnvironmentVariableA("SteamClientLaunch", "1");
             SetEnvironmentVariableA("SteamEnv", "1");
         }}
-        // Write steam_appid.txt with FakeAppId for valve init
+        // Write steam_appid.txt with FakeAppId (Spacewar) for dev mode
         {{
             char txt[MAX_PATH]; FILE* tf;
             snprintf(txt, MAX_PATH, "%s\\\\steam_appid.txt", g_our_path);
@@ -945,7 +997,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {{
                 if (tf) {{ fprintf(tf, "%u", g_app_id); fclose(tf); }}
             }}
         }}
-        emu_log("Env: SteamAppId=%u (Spacewar), will restore RealAppId=%u after init", g_app_id, g_real_app_id);
+        emu_log("Env: SteamAppId=%u SteamGameId=%u OverlayGameId=%u (all Spacewar)", g_app_id, g_app_id, g_app_id);
 
         // Load valve DLL function pointers (DLL already loaded by Windows loader via .def)
         load_valve_functions();
