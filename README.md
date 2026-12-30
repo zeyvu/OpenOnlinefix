@@ -2,7 +2,7 @@
 
 Open-source Steam patch tool for enabling online multiplayer on games. Reverse-engineered from the OnlineFix patch system and rebuilt from scratch.
 
-**25 games confirmed online working** — overlay, friends, invites all via real Steam. 45+ games tested total.
+**25 games confirmed online working** — overlay, friends, invites all via real Steam. 45 games tested total.
 
 ## Three Patch Modes
 
@@ -96,7 +96,7 @@ All patching is **fully automatic** — the tool detects injection method, archi
 
 ### Lobby Works / MP Not Tested (3)
 
-Proxy deployed and overlay works, but multiplayer not tested with another player yet.
+Proxy deployed but not installed on this machine.
 
 | Game | Arch | Engine |
 |------|------|--------|
@@ -104,27 +104,27 @@ Proxy deployed and overlay works, but multiplayer not tested with another player
 | Bodycam | x64 | UE5 |
 | Hearts of Iron IV | x64 | Paradox Clausewitz |
 
-### Broken (11)
+### Broken — No Overlay (5)
+
+Steam init succeeds, game runs, but Shift+Tab overlay never injects. No Spacewar in friends list, can't invite.
 
 | Game | Arch | Issue |
 |------|------|-------|
 | Cuphead | x64 | Partial overlay — friend list works, but incomplete Shift+Tab |
-| Ultimate Chicken Horse | x64 | Steam init OK, Spacewar runs, but no Shift+Tab overlay or hosting |
-| Gang Beasts | x64 | Unity IL2CPP — Coatsink platform SDK NullRef on PrimaryUser after init |
-| Meccha Chameleon | x64 | UE5 delay-load crash — 449 missing exports in valve DLL |
-| Terraria | x86 | XNA — Steam init OK, game freezes after 11s |
-| The Forest | x64 | Unity Mono — no Shift+Tab overlay, can't host a match |
-| Raft | x64 | Unity — PlayFab server rejects Spacewar tickets, no overlay |
-| Payday 2 | x64 | Diesel engine — stalls at 144MB after Steam init |
-| Phasmophobia | x64 | Unity IL2CPP — cloud auth rejects Spacewar token |
-| Castle Crashers | x86 | SteamStub DRM exits before SteamAPI_Init is reached |
-| Human Fall Flat | x86 | Crashes during init |
+| Ultimate Chicken Horse | x64 | Spacewar runs but no Shift+Tab, can't host |
+| The Forest | x64 | Unity Mono — Spacewar runs but no Shift+Tab, can't host |
+| Overcooked | x86 | Game runs (needs pre-set env + newer valve DLL), no overlay |
+| Human Fall Flat | x86 | Game runs (needs pre-set env + newer valve DLL), no window GUI |
 
-### Broken — Old Patches (2)
+### Broken — Game Crashes or Stalls (6)
 
 | Game | Arch | Issue |
 |------|------|-------|
-| Overcooked | x86 | Valve init fails, no overlay |
+| Gang Beasts | x64 | Unity IL2CPP — Coatsink platform SDK NullRef on PrimaryUser after init |
+| Meccha Chameleon | x64 | UE5 delay-load crash — 449 missing exports in valve DLL |
+| Terraria | x86 | XNA — Steam init OK, ManualDispatch runs, but no GUI window |
+| Payday 2 | x64 | Diesel engine — exits silently after Steam init succeeds |
+| Castle Crashers | x86 | SteamStub DRM v3.1 — Steamless unpack causes 0xc0000142 |
 | Killing Floor 2 | — | Not installed |
 
 ### Server-Side Blocked (4)
