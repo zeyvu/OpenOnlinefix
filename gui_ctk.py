@@ -24,6 +24,18 @@ try:
 except ImportError:
     HAS_PIL = False
 
+# PyInstaller frozen exe: fix paths before importing gui
+if getattr(sys, 'frozen', False):
+    # When frozen, sys._MEIPASS is the temp extraction folder
+    # but we want the exe's directory for SCRIPT_DIR
+    _exe_dir = Path(sys.executable).parent
+    # Add the temp folder to sys.path so gui.py can be found
+    sys.path.insert(0, sys._MEIPASS)
+    # Patch gui module's SCRIPT_DIR after import
+    import gui
+    gui.SCRIPT_DIR = _exe_dir
+    gui.BUILD_DIR = _exe_dir / "build"
+
 # Import backend logic from existing gui.py
 from gui import (
     SCRIPT_DIR, BUILD_DIR, APPID_CACHE,
@@ -32,6 +44,10 @@ from gui import (
     search_steam_appid, run_steamless, get_oep_from_unpacked,
     get_hook_dlls, find_reference_patch, validate_deployed_dlls,
 )
+
+# When frozen, override SCRIPT_DIR to exe location
+if getattr(sys, 'frozen', False):
+    SCRIPT_DIR = Path(sys.executable).parent
 
 APP_VERSION = "1.0.0"
 GITHUB_REPO = "zeyvu/OpenOnlinefix"
