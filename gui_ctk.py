@@ -278,7 +278,6 @@ class App(ctk.CTk):
             ("games", "Games", "\U0001F3AE"),
             ("patch", "Patch Game", "\U0001F527"),
             ("workshop", "Workshop", "\U0001F4E6"),
-            ("settings", "Settings", "\u2699"),
         ]
         for key, label, icon in nav_items:
             btn = SidebarButton(self.sidebar, text=label, icon=icon,
@@ -290,9 +289,14 @@ class App(ctk.CTk):
         spacer = ctk.CTkFrame(self.sidebar, fg_color="transparent")
         spacer.pack(fill="both", expand=True)
 
-        # Bottom section
+        # Bottom section — Settings button above relay status
         sep = ctk.CTkFrame(self.sidebar, height=1, fg_color=C_BORDER)
         sep.pack(fill="x", padx=16, pady=(0, 8))
+
+        settings_btn = SidebarButton(self.sidebar, text="Settings", icon="\u2699",
+                                      command=lambda: self._show_page("settings"))
+        settings_btn.pack(fill="x", padx=10, pady=(0, 4))
+        self.nav_buttons["settings"] = settings_btn
 
         self.relay_status_sidebar = ctk.CTkLabel(
             self.sidebar, text="Relay: Stopped", font=FONT_NAV_SMALL,
@@ -988,6 +992,14 @@ class App(ctk.CTk):
 
     def _scan_games_thread(self):
         self.games_status.configure(text="Scanning...")
+        # Show scanning overlay on the grid
+        for w in self.games_scroll.winfo_children():
+            w.destroy()
+        self._scan_overlay = ctk.CTkLabel(
+            self.games_scroll, text="Scanning games...\nPlease wait",
+            font=("Segoe UI", 18, "bold"), text_color=C_TEXT_DIM,
+            justify="center")
+        self._scan_overlay.pack(expand=True, pady=80)
         threading.Thread(target=self._scan_games, daemon=True).start()
 
     def _scan_games(self):
