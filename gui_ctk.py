@@ -343,7 +343,7 @@ class App(ctk.CTk):
                       height=36, corner_radius=8,
                       command=self._scan_games_thread).pack(side="left", padx=(0, 8))
 
-        ctk.CTkButton(btn_row, text="Add Folder", font=FONT_BODY,
+        ctk.CTkButton(btn_row, text="Add Game Folder", font=FONT_BODY,
                       fg_color="#374151", hover_color="#4b5563",
                       height=36, corner_radius=8,
                       command=self._add_game_folder).pack(side="left", padx=(0, 8))
@@ -440,9 +440,15 @@ class App(ctk.CTk):
         self.game_dir.set(game_info.get("path", ""))
         self.game_name.set(game_info.get("name", ""))
         self.game_exe.set(game_info.get("exe", ""))
-        self.real_appid.set(str(game_info.get("appid", "")))
-        self.ws_appid.set(str(game_info.get("appid", "")))
+        appid = str(game_info.get("appid", ""))
+        if appid and appid != "—":
+            self.real_appid.set(appid)
+            self.ws_appid.set(appid)
+        else:
+            self.real_appid.set("")
+            self.ws_appid.set("")
         self._show_page("patch")
+        self._detect_game()
 
     # ─── Patch Page ────────────────────────────────────────────
     def _build_patch_page(self):
