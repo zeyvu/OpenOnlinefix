@@ -2267,14 +2267,14 @@ def setup_steam_library(game_dir, app_id=None, lua_manifests_dir=None, steam_id=
 \t"UpdateResult"\t\t"0"
 \t"BytesToDownload"\t\t"0"
 \t"BytesDownloaded"\t\t"0"
-\t"AutoUpdateBehavior"\t\t"1"
+\t"AutoUpdateBehavior"\t\t"2"
 \t"AllowOtherDownloadsWhileRunning"\t\t"0"
 }}
 '''
         if not dry_run:
             with open(manifest_path, 'w') as f:
                 f.write(manifest_content)
-        result["steps"].append(f"Created manifest: appmanifest_{app_id}.acf (build {build_id})")
+        result["steps"].append(f"Created manifest: appmanifest_{app_id}.acf (build {build_id}, auto-update disabled)")
 
     # --- Step 3: Create junction from Steam library to cracked game ---
     if create_junction:
@@ -2291,8 +2291,10 @@ def setup_steam_library(game_dir, app_id=None, lua_manifests_dir=None, steam_id=
         else:
             if not dry_run:
                 import subprocess
-                subprocess.run(['cmd', '/c', 'mklink', '/J', steam_game_path, game_subdir],
-                             capture_output=True)
+                subprocess.run(
+                    ['powershell', '-Command',
+                     f'New-Item -ItemType Junction -Path "{steam_game_path}" -Target "{game_subdir}"'],
+                    capture_output=True)
             result["steps"].append(f"Created junction: {steam_game_path} -> {game_subdir}")
 
     # --- Step 4: Deploy proxy DLL ---
