@@ -871,8 +871,8 @@ class PatchBuilderApp:
 
         uprow1b = ttk.Frame(self.uproxy_frame)
         uprow1b.pack(fill="x", pady=2)
-        self.up_add_to_library = tk.BooleanVar(value=False)
-        ttk.Checkbutton(uprow1b, text="Add to Steam Library (manifest + junction + workshop folder)",
+        self.up_add_to_library = tk.BooleanVar(value=True)
+        ttk.Checkbutton(uprow1b, text="Add to Steam Library (full manifest + Play button + workshop)",
                         variable=self.up_add_to_library).pack(side="left")
 
         uprow1c = ttk.Frame(self.uproxy_frame)

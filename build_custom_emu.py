@@ -2112,7 +2112,11 @@ def get_steam_path():
 
 
 def parse_lua_manifest(lua_zip_path):
-    """Parse a lua manifest zip to extract build ID and game name."""
+    """Parse a lua manifest zip to extract build ID, game name, and depot info.
+
+    Returns dict with: name, build_id, app_id, depots (list of depot dicts),
+    dlc_appids, manifest_files (dict of depot_id -> manifest filename in zip).
+    """
     import zipfile, re
     with zipfile.ZipFile(lua_zip_path) as z:
         lua_files = [f for f in z.namelist() if f.endswith('.lua')]
@@ -2120,16 +2124,56 @@ def parse_lua_manifest(lua_zip_path):
             return None
         with z.open(lua_files[0]) as f:
             content = f.read().decode('utf-8', errors='replace')
+        manifest_files_in_zip = [f for f in z.namelist() if f.endswith('.manifest')]
+        manifest_sizes = {}
+        for mf in manifest_files_in_zip:
+            parts = mf.replace('.manifest', '').split('_')
+            if len(parts) == 2:
+                depot_id, manifest_id = parts
+                manifest_sizes[depot_id] = {"manifest_id": manifest_id, "filename": mf,
+                                            "size": z.getinfo(mf).file_size}
+
     build_match = re.search(r'Build:\s*(\d+)', content)
-    name_match = re.search(r'^-- (.+?)$', content, re.MULTILINE)
-    if name_match:
-        name = name_match.group(1).strip()
-        if name.endswith("'s Lua and Manifest Created by Hubcap Manifest"):
-            name_match = re.search(r'^-- (.+?)$', content.split('\n', 1)[1], re.MULTILINE)
     name_line2 = re.search(r'^-- ([A-Z][\w\s:&\'-]+)$', content.split('\n', 2)[1] if '\n' in content else '', re.MULTILINE)
     game_name = name_line2.group(1).strip() if name_line2 else "Unknown"
     build_id = build_match.group(1) if build_match else "0"
-    return {"name": game_name, "build_id": build_id}
+
+    app_id_match = re.search(r'^addappid\((\d+),\s*1', content, re.MULTILINE)
+    app_id = app_id_match.group(1) if app_id_match else None
+
+    depots = []
+    dlc_appids = []
+    current_dlc = None
+    depot_names = {}
+    for line in content.split('\n'):
+        line = line.strip()
+        dlc_match = re.match(r'--.*\(AppID:\s*(\d+)\)', line)
+        if dlc_match:
+            current_dlc = dlc_match.group(1)
+            dlc_appids.append(current_dlc)
+            continue
+        addappid_match = re.match(r'addappid\((\d+),.*--\s*(.+)', line)
+        if addappid_match:
+            depot_names[addappid_match.group(1)] = addappid_match.group(2).strip()
+        manifest_match = re.match(r'setManifestid\((\d+),\s*"(\d+)",\s*(\d+)\)', line)
+        if manifest_match:
+            depot_id = manifest_match.group(1)
+            manifest_id = manifest_match.group(2)
+            size = int(manifest_match.group(3))
+            name = depot_names.get(depot_id, "")
+            if any(p in name.lower() for p in ['linux', 'mac', 'macos', 'osx']):
+                continue
+            depot = {"depot_id": depot_id, "manifest_id": manifest_id, "size": size}
+            if current_dlc and depot_id != app_id:
+                depot["dlcappid"] = current_dlc
+            depots.append(depot)
+            current_dlc = None
+
+    return {
+        "name": game_name, "build_id": build_id, "app_id": app_id,
+        "depots": depots, "dlc_appids": dlc_appids,
+        "manifest_files": manifest_sizes
+    }
 
 
 def scan_game_info(game_dir):
@@ -2198,7 +2242,8 @@ def scan_game_info(game_dir):
 
 
 def setup_steam_library(game_dir, app_id=None, lua_manifests_dir=None, steam_id="76561198585867570",
-                        create_junction=True, deploy_dll=True, setup_workshop=True, dry_run=False):
+                        create_junction=True, deploy_dll=True, setup_workshop=True, dry_run=False,
+                        force_manifest=False):
     """Set up a game for Steam library integration, workshop, and online play.
 
     Steps:
@@ -2228,9 +2273,10 @@ def setup_steam_library(game_dir, app_id=None, lua_manifests_dir=None, steam_id=
     app_id = str(app_id)
     game_subdir = info["game_subdir"]
 
-    # --- Step 1: Parse lua manifest for build ID and game name ---
+    # --- Step 1: Parse lua manifest for build ID, game name, and depots ---
     build_id = "0"
     game_display_name = game_name_folder.replace('_', ' ').title()
+    depots = []
 
     if not lua_manifests_dir:
         lua_manifests_dir = os.path.expanduser(r"~\Downloads\lua-manifests")
@@ -2241,40 +2287,71 @@ def setup_steam_library(game_dir, app_id=None, lua_manifests_dir=None, steam_id=
         if parsed:
             build_id = parsed["build_id"]
             game_display_name = parsed["name"]
-            result["steps"].append(f"Parsed manifest: {game_display_name} (build {build_id})")
+            depots = parsed.get("depots", [])
+            result["steps"].append(f"Parsed manifest: {game_display_name} (build {build_id}, {len(depots)} depots)")
     else:
-        result["steps"].append(f"No lua manifest for AppID {app_id}, using build_id=0")
+        result["steps"].append(f"No lua manifest for AppID {app_id}, using minimal manifest")
 
     # --- Step 2: Create appmanifest ---
     install_dir_name = game_display_name.replace(':', '').replace('?', '').replace('"', '')
     manifest_path = os.path.join(steamapps, f"appmanifest_{app_id}.acf")
 
-    if os.path.exists(manifest_path):
-        result["steps"].append(f"Manifest already exists: {manifest_path}")
-    else:
+    manifest_exists = os.path.exists(manifest_path)
+    needs_upgrade = False
+    if manifest_exists and not force_manifest:
+        with open(manifest_path, 'r') as f:
+            existing = f.read()
+        if 'InstalledDepots' not in existing and depots:
+            needs_upgrade = True
+            result["steps"].append(f"Upgrading minimal manifest to full (adding {len(depots)} depots)")
+        else:
+            result["steps"].append(f"Manifest already exists: {manifest_path}")
+    if not manifest_exists or needs_upgrade or force_manifest:
         import time
-        manifest_content = f'''"AppState"
-{{
-\t"appid"\t\t"{app_id}"
-\t"Universe"\t\t"1"
-\t"name"\t\t"{game_display_name}"
-\t"StateFlags"\t\t"4"
-\t"installdir"\t\t"{install_dir_name}"
-\t"LastUpdated"\t\t"{int(time.time())}"
-\t"SizeOnDisk"\t\t"0"
-\t"buildid"\t\t"{build_id}"
-\t"LastOwner"\t\t"{steam_id}"
-\t"UpdateResult"\t\t"0"
-\t"BytesToDownload"\t\t"0"
-\t"BytesDownloaded"\t\t"0"
-\t"AutoUpdateBehavior"\t\t"2"
-\t"AllowOtherDownloadsWhileRunning"\t\t"0"
-}}
-'''
+        total_size = sum(d.get("size", 0) for d in depots)
+        installed_depots = ""
+        if depots:
+            for d in depots:
+                depot_entry = f'\t\t"{d["depot_id"]}"\n\t\t{{\n'
+                depot_entry += f'\t\t\t"manifest"\t\t"{d["manifest_id"]}"\n'
+                depot_entry += f'\t\t\t"size"\t\t"{d["size"]}"\n'
+                if "dlcappid" in d:
+                    depot_entry += f'\t\t\t"dlcappid"\t\t"{d["dlcappid"]}"\n'
+                depot_entry += '\t\t}\n'
+                installed_depots += depot_entry
+
+        manifest_content = f'"AppState"\n{{\n'
+        manifest_content += f'\t"appid"\t\t"{app_id}"\n'
+        manifest_content += f'\t"Universe"\t\t"1"\n'
+        launcher_path = os.path.join(steam_path, "steam.exe").replace("/", "\\")
+        manifest_content += f'\t"LauncherPath"\t\t"{launcher_path}"\n'
+        manifest_content += f'\t"name"\t\t"{game_display_name}"\n'
+        manifest_content += f'\t"StateFlags"\t\t"4"\n'
+        manifest_content += f'\t"installdir"\t\t"{install_dir_name}"\n'
+        manifest_content += f'\t"LastUpdated"\t\t"{int(time.time())}"\n'
+        manifest_content += f'\t"LastPlayed"\t\t"0"\n'
+        manifest_content += f'\t"SizeOnDisk"\t\t"{total_size}"\n'
+        manifest_content += f'\t"StagingSize"\t\t"0"\n'
+        manifest_content += f'\t"buildid"\t\t"{build_id}"\n'
+        manifest_content += f'\t"LastOwner"\t\t"{steam_id}"\n'
+        manifest_content += f'\t"UpdateResult"\t\t"0"\n'
+        manifest_content += f'\t"BytesToDownload"\t\t"0"\n'
+        manifest_content += f'\t"BytesDownloaded"\t\t"0"\n'
+        manifest_content += f'\t"BytesToStage"\t\t"0"\n'
+        manifest_content += f'\t"BytesStaged"\t\t"0"\n'
+        manifest_content += f'\t"AutoUpdateBehavior"\t\t"2"\n'
+        manifest_content += f'\t"AllowOtherDownloadsWhileRunning"\t\t"0"\n'
+        manifest_content += f'\t"ScheduledAutoUpdate"\t\t"0"\n'
+        if installed_depots:
+            manifest_content += f'\t"InstalledDepots"\n\t{{\n{installed_depots}\t}}\n'
+        manifest_content += f'\t"UserConfig"\n\t{{\n\t\t"language"\t\t"english"\n\t}}\n'
+        manifest_content += f'\t"MountedConfig"\n\t{{\n\t\t"language"\t\t"english"\n\t}}\n'
+        manifest_content += '}\n'
+
         if not dry_run:
             with open(manifest_path, 'w') as f:
                 f.write(manifest_content)
-        result["steps"].append(f"Created manifest: appmanifest_{app_id}.acf (build {build_id}, auto-update disabled)")
+        result["steps"].append(f"Created full manifest: appmanifest_{app_id}.acf (build {build_id}, {len(depots)} depots, auto-update disabled)")
 
     # --- Step 3: Create junction from Steam library to cracked game ---
     if create_junction:
@@ -2546,6 +2623,89 @@ def setup_all_games(games_dir="C:\\Games", lua_manifests_dir=None, dry_run=False
     fail = sum(1 for r in results if not r["success"])
     print(f"[*] Done: {ok} succeeded, {fail} failed, {len(game_dirs) - ok - fail} skipped")
     return results
+
+
+def upgrade_all_manifests(lua_manifests_dir=None, steam_id="76561198585867570"):
+    """Upgrade all existing minimal appmanifests to full manifests with depot info."""
+    steam_path = get_steam_path()
+    if not steam_path:
+        print("Cannot find Steam install path")
+        return
+    steamapps = os.path.join(steam_path, "steamapps")
+    if not lua_manifests_dir:
+        lua_manifests_dir = os.path.expanduser(r"~\Downloads\lua-manifests")
+
+    upgraded = 0
+    skipped = 0
+    for f in os.listdir(steamapps):
+        if not f.startswith("appmanifest_") or not f.endswith(".acf"):
+            continue
+        manifest_path = os.path.join(steamapps, f)
+        with open(manifest_path, 'r') as mf:
+            content = mf.read()
+        if 'InstalledDepots' in content:
+            continue
+        import re
+        app_match = re.search(r'"appid"\s+"(\d+)"', content)
+        if not app_match:
+            continue
+        app_id = app_match.group(1)
+        lua_zip = os.path.join(lua_manifests_dir, f"{app_id}.zip")
+        if not os.path.exists(lua_zip):
+            skipped += 1
+            continue
+        parsed = parse_lua_manifest(lua_zip)
+        if not parsed or not parsed.get("depots"):
+            skipped += 1
+            continue
+        install_match = re.search(r'"installdir"\s+"([^"]+)"', content)
+        install_dir = install_match.group(1) if install_match else parsed["name"]
+        import time
+        depots = parsed["depots"]
+        total_size = sum(d.get("size", 0) for d in depots)
+        installed_depots = ""
+        for d in depots:
+            depot_entry = f'\t\t"{d["depot_id"]}"\n\t\t{{\n'
+            depot_entry += f'\t\t\t"manifest"\t\t"{d["manifest_id"]}"\n'
+            depot_entry += f'\t\t\t"size"\t\t"{d["size"]}"\n'
+            if "dlcappid" in d:
+                depot_entry += f'\t\t\t"dlcappid"\t\t"{d["dlcappid"]}"\n'
+            depot_entry += '\t\t}\n'
+            installed_depots += depot_entry
+
+        launcher_path = os.path.join(steam_path, "steam.exe").replace("/", "\\")
+        manifest_content = f'"AppState"\n{{\n'
+        manifest_content += f'\t"appid"\t\t"{app_id}"\n'
+        manifest_content += f'\t"Universe"\t\t"1"\n'
+        manifest_content += f'\t"LauncherPath"\t\t"{launcher_path}"\n'
+        manifest_content += f'\t"name"\t\t"{parsed["name"]}"\n'
+        manifest_content += f'\t"StateFlags"\t\t"4"\n'
+        manifest_content += f'\t"installdir"\t\t"{install_dir}"\n'
+        manifest_content += f'\t"LastUpdated"\t\t"{int(time.time())}"\n'
+        manifest_content += f'\t"LastPlayed"\t\t"0"\n'
+        manifest_content += f'\t"SizeOnDisk"\t\t"{total_size}"\n'
+        manifest_content += f'\t"StagingSize"\t\t"0"\n'
+        manifest_content += f'\t"buildid"\t\t"{parsed["build_id"]}"\n'
+        manifest_content += f'\t"LastOwner"\t\t"{steam_id}"\n'
+        manifest_content += f'\t"UpdateResult"\t\t"0"\n'
+        manifest_content += f'\t"BytesToDownload"\t\t"0"\n'
+        manifest_content += f'\t"BytesDownloaded"\t\t"0"\n'
+        manifest_content += f'\t"BytesToStage"\t\t"0"\n'
+        manifest_content += f'\t"BytesStaged"\t\t"0"\n'
+        manifest_content += f'\t"AutoUpdateBehavior"\t\t"2"\n'
+        manifest_content += f'\t"AllowOtherDownloadsWhileRunning"\t\t"0"\n'
+        manifest_content += f'\t"ScheduledAutoUpdate"\t\t"0"\n'
+        manifest_content += f'\t"InstalledDepots"\n\t{{\n{installed_depots}\t}}\n'
+        manifest_content += f'\t"UserConfig"\n\t{{\n\t\t"language"\t\t"english"\n\t}}\n'
+        manifest_content += f'\t"MountedConfig"\n\t{{\n\t\t"language"\t\t"english"\n\t}}\n'
+        manifest_content += '}\n'
+
+        with open(manifest_path, 'w') as mf:
+            mf.write(manifest_content)
+        print(f"  Upgraded: {parsed['name']} ({app_id}) - {len(depots)} depots")
+        upgraded += 1
+
+    print(f"\nDone: {upgraded} upgraded, {skipped} skipped (no lua manifest)")
 
 
 if __name__ == "__main__":
