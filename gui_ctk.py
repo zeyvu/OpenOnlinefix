@@ -13,6 +13,16 @@ import json
 import subprocess
 import time
 import sys
+import urllib.request
+import io
+import hashlib
+import re
+
+try:
+    from PIL import Image as PILImage
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
 
 # Import backend logic from existing gui.py
 from gui import (
@@ -22,6 +32,10 @@ from gui import (
     search_steam_appid, run_steamless, get_oep_from_unpacked,
     get_hook_dlls, find_reference_patch, validate_deployed_dlls,
 )
+
+# Image cache directory
+IMG_CACHE_DIR = SCRIPT_DIR / ".img_cache"
+IMG_CACHE_DIR.mkdir(exist_ok=True)
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -83,34 +97,81 @@ class SidebarButton(ctk.CTkButton):
             self.configure(fg_color="transparent", text_color=C_TEXT_DIM)
 
 
+def fetch_steam_header(appid, size=(292, 136)):
+    """Fetch Steam header image for an AppID. Returns CTkImage or None."""
+    if not HAS_PIL or not appid or appid == "—" or appid == "0":
+        return None
+    cache_file = IMG_CACHE_DIR / f"{appid}.jpg"
+    try:
+        if cache_file.exists():
+            img = PILImage.open(str(cache_file))
+        else:
+            url = f"https://cdn.akamai.steamstatic.com/steam/apps/{appid}/header.jpg"
+            req = urllib.request.Request(url, headers={"User-Agent": "OpenOnlineFix/1.0"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = resp.read()
+            img = PILImage.open(io.BytesIO(data))
+            img.save(str(cache_file), "JPEG", quality=85)
+        img = img.resize(size, PILImage.LANCZOS)
+        return ctk.CTkImage(light_image=img, dark_image=img, size=size)
+    except Exception:
+        return None
+
+
 class GameCard(ctk.CTkFrame):
-    """A game card widget showing name, AppID, and patch status."""
-    def __init__(self, master, game_info, on_click=None, **kwargs):
+    """A game card widget showing cover image, name, AppID, and patch status."""
+    def __init__(self, master, game_info, on_click=None, ctk_image=None, **kwargs):
         super().__init__(master, corner_radius=10, fg_color=C_CARD_BG,
                          border_width=1, border_color=C_BORDER, **kwargs)
         self.game_info = game_info
         self.on_click = on_click
+        self._ctk_image = ctk_image  # prevent GC
         self.configure(cursor="hand2")
 
-        # Card content
+        # Card content — image on top, info below
+        # Header image
+        if ctk_image:
+            img_label = ctk.CTkLabel(self, image=ctk_image, text="",
+                                      corner_radius=10)
+            img_label.pack(fill="x", padx=2, pady=(2, 0))
+            img_label.bind("<Button-1>", self._on_click)
+        else:
+            # Placeholder gradient bar
+            placeholder = ctk.CTkFrame(self, height=60, fg_color="#1f2937",
+                                        corner_radius=8)
+            placeholder.pack(fill="x", padx=6, pady=(6, 0))
+            placeholder.pack_propagate(False)
+            ctk.CTkLabel(placeholder, text=game_info.get("name", "?")[0].upper(),
+                         font=("Segoe UI", 24, "bold"), text_color="#374151").pack(
+                expand=True)
+            placeholder.bind("<Button-1>", self._on_click)
+
+        # Info section
         pad = ctk.CTkFrame(self, fg_color="transparent")
-        pad.pack(fill="both", expand=True, padx=14, pady=12)
+        pad.pack(fill="both", expand=True, padx=10, pady=(6, 10))
 
         # Game name
         name = game_info.get("name", "Unknown")
-        ctk.CTkLabel(pad, text=name, font=("Segoe UI", 13, "bold"),
-                     text_color=C_TEXT_BRIGHT, anchor="w", wraplength=200).pack(
-            fill="x", anchor="w")
+        name_label = ctk.CTkLabel(pad, text=name, font=("Segoe UI", 12, "bold"),
+                                   text_color=C_TEXT_BRIGHT, anchor="w", wraplength=240)
+        name_label.pack(fill="x", anchor="w")
+        name_label.bind("<Button-1>", self._on_click)
 
-        # AppID
+        # AppID + date
         appid = game_info.get("appid", "—")
-        ctk.CTkLabel(pad, text=f"App ID: {appid}", font=FONT_SMALL,
-                     text_color=C_TEXT_DIM, anchor="w").pack(fill="x", anchor="w", pady=(2, 0))
+        info_text = f"App ID: {appid}"
+        engine = game_info.get("engine", "")
+        if engine:
+            info_text += f"  •  {engine}"
+        info_label = ctk.CTkLabel(pad, text=info_text, font=("Segoe UI", 9),
+                                   text_color=C_TEXT_DIM, anchor="w")
+        info_label.pack(fill="x", anchor="w", pady=(1, 0))
+        info_label.bind("<Button-1>", self._on_click)
 
         # Status badge
         status = game_info.get("status", "unknown")
         badge_frame = ctk.CTkFrame(pad, fg_color="transparent")
-        badge_frame.pack(fill="x", anchor="w", pady=(8, 0))
+        badge_frame.pack(fill="x", anchor="w", pady=(6, 0))
 
         if status == "patched":
             badge_color = C_GREEN
@@ -120,27 +181,18 @@ class GameCard(ctk.CTkFrame):
             badge_text = "UNPATCHED"
         else:
             badge_color = C_TEXT_DIM
-            badge_text = "UNKNOWN"
+            badge_text = "NO STEAM API"
 
         badge = ctk.CTkLabel(badge_frame, text=f" {badge_text} ", font=("Segoe UI", 9, "bold"),
                              fg_color=badge_color, text_color="#000000", corner_radius=4,
                              height=20)
         badge.pack(side="left")
+        badge.bind("<Button-1>", self._on_click)
 
-        # Engine info
-        engine = game_info.get("engine", "")
-        if engine:
-            ctk.CTkLabel(badge_frame, text=engine, font=("Segoe UI", 9),
-                         text_color=C_TEXT_DIM).pack(side="left", padx=(8, 0))
-
-        # Click binding
+        # Click binding on self
         self.bind("<Button-1>", self._on_click)
-        for child in self.winfo_children():
-            child.bind("<Button-1>", self._on_click)
-            for gc in child.winfo_children():
-                gc.bind("<Button-1>", self._on_click)
-                for ggc in gc.winfo_children():
-                    ggc.bind("<Button-1>", self._on_click)
+        pad.bind("<Button-1>", self._on_click)
+        badge_frame.bind("<Button-1>", self._on_click)
 
         # Hover effect
         self.bind("<Enter>", lambda e: self.configure(fg_color=C_CARD_HOVER))
@@ -161,6 +213,7 @@ class App(ctk.CTk):
 
         # State
         self.games = []
+        self._image_cache = {}  # appid -> CTkImage
         self.selected_game = None
         self.mode_var = tk.StringVar(value="universal_proxy")
         self.game_dir = tk.StringVar(value="")
@@ -342,12 +395,15 @@ class App(ctk.CTk):
                 for c in range(cols):
                     row_frame.columnconfigure(c, weight=1, uniform="card")
 
-            card = GameCard(row_frame, game, on_click=self._on_game_click)
+            img = self._image_cache.get(game.get("appid", ""))
+            card = GameCard(row_frame, game, on_click=self._on_game_click, ctk_image=img)
             card.grid(row=0, column=i % cols, padx=6, pady=4, sticky="nsew")
 
         patched = sum(1 for g in display if g.get("status") == "patched")
+        unpatched = sum(1 for g in display if g.get("status") == "unpatched")
         total = len(display)
-        self.games_status.configure(text=f"{total} games found — {patched} patched, {total - patched} unpatched")
+        self.games_status.configure(
+            text=f"{total} games  —  {patched} patched, {unpatched} unpatched, {total - patched - unpatched} no steam API")
 
     def _filter_games(self):
         query = self.search_var.get().lower().strip()
@@ -934,36 +990,46 @@ class App(ctk.CTk):
                 exes.sort(key=lambda x: x.stat().st_size, reverse=True)
                 game_info["exe"] = exes[0].name
 
-            # Check AppID
+            # Check AppID from cache — normalize both sides (strip spaces, &, punctuation)
             name_lower = entry.name.lower().strip()
+            name_normalized = re.sub(r'[^a-z0-9]', '', name_lower)
             for key, appid in APPID_CACHE.items():
-                if key in name_lower or name_lower in key:
+                key_normalized = re.sub(r'[^a-z0-9]', '', key)
+                if key_normalized == name_normalized or key_normalized in name_normalized or name_normalized in key_normalized:
                     game_info["appid"] = str(appid)
                     break
 
+            # Check steam_appid.txt (prefer real appid, skip 480)
             appid_file = entry / "steam_appid.txt"
             if appid_file.exists():
                 try:
                     val = appid_file.read_text().strip()
-                    if val.isdigit():
+                    if val.isdigit() and val != "480":
                         game_info["appid"] = val
                 except Exception:
                     pass
 
-            # Detect patch status
-            has_proxy = (entry / "steam_api64_valve.dll").exists() or \
-                        (entry / "steam_api64_o.dll").exists()
-            has_hook = (entry / "winmm.dll").exists() and (
-                (entry / "OnlineFix64.dll").exists() or (entry / "OnlineFix.dll").exists())
-            has_onlinefix_ini = (entry / "OnlineFix.ini").exists()
+            # Detect patch status — RECURSIVE check in subdirs too
+            # Proxy mode: steam_api64_valve.dll or steam_api64_o.dll anywhere
+            has_proxy = any(entry.rglob("steam_api64_valve.dll")) or \
+                        any(entry.rglob("steam_api_valve.dll")) or \
+                        any(entry.rglob("steam_api64_o.dll")) or \
+                        any(entry.rglob("steam_api_o.dll"))
+            # Hook mode: OnlineFix DLL in root
+            has_hook = (entry / "OnlineFix64.dll").exists() or \
+                       (entry / "OnlineFix.dll").exists()
+            # OnlineFix.ini anywhere
+            has_onlinefix_ini = any(entry.rglob("OnlineFix.ini"))
 
             if has_proxy or has_hook or has_onlinefix_ini:
                 game_info["status"] = "patched"
             else:
-                # Check subdirs for steam_api DLLs
-                steam_api = find_steamapi_dll(str(entry), "x64")
-                if steam_api:
+                # Check if game even HAS steam_api (recursive)
+                has_steamapi = any(entry.rglob("steam_api64.dll")) or \
+                               any(entry.rglob("steam_api.dll"))
+                if has_steamapi:
                     game_info["status"] = "unpatched"
+                # else stays "unknown" (no steam API found)
 
             # Engine detection
             if any(entry.glob("*_Data")):
@@ -976,6 +1042,17 @@ class App(ctk.CTk):
             games.append(game_info)
 
         self.games = games
+        self.after(0, lambda: self._populate_games_grid())
+
+        # Fetch images in background
+        self.after(0, lambda: self.games_status.configure(
+            text=f"Loading images... ({len(games)} games)"))
+        for game in games:
+            appid = game.get("appid", "—")
+            if appid and appid != "—" and appid != "0" and appid not in self._image_cache:
+                img = fetch_steam_header(appid)
+                if img:
+                    self._image_cache[appid] = img
         self.after(0, lambda: self._populate_games_grid())
 
     def _auto_patch(self):

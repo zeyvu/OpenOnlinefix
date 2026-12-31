@@ -26,3 +26,4 @@ build_peak/
 # OS
 Thumbs.db
 .DS_Store
+.img_cache/
