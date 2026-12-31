@@ -990,46 +990,61 @@ class App(ctk.CTk):
                 exes.sort(key=lambda x: x.stat().st_size, reverse=True)
                 game_info["exe"] = exes[0].name
 
-            # Check AppID from cache — normalize both sides (strip spaces, &, punctuation)
-            name_lower = entry.name.lower().strip()
-            name_normalized = re.sub(r'[^a-z0-9]', '', name_lower)
+            # --- AppID resolution (multiple sources) ---
+            resolved_appid = None
+
+            # 1. Check APPID_CACHE by normalized folder name
+            name_normalized = re.sub(r'[^a-z0-9]', '', entry.name.lower())
             for key, appid in APPID_CACHE.items():
                 key_normalized = re.sub(r'[^a-z0-9]', '', key)
-                if key_normalized == name_normalized or key_normalized in name_normalized or name_normalized in key_normalized:
-                    game_info["appid"] = str(appid)
+                if key_normalized == name_normalized or \
+                   key_normalized in name_normalized or \
+                   name_normalized in key_normalized:
+                    resolved_appid = str(appid)
                     break
 
-            # Check steam_appid.txt (prefer real appid, skip 480)
+            # 2. Check steam_appid.txt (skip 480 = Spacewar fake)
             appid_file = entry / "steam_appid.txt"
             if appid_file.exists():
                 try:
                     val = appid_file.read_text().strip()
-                    if val.isdigit() and val != "480":
-                        game_info["appid"] = val
+                    if val.isdigit() and val != "480" and int(val) > 0:
+                        resolved_appid = val
                 except Exception:
                     pass
 
+            # 3. Check OnlineFix.ini for RealAppId
+            for ini_path in entry.rglob("OnlineFix.ini"):
+                try:
+                    import configparser
+                    cfg = configparser.ConfigParser()
+                    cfg.read(str(ini_path))
+                    real = cfg.get("Main", "RealAppId", fallback="").strip()
+                    if real and real.isdigit() and int(real) > 0:
+                        resolved_appid = real
+                        break
+                except Exception:
+                    pass
+
+            if resolved_appid and resolved_appid != "0":
+                game_info["appid"] = resolved_appid
+
             # Detect patch status — RECURSIVE check in subdirs too
-            # Proxy mode: steam_api64_valve.dll or steam_api64_o.dll anywhere
             has_proxy = any(entry.rglob("steam_api64_valve.dll")) or \
                         any(entry.rglob("steam_api_valve.dll")) or \
                         any(entry.rglob("steam_api64_o.dll")) or \
                         any(entry.rglob("steam_api_o.dll"))
-            # Hook mode: OnlineFix DLL in root
             has_hook = (entry / "OnlineFix64.dll").exists() or \
                        (entry / "OnlineFix.dll").exists()
-            # OnlineFix.ini anywhere
             has_onlinefix_ini = any(entry.rglob("OnlineFix.ini"))
 
             if has_proxy or has_hook or has_onlinefix_ini:
                 game_info["status"] = "patched"
             else:
-                # Check if game even HAS steam_api (recursive)
                 has_steamapi = any(entry.rglob("steam_api64.dll")) or \
                                any(entry.rglob("steam_api.dll"))
                 if has_steamapi:
                     game_info["status"] = "unpatched"
-                # else stays "unknown" (no steam API found)
 
             # Engine detection
             if any(entry.glob("*_Data")):
@@ -1041,19 +1056,47 @@ class App(ctk.CTk):
 
             games.append(game_info)
 
+        # Show grid IMMEDIATELY (no images yet — instant)
         self.games = games
         self.after(0, lambda: self._populate_games_grid())
 
-        # Fetch images in background
-        self.after(0, lambda: self.games_status.configure(
-            text=f"Loading images... ({len(games)} games)"))
+        # Now fetch images in background, one by one, refreshing grid as they arrive
+        self._fetch_images_progressively(games)
+
+    def _fetch_images_progressively(self, games):
+        """Fetch images one at a time in a background thread, updating the grid after each."""
+        appids_to_fetch = []
         for game in games:
             appid = game.get("appid", "—")
             if appid and appid != "—" and appid != "0" and appid not in self._image_cache:
+                appids_to_fetch.append(appid)
+
+        if not appids_to_fetch:
+            return
+
+        total = len(appids_to_fetch)
+        self.after(0, lambda: self.games_status.configure(
+            text=f"Loading images... 0/{total}"))
+
+        def _worker():
+            loaded = 0
+            for appid in appids_to_fetch:
+                if appid in self._image_cache:
+                    continue
                 img = fetch_steam_header(appid)
                 if img:
                     self._image_cache[appid] = img
-        self.after(0, lambda: self._populate_games_grid())
+                loaded += 1
+                # Refresh grid every 4 images (batch updates for speed)
+                if loaded % 4 == 0 or loaded == total:
+                    count = loaded
+                    self.after(0, lambda c=count: self.games_status.configure(
+                        text=f"Loading images... {c}/{total}"))
+                    self.after(0, lambda: self._populate_games_grid())
+            # Final refresh
+            self.after(0, lambda: self._populate_games_grid())
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _auto_patch(self):
         gd = self.game_dir.get().strip()
