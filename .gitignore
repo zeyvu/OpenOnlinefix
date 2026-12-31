@@ -23,6 +23,10 @@ other-ofme-games/
 archive/
 build_peak/
 
+# PyInstaller
+dist/
+*.spec
+
 # OS
 Thumbs.db
 .DS_Store

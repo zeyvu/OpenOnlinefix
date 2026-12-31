@@ -41,35 +41,43 @@ IMG_CACHE_DIR = SCRIPT_DIR / ".img_cache"
 IMG_CACHE_DIR.mkdir(exist_ok=True)
 
 
+def _parse_version(v):
+    """Parse '1.2.3' into tuple (1, 2, 3) for comparison."""
+    try:
+        return tuple(int(x) for x in v.split("."))
+    except (ValueError, AttributeError):
+        return (0,)
+
+
 def check_for_updates():
     """Check GitHub for a newer release. Returns (latest_tag, url) or None."""
+    # Try GitHub API first (works for public repos)
     try:
         api_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
         req = urllib.request.Request(api_url, headers={
             "User-Agent": "OpenOnlineFix/1.0",
             "Accept": "application/vnd.github.v3+json"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             data = json.loads(resp.read().decode())
         tag = data.get("tag_name", "").lstrip("v")
-        html_url = data.get("html_url", "")
-        if tag and tag != APP_VERSION:
-            from packaging.version import Version
-            if Version(tag) > Version(APP_VERSION):
-                return tag, html_url
+        html_url = data.get("html_url", f"https://github.com/{GITHUB_REPO}/releases")
+        if tag and _parse_version(tag) > _parse_version(APP_VERSION):
+            return tag, html_url
     except Exception:
-        try:
-            # Fallback: simple string compare if packaging not installed
-            api_url = f"https://api.github.com/repos/{GITHUB_REPO}/tags?per_page=1"
-            req = urllib.request.Request(api_url, headers={
-                "User-Agent": "OpenOnlineFix/1.0"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                tags = json.loads(resp.read().decode())
-            if tags:
-                tag = tags[0].get("name", "").lstrip("v")
-                if tag and tag != APP_VERSION and tag > APP_VERSION:
-                    return tag, f"https://github.com/{GITHUB_REPO}/releases"
-        except Exception:
-            pass
+        pass
+    # Fallback: use gh CLI (works for private repos with auth)
+    try:
+        result = subprocess.run(
+            ["gh", "release", "view", "--repo", GITHUB_REPO, "--json", "tagName,url"],
+            capture_output=True, text=True, timeout=10)
+        if result.returncode == 0:
+            data = json.loads(result.stdout)
+            tag = data.get("tagName", "").lstrip("v")
+            url = data.get("url", f"https://github.com/{GITHUB_REPO}/releases")
+            if tag and _parse_version(tag) > _parse_version(APP_VERSION):
+                return tag, url
+    except Exception:
+        pass
     return None
 
 ctk.set_appearance_mode("dark")
@@ -356,6 +364,8 @@ class App(ctk.CTk):
             self.after(0, lambda: self._show_update_banner(tag, url))
 
     def _show_update_banner(self, tag, url):
+        self._update_url = url
+        self._update_tag = tag
         self._update_banner = ctk.CTkFrame(self.main_container, fg_color="#1e3a5f",
                                             corner_radius=8, height=40)
         self._update_banner.pack(fill="x", padx=20, pady=(12, 0), before=list(self.pages.values())[0])
@@ -366,10 +376,11 @@ class App(ctk.CTk):
         ctk.CTkLabel(inner, text=f"\u2B06  New version v{tag} available!",
                      font=("Segoe UI", 12, "bold"), text_color="#7bb8ff").pack(side="left")
 
-        ctk.CTkButton(inner, text="Open GitHub", width=100, height=28,
-                      font=("Segoe UI", 11), fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+        self._update_btn = ctk.CTkButton(inner, text="Update Now", width=110, height=28,
+                      font=("Segoe UI", 11, "bold"), fg_color="#059669", hover_color="#10b981",
                       corner_radius=6,
-                      command=lambda: os.startfile(url)).pack(side="right", padx=(8, 0))
+                      command=lambda: self._do_update(tag))
+        self._update_btn.pack(side="right", padx=(8, 0))
 
         ctk.CTkButton(inner, text="\u2715", width=28, height=28,
                       font=("Segoe UI", 12), fg_color="transparent", hover_color="#2a4a6f",
@@ -378,6 +389,89 @@ class App(ctk.CTk):
 
         self.ver_label.configure(text=f"v{APP_VERSION} — Update available!",
                                  text_color=C_YELLOW)
+
+    def _do_update(self, tag):
+        """Download latest release from GitHub and replace local files."""
+        self._update_btn.configure(text="Updating...", state="disabled",
+                                    fg_color="#374151")
+        threading.Thread(target=self._update_worker, args=(tag,), daemon=True).start()
+
+    def _update_worker(self, tag):
+        try:
+            # Download the repo archive (zip) from GitHub
+            zip_url = f"https://github.com/{GITHUB_REPO}/archive/refs/tags/v{tag}.zip"
+            # Try gh CLI first (works for private repos)
+            import tempfile, zipfile, shutil
+            tmp_zip = Path(tempfile.gettempdir()) / f"openonlinefix_v{tag}.zip"
+
+            # Try direct download first
+            downloaded = False
+            try:
+                req = urllib.request.Request(zip_url, headers={"User-Agent": "OpenOnlineFix/1.0"})
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    tmp_zip.write_bytes(resp.read())
+                downloaded = True
+            except Exception:
+                pass
+
+            # Fallback: gh CLI
+            if not downloaded:
+                result = subprocess.run(
+                    ["gh", "release", "download", f"v{tag}", "--repo", GITHUB_REPO,
+                     "--archive", "zip", "--output", str(tmp_zip)],
+                    capture_output=True, text=True, timeout=60)
+                if result.returncode == 0:
+                    downloaded = True
+
+            if not downloaded:
+                self.after(0, lambda: self._update_failed("Download failed"))
+                return
+
+            # Extract and replace files
+            with zipfile.ZipFile(str(tmp_zip), 'r') as zf:
+                # Find the root folder in the zip (e.g. OpenOnlinefix-1.1.0/)
+                names = zf.namelist()
+                root_prefix = names[0].split("/")[0] + "/" if names else ""
+
+                # Key files to update
+                update_files = ["gui_ctk.py", "gui.py", "build_custom_emu.py",
+                                "relay_server.py", "relay_client.py"]
+
+                updated = []
+                for uf in update_files:
+                    zip_path = root_prefix + uf
+                    if zip_path in names:
+                        data = zf.read(zip_path)
+                        target = SCRIPT_DIR / uf
+                        target.write_bytes(data)
+                        updated.append(uf)
+
+            tmp_zip.unlink(missing_ok=True)
+
+            if updated:
+                self.after(0, lambda: self._update_success(tag, updated))
+            else:
+                self.after(0, lambda: self._update_failed("No files found in release"))
+
+        except Exception as e:
+            self.after(0, lambda: self._update_failed(str(e)))
+
+    def _update_success(self, tag, files):
+        self._update_btn.configure(text="\u2713 Updated!", fg_color="#059669",
+                                    state="normal")
+        self.ver_label.configure(text=f"v{tag} — Restart to apply",
+                                 text_color=C_GREEN)
+        messagebox.showinfo("Update Complete",
+                            f"Updated to v{tag}!\n\n"
+                            f"Files updated: {', '.join(files)}\n\n"
+                            f"Restart the app to apply changes.")
+
+    def _update_failed(self, reason):
+        self._update_btn.configure(text="Retry", state="normal",
+                                    fg_color="#dc2626")
+        messagebox.showerror("Update Failed",
+                             f"Could not update: {reason}\n\n"
+                             f"You can update manually from GitHub.")
 
     # ─── Pages ─────────────────────────────────────────────────
     def _build_pages(self):
