@@ -49,7 +49,7 @@ from gui import (
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = Path(sys.executable).parent
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 GITHUB_REPO = "zeyvu/OpenOnlinefix"
 
 # Image cache directory
@@ -183,17 +183,18 @@ def fetch_steam_header(appid, size=(292, 136)):
 class GameCard(ctk.CTkFrame):
     """A game card widget showing cover image, name, AppID, patch status, and quick actions."""
     def __init__(self, master, game_info, on_click=None, on_launch=None,
-                 on_unpatch=None, ctk_image=None, **kwargs):
+                 on_unpatch=None, on_patch=None, ctk_image=None, **kwargs):
         super().__init__(master, corner_radius=10, fg_color=C_CARD_BG,
                          border_width=1, border_color=C_BORDER, **kwargs)
         self.game_info = game_info
         self.on_click = on_click
+        self._go_to_patch_cb = on_patch
         self._ctk_image = ctk_image  # prevent GC
         self.configure(cursor="hand2")
 
         # Image label — always present, updated in-place when image arrives
-        self._img_label = ctk.CTkLabel(self, text="", corner_radius=10, height=136)
-        self._img_label.pack(fill="x", padx=2, pady=(2, 0))
+        self._img_label = ctk.CTkLabel(self, text="", corner_radius=8, height=136)
+        self._img_label.pack(fill="x", padx=6, pady=(6, 0))
         self._img_label.bind("<Button-1>", self._on_click)
 
         if ctk_image:
@@ -206,7 +207,7 @@ class GameCard(ctk.CTkFrame):
 
         # Info section
         pad = ctk.CTkFrame(self, fg_color="transparent")
-        pad.pack(fill="both", expand=True, padx=10, pady=(6, 6))
+        pad.pack(fill="both", expand=True, padx=8, pady=(8, 6))
 
         name = game_info.get("name", "Unknown")
         name_label = ctk.CTkLabel(pad, text=name, font=("Segoe UI", 12, "bold"),
@@ -227,7 +228,7 @@ class GameCard(ctk.CTkFrame):
         # Badge row: status + backup indicator
         status = game_info.get("status", "unknown")
         badge_frame = ctk.CTkFrame(pad, fg_color="transparent")
-        badge_frame.pack(fill="x", anchor="w", pady=(4, 0))
+        badge_frame.pack(fill="x", anchor="w", pady=(6, 6))
 
         if status == "patched":
             badge_color = C_GREEN
@@ -246,33 +247,25 @@ class GameCard(ctk.CTkFrame):
         badge.bind("<Button-1>", self._on_click)
 
         if game_info.get("has_backup"):
-            ctk.CTkLabel(badge_frame, text=" BACKUP ", font=("Segoe UI", 8, "bold"),
+            ctk.CTkLabel(badge_frame, text=" BK ", font=("Segoe UI", 8, "bold"),
                          fg_color="#374151", text_color=C_TEXT_DIM, corner_radius=4,
-                         height=18).pack(side="left", padx=(4, 0))
+                         height=20).pack(side="left", padx=(4, 0))
 
-        # Quick action buttons row
-        action_row = ctk.CTkFrame(self, fg_color="transparent", height=28)
-        action_row.pack(fill="x", padx=6, pady=(2, 6))
+        ctk.CTkButton(badge_frame, text="Details", width=46, height=20,
+                      font=("Segoe UI", 8), corner_radius=4,
+                      fg_color="#374151", hover_color="#4b5563",
+                      command=lambda: self._on_click()
+                      ).pack(side="right")
 
+        # Play button row
         if game_info.get("exe"):
+            action_row = ctk.CTkFrame(pad, fg_color="transparent", height=28)
+            action_row.pack(fill="x", anchor="w", pady=(4, 0))
             ctk.CTkButton(action_row, text="\u25B6 Play", width=60, height=26,
                           font=("Segoe UI", 10), corner_radius=5,
                           fg_color="#059669", hover_color="#10b981",
                           command=lambda: on_launch(game_info) if on_launch else None
                           ).pack(side="left", padx=(0, 4))
-
-        if status == "patched":
-            ctk.CTkButton(action_row, text="\u21BA Unpatch", width=72, height=26,
-                          font=("Segoe UI", 10), corner_radius=5,
-                          fg_color="#dc2626", hover_color="#ef4444",
-                          command=lambda: on_unpatch(game_info) if on_unpatch else None
-                          ).pack(side="left", padx=(0, 4))
-
-        ctk.CTkButton(action_row, text="\u2139 Details", width=64, height=26,
-                      font=("Segoe UI", 10), corner_radius=5,
-                      fg_color="#374151", hover_color="#4b5563",
-                      command=lambda: self._on_click()
-                      ).pack(side="right")
 
         self.bind("<Button-1>", self._on_click)
         pad.bind("<Button-1>", self._on_click)
@@ -280,6 +273,44 @@ class GameCard(ctk.CTkFrame):
 
         self.bind("<Enter>", lambda e: self.configure(fg_color=C_CARD_HOVER))
         self.bind("<Leave>", lambda e: self.configure(fg_color=C_CARD_BG))
+
+        # Right-click context menu
+        self._ctx_menu = tk.Menu(self, tearoff=0, bg="#1a1d27", fg="#e0e0e8",
+                                 activebackground="#374151", activeforeground="#ffffff",
+                                 font=("Segoe UI", 10))
+        self._ctx_menu.add_command(label="\u25B6  Launch Game",
+                                   command=lambda: on_launch(game_info) if on_launch else None)
+        self._ctx_menu.add_command(label="\u2139  View Details",
+                                   command=lambda: self._on_click())
+        self._ctx_menu.add_separator()
+        self._ctx_menu.add_command(label="\U0001F4C2  Open Folder",
+                                   command=lambda: os.startfile(game_info.get("path", "")) if game_info.get("path") else None)
+        self._ctx_menu.add_command(label="\U0001F4CB  Copy App ID",
+                                   command=lambda: self._copy_appid(game_info))
+        self._ctx_menu.add_separator()
+        if status == "unpatched" or status == "unknown":
+            self._ctx_menu.add_command(label="\U0001F527  Patch Game",
+                                       command=lambda: self._go_to_patch_cb(game_info) if hasattr(self, '_go_to_patch_cb') else None)
+        elif status == "patched":
+            self._ctx_menu.add_command(label="\u21A9  Unpatch Game",
+                                       command=lambda: on_unpatch(game_info) if on_unpatch else None)
+
+        self.bind("<Button-3>", self._show_ctx_menu)
+        self._img_label.bind("<Button-3>", self._show_ctx_menu)
+        pad.bind("<Button-3>", self._show_ctx_menu)
+        badge_frame.bind("<Button-3>", self._show_ctx_menu)
+
+    def _copy_appid(self, game_info):
+        appid = str(game_info.get("appid", ""))
+        if appid and appid != "\u2014":
+            self.clipboard_clear()
+            self.clipboard_append(appid)
+
+    def _show_ctx_menu(self, event):
+        try:
+            self._ctx_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._ctx_menu.grab_release()
 
     def set_image(self, ctk_image):
         """Update the card image in-place without rebuilding."""
@@ -318,6 +349,7 @@ class App(ctk.CTk):
         self.selected_game = None
         self._search_after_id = None  # debounce timer for search
         self._sort_mode = "name"  # name, status, appid
+        self._filter_tab = "all"  # all, patched, unpatched, broken
         self.mode_var = tk.StringVar(value="universal_proxy")
         self.game_dir = tk.StringVar(value="")
         self.game_name = tk.StringVar(value="")
@@ -656,6 +688,24 @@ class App(ctk.CTk):
         self.sort_menu.set("Name")
         self.sort_menu.pack(side="right")
 
+        # Filter tabs
+        filter_frame = ctk.CTkFrame(page, fg_color="transparent")
+        filter_frame.pack(fill="x", padx=28, pady=(0, 8))
+
+        self._filter_tab = "all"
+        self._filter_buttons = {}
+        for tab_name, tab_label in [("all", "All"), ("patched", "Patched"),
+                                     ("unpatched", "Unpatched"), ("broken", "No Steam API")]:
+            btn = ctk.CTkButton(
+                filter_frame, text=tab_label, width=90, height=30,
+                corner_radius=6, font=("Segoe UI", 11),
+                fg_color=C_ACCENT if tab_name == "all" else "transparent",
+                hover_color=C_ACCENT_HOVER if tab_name == "all" else C_SIDEBAR_HOVER,
+                text_color=C_TEXT_BRIGHT if tab_name == "all" else C_TEXT_DIM,
+                command=lambda t=tab_name: self._set_filter_tab(t))
+            btn.pack(side="left", padx=(0, 4))
+            self._filter_buttons[tab_name] = btn
+
         # Drag & drop hint
         self._drop_zone = ctk.CTkFrame(page, fg_color="transparent", height=0)
         self._drop_zone.pack(fill="x", padx=28)
@@ -672,10 +722,17 @@ class App(ctk.CTk):
         except Exception:
             pass
 
-        # Status bar
-        self.games_status = ctk.CTkLabel(page, text="Scanning...", font=FONT_SMALL,
-                                         text_color=C_TEXT_DIM)
-        self.games_status.pack(fill="x", padx=28, pady=(0, 12))
+        # Status bar with game count
+        status_bar = ctk.CTkFrame(page, fg_color=C_CARD_BG, corner_radius=8, height=32)
+        status_bar.pack(fill="x", padx=24, pady=(4, 10))
+        status_inner = ctk.CTkFrame(status_bar, fg_color="transparent")
+        status_inner.pack(fill="x", padx=12, pady=6)
+        self.games_status = ctk.CTkLabel(status_inner, text="Scanning...", font=FONT_SMALL,
+                                         text_color=C_TEXT_DIM, anchor="w")
+        self.games_status.pack(side="left")
+        self.games_loading = ctk.CTkLabel(status_inner, text="", font=FONT_SMALL,
+                                           text_color=C_TEXT_DIM, anchor="e")
+        self.games_loading.pack(side="right")
 
         return page
 
@@ -683,6 +740,17 @@ class App(ctk.CTk):
         if self._search_after_id:
             self.after_cancel(self._search_after_id)
         self._search_after_id = self.after(200, self._filter_games)
+
+    def _set_filter_tab(self, tab):
+        self._filter_tab = tab
+        for name, btn in self._filter_buttons.items():
+            if name == tab:
+                btn.configure(fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                              text_color=C_TEXT_BRIGHT)
+            else:
+                btn.configure(fg_color="transparent", hover_color=C_SIDEBAR_HOVER,
+                              text_color=C_TEXT_DIM)
+        self._filter_games()
 
     def _on_sort_change(self, choice):
         self._sort_mode = choice.lower().replace(" ", "_").replace("app_id", "appid")
@@ -745,27 +813,41 @@ class App(ctk.CTk):
             img = self._image_cache.get(game.get("appid", ""))
             card = GameCard(row_frame, game, on_click=self._on_game_click,
                            on_launch=self._quick_launch, on_unpatch=self._quick_unpatch,
-                           ctk_image=img)
+                           on_patch=self._go_to_patch, ctk_image=img)
             card.grid(row=0, column=i % cols, padx=6, pady=4, sticky="nsew")
             key = game.get("appid", game.get("name", str(i)))
             self._card_widgets[key] = card
 
         patched = sum(1 for g in display if g.get("status") == "patched")
         unpatched = sum(1 for g in display if g.get("status") == "unpatched")
+        no_api = sum(1 for g in display if g.get("status") not in ("patched", "unpatched"))
         total = len(display)
+        all_total = len(self.games)
+        shown = f"Showing {total}/{all_total}" if total != all_total else f"{total} games"
         self.games_status.configure(
-            text=f"{total} games  —  {patched} patched, {unpatched} unpatched, {total - patched - unpatched} no steam API")
+            text=f"{shown}  \u2502  \u2705 {patched} patched  \u2502  \u26A0 {unpatched} unpatched  \u2502  \u274C {no_api} no API")
 
     def _filter_games(self):
         self._search_after_id = None
+        result = list(self.games)
+
+        # Apply tab filter
+        tab = getattr(self, '_filter_tab', 'all')
+        if tab == "patched":
+            result = [g for g in result if g.get("status") == "patched"]
+        elif tab == "unpatched":
+            result = [g for g in result if g.get("status") == "unpatched"]
+        elif tab == "broken":
+            result = [g for g in result if g.get("status") == "unknown"]
+
+        # Apply search filter
         query = self.search_var.get().lower().strip()
-        if not query:
-            self._populate_games_grid(self._sort_games(self.games))
-            return
-        filtered = [g for g in self.games if
-                    query in g.get("name", "").lower() or
-                    query in str(g.get("appid", ""))]
-        self._populate_games_grid(self._sort_games(filtered))
+        if query:
+            result = [g for g in result if
+                      query in g.get("name", "").lower() or
+                      query in str(g.get("appid", ""))]
+
+        self._populate_games_grid(self._sort_games(result))
 
     def _add_game_folder(self):
         """Let user add a single game folder from anywhere on disk."""
@@ -884,7 +966,11 @@ class App(ctk.CTk):
                 try:
                     sdk_ver = detect_sdk_version(str(api_dll))
                     if sdk_ver:
-                        details.append(("SDK Version", sdk_ver))
+                        if isinstance(sdk_ver, dict):
+                            ver_str = sdk_ver.get("sdk_version") or sdk_ver.get("ugc_version") or "Unknown"
+                            details.append(("SDK Version", ver_str))
+                        else:
+                            details.append(("SDK Version", str(sdk_ver)))
                 except Exception:
                     pass
                 break
@@ -1404,15 +1490,24 @@ class App(ctk.CTk):
 
         cfg_btns = ctk.CTkFrame(cfg_inner, fg_color="transparent")
         cfg_btns.pack(fill="x", pady=(10, 0))
-        ctk.CTkButton(cfg_btns, text="Save Config", width=120, height=36,
+        ctk.CTkButton(cfg_btns, text="Save Config", width=110, height=36,
                       fg_color="#374151", hover_color="#4b5563", corner_radius=6,
-                      command=self._save_config).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(cfg_btns, text="Load Config", width=120, height=36,
+                      command=self._save_config).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(cfg_btns, text="Load Config", width=110, height=36,
                       fg_color="#374151", hover_color="#4b5563", corner_radius=6,
-                      command=self._load_config).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(cfg_btns, text="Edit Game INI", width=120, height=36,
+                      command=self._load_config).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(cfg_btns, text="Edit Game INI", width=110, height=36,
                       fg_color="#374151", hover_color="#4b5563", corner_radius=6,
-                      command=self._edit_game_ini).pack(side="left")
+                      command=self._edit_game_ini).pack(side="left", padx=(0, 6))
+
+        cfg_btns2 = ctk.CTkFrame(cfg_inner, fg_color="transparent")
+        cfg_btns2.pack(fill="x", pady=(8, 0))
+        ctk.CTkButton(cfg_btns2, text="Export All Games", width=130, height=36,
+                      fg_color="#059669", hover_color="#10b981", corner_radius=6,
+                      command=self._export_all_configs).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(cfg_btns2, text="Import Configs", width=130, height=36,
+                      fg_color="#2563eb", hover_color="#3b82f6", corner_radius=6,
+                      command=self._import_all_configs).pack(side="left")
 
         return page
 
@@ -1531,6 +1626,7 @@ class App(ctk.CTk):
         threading.Thread(target=self._scan_games, daemon=True).start()
 
     def _scan_games(self):
+        import configparser
         scan_path = Path(self.scan_dir_var.get() if hasattr(self, 'scan_dir_var') else "C:/Games")
         games = []
         if not scan_path.exists():
@@ -1538,14 +1634,15 @@ class App(ctk.CTk):
                 text=f"Directory not found: {scan_path}"))
             return
 
-        # Collect all game directories: children of scan_path + individually added folders
         all_entries = sorted(scan_path.iterdir())
-        # Add extra game folders (individually added via "Add Folder")
         extra = getattr(self, '_extra_game_dirs', set())
         for extra_dir in sorted(extra):
             p = Path(extra_dir)
             if p.is_dir() and p.parent != scan_path:
                 all_entries.append(p)
+
+        skip_names = {"uninstall", "setup", "redist", "vc_", "dxsetup",
+                      "unins", "crashhandler", "bugreport", "updater"}
 
         for entry in all_entries:
             if not entry.is_dir():
@@ -1554,25 +1651,54 @@ class App(ctk.CTk):
                 continue
 
             game_info = {"name": entry.name, "path": str(entry), "status": "unknown",
-                         "appid": "—", "exe": "", "engine": ""}
+                         "appid": "\u2014", "exe": "", "engine": ""}
 
-            # Find main exe
+            # ONE walk: collect all filenames for detection (max 3 levels deep)
+            all_files = set()
+            ini_paths = []
             exes = []
-            for f in entry.iterdir():
-                if f.suffix.lower() == ".exe" and f.is_file():
-                    if f.stat().st_size > 100_000 and not any(
-                        skip in f.name.lower() for skip in
-                        ["uninstall", "setup", "redist", "vc_", "dxsetup",
-                         "unins", "crashhandler", "bugreport", "updater"]):
-                        exes.append(f)
+            skip_dirs = {"workshop", "downloading", "shadercache", ".git",
+                         "__pycache__", "node_modules", ".img_cache", "logs"}
+            try:
+                for root, dirs, files in os.walk(str(entry)):
+                    depth = root.replace(str(entry), "").count(os.sep)
+                    if depth >= 5:
+                        dirs.clear()
+                        continue
+                    dirs[:] = [d for d in dirs if d.lower() not in skip_dirs]
+                    root_path = Path(root)
+                    for f in files:
+                        fl = f.lower()
+                        all_files.add(fl)
+                        if fl == "onlinefix.ini":
+                            ini_paths.append(root_path / f)
+                        if depth == 0 and fl.endswith(".exe"):
+                            fp = root_path / f
+                            try:
+                                sz = fp.stat().st_size
+                                if sz > 100_000 and not any(s in fl for s in skip_names):
+                                    exes.append((fp, sz))
+                            except OSError:
+                                pass
+                    # Engine detection from top-level only
+                    if depth == 0:
+                        for d in dirs:
+                            if d.endswith("_Data"):
+                                game_info["engine"] = "Unity"
+                            elif d == "Engine":
+                                game_info["engine"] = "Unreal"
+                        for f in files:
+                            if f.lower().endswith(".pck") and not game_info["engine"]:
+                                game_info["engine"] = "Godot"
+            except PermissionError:
+                pass
+
             if exes:
-                exes.sort(key=lambda x: x.stat().st_size, reverse=True)
-                game_info["exe"] = exes[0].name
+                exes.sort(key=lambda x: x[1], reverse=True)
+                game_info["exe"] = exes[0][0].name
 
-            # --- AppID resolution (multiple sources) ---
+            # AppID resolution
             resolved_appid = None
-
-            # 1. Check APPID_CACHE by normalized folder name
             name_normalized = re.sub(r'[^a-z0-9]', '', entry.name.lower())
             for key, appid in APPID_CACHE.items():
                 key_normalized = re.sub(r'[^a-z0-9]', '', key)
@@ -1582,7 +1708,6 @@ class App(ctk.CTk):
                     resolved_appid = str(appid)
                     break
 
-            # 2. Check steam_appid.txt (skip 480 = Spacewar fake)
             appid_file = entry / "steam_appid.txt"
             if appid_file.exists():
                 try:
@@ -1592,10 +1717,8 @@ class App(ctk.CTk):
                 except Exception:
                     pass
 
-            # 3. Check OnlineFix.ini for RealAppId
-            for ini_path in entry.rglob("OnlineFix.ini"):
+            for ini_path in ini_paths:
                 try:
-                    import configparser
                     cfg = configparser.ConfigParser()
                     cfg.read(str(ini_path))
                     real = cfg.get("Main", "RealAppId", fallback="").strip()
@@ -1608,33 +1731,18 @@ class App(ctk.CTk):
             if resolved_appid and resolved_appid != "0":
                 game_info["appid"] = resolved_appid
 
-            # Detect patch status — RECURSIVE check in subdirs too
-            has_proxy = any(entry.rglob("steam_api64_valve.dll")) or \
-                        any(entry.rglob("steam_api_valve.dll")) or \
-                        any(entry.rglob("steam_api64_o.dll")) or \
-                        any(entry.rglob("steam_api_o.dll"))
-            has_hook = (entry / "OnlineFix64.dll").exists() or \
-                       (entry / "OnlineFix.dll").exists()
-            has_onlinefix_ini = any(entry.rglob("OnlineFix.ini"))
+            # Patch status from collected filenames (no extra I/O)
+            has_proxy = bool(all_files & {"steam_api64_valve.dll", "steam_api_valve.dll",
+                                          "steam_api64_o.dll", "steam_api_o.dll"})
+            has_hook = bool(all_files & {"onlinefix64.dll", "onlinefix.dll"})
+            has_ini = bool(ini_paths)
 
-            if has_proxy or has_hook or has_onlinefix_ini:
+            if has_proxy or has_hook or has_ini:
                 game_info["status"] = "patched"
-            else:
-                has_steamapi = any(entry.rglob("steam_api64.dll")) or \
-                               any(entry.rglob("steam_api.dll"))
-                if has_steamapi:
-                    game_info["status"] = "unpatched"
+            elif all_files & {"steam_api64.dll", "steam_api.dll"}:
+                game_info["status"] = "unpatched"
 
-            # Detect if backup exists
-            game_info["has_backup"] = has_proxy  # _valve.dll IS the backup
-
-            # Engine detection
-            if any(entry.glob("*_Data")):
-                game_info["engine"] = "Unity"
-            elif any(entry.glob("*.pck")):
-                game_info["engine"] = "Godot"
-            elif (entry / "Engine").is_dir():
-                game_info["engine"] = "Unreal"
+            game_info["has_backup"] = has_proxy
 
             games.append(game_info)
 
@@ -1657,7 +1765,7 @@ class App(ctk.CTk):
             return
 
         total = len(appids_to_fetch)
-        self.after(0, lambda: self.games_status.configure(
+        self.after(0, lambda: self.games_loading.configure(
             text=f"Loading images... 0/{total}"))
 
         def _worker():
@@ -1670,11 +1778,11 @@ class App(ctk.CTk):
                 loaded += 1
                 if img:
                     self._image_cache[appid] = img
-                    # Update just the one card in-place — no grid rebuild
                     self.after(0, lambda a=appid, i=img: self._update_card_image(a, i))
                 count = loaded
-                self.after(0, lambda c=count: self.games_status.configure(
+                self.after(0, lambda c=count: self.games_loading.configure(
                     text=f"Loading images... {c}/{total}"))
+            self.after(0, lambda: self.games_loading.configure(text=""))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -2087,6 +2195,106 @@ class App(ctk.CTk):
         self.relay_status_label.configure(text="Stopped", text_color=C_RED)
         self.relay_status_sidebar.configure(text="Relay: Stopped", text_color=C_TEXT_DIM)
         self.log("Relay server stopped", "dim")
+
+    def _export_all_configs(self):
+        """Export all games' INI settings to a shareable JSON file."""
+        if not self.games:
+            messagebox.showinfo("Export", "No games scanned yet. Scan first.")
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension=".json",
+            filetypes=[("JSON", "*.json")],
+            initialfile="openonlinefix_configs.json",
+            title="Export All Game Configs")
+        if not path:
+            return
+        configs = {}
+        for game in self.games:
+            gdir = game.get("path", "")
+            if not gdir:
+                continue
+            ini_path = Path(gdir) / "OnlineFix.ini"
+            ini_data = {}
+            if ini_path.exists():
+                try:
+                    section = "Main"
+                    for line in ini_path.read_text(errors="ignore").splitlines():
+                        line = line.strip()
+                        if line.startswith("[") and line.endswith("]"):
+                            section = line[1:-1]
+                        elif "=" in line and not line.startswith(";"):
+                            k, v = line.split("=", 1)
+                            ini_data[f"{section}.{k.strip()}"] = v.strip()
+                except Exception:
+                    pass
+            configs[game.get("name", gdir)] = {
+                "appid": game.get("appid", ""),
+                "status": game.get("status", "unknown"),
+                "path": gdir,
+                "arch": game.get("arch", ""),
+                "ini_settings": ini_data,
+            }
+        with open(path, "w") as f:
+            json.dump({"version": APP_VERSION, "games": configs}, f, indent=2)
+        messagebox.showinfo("Export", f"Exported {len(configs)} game configs to:\n{path}")
+
+    def _import_all_configs(self):
+        """Import game configs from a JSON file and apply INI settings."""
+        path = filedialog.askopenfilename(
+            filetypes=[("JSON", "*.json")],
+            title="Import Game Configs")
+        if not path:
+            return
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except Exception as e:
+            messagebox.showerror("Import", f"Failed to read file:\n{e}")
+            return
+        games_data = data.get("games", {})
+        if not games_data:
+            messagebox.showinfo("Import", "No game configs found in file.")
+            return
+        applied = 0
+        for name, cfg in games_data.items():
+            ini_settings = cfg.get("ini_settings", {})
+            if not ini_settings:
+                continue
+            # Find matching game by appid or name
+            match = None
+            for g in self.games:
+                if str(g.get("appid", "")) == str(cfg.get("appid", "")) and cfg.get("appid"):
+                    match = g
+                    break
+                if g.get("name", "").lower() == name.lower():
+                    match = g
+                    break
+            if not match:
+                continue
+            gdir = match.get("path", "")
+            if not gdir:
+                continue
+            # Write INI
+            ini_path = Path(gdir) / "OnlineFix.ini"
+            try:
+                sections = {}
+                for key, val in ini_settings.items():
+                    parts = key.split(".", 1)
+                    sec = parts[0] if len(parts) > 1 else "Main"
+                    k = parts[1] if len(parts) > 1 else parts[0]
+                    sections.setdefault(sec, []).append(f"{k}={val}")
+                lines = []
+                for sec, entries in sections.items():
+                    lines.append(f"[{sec}]")
+                    lines.extend(entries)
+                    lines.append("")
+                ini_path.write_text("\n".join(lines))
+                applied += 1
+            except Exception:
+                pass
+        messagebox.showinfo("Import", f"Applied configs to {applied}/{len(games_data)} games.")
+        if applied:
+            self._scan_games_thread()
 
     def _save_config(self):
         path = filedialog.asksaveasfilename(
