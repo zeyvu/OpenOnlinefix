@@ -10,6 +10,8 @@ Auto-detects game architecture, injection method, DRM, and AppID.
 import configparser
 import json
 import os
+import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -920,6 +922,42 @@ class PatchBuilderApp:
         ttk.Button(cfg_btns, text="Save Config", command=self.save_config).pack(side="left", padx=2)
         ttk.Button(cfg_btns, text="Load Config", command=self.load_config).pack(side="left", padx=2)
 
+        # === Workshop Downloader ===
+        self.workshop_frame = ttk.LabelFrame(main, text=" Workshop Mod Downloader (SteamCMD) ", padding=8)
+        self.workshop_frame.pack(fill="x", pady=(0, 8))
+
+        ws_row0 = ttk.Frame(self.workshop_frame)
+        ws_row0.pack(fill="x", pady=2)
+        ttk.Label(ws_row0, text="AppID:").pack(side="left")
+        self.ws_appid = tk.StringVar(value="")
+        ttk.Entry(ws_row0, textvariable=self.ws_appid, width=12).pack(side="left", padx=(8, 12))
+        ttk.Label(ws_row0, text="Workshop ID(s):").pack(side="left")
+        self.ws_item_ids = tk.StringVar(value="")
+        ttk.Entry(ws_row0, textvariable=self.ws_item_ids, width=36).pack(side="left", padx=(8, 8), fill="x", expand=True)
+
+        ws_row1 = ttk.Frame(self.workshop_frame)
+        ws_row1.pack(fill="x", pady=2)
+        self.ws_anonymous = tk.BooleanVar(value=True)
+        ttk.Checkbutton(ws_row1, text="Anonymous (no login needed for most mods)",
+                        variable=self.ws_anonymous).pack(side="left")
+        ttk.Label(ws_row1, text="  Steam User:").pack(side="left", padx=(12, 0))
+        self.ws_username = tk.StringVar(value="")
+        self.ws_user_entry = ttk.Entry(ws_row1, textvariable=self.ws_username, width=16, state="disabled")
+        self.ws_user_entry.pack(side="left", padx=(8, 0))
+        self.ws_anonymous.trace_add("write", self._on_ws_anon_change)
+
+        ws_row2 = ttk.Frame(self.workshop_frame)
+        ws_row2.pack(fill="x", pady=(4, 2))
+        self.ws_download_btn = ttk.Button(ws_row2, text="Download Mods",
+                                           style="Build.TButton", command=self._start_workshop_download)
+        self.ws_download_btn.pack(side="left", padx=(0, 8))
+        self.ws_paste_btn = ttk.Button(ws_row2, text="Paste URL",
+                                        command=self._paste_workshop_url)
+        self.ws_paste_btn.pack(side="left", padx=(0, 8))
+        self.ws_status = ttk.Label(ws_row2, text="", foreground="#6c7086",
+                                    font=("Segoe UI", 9))
+        self.ws_status.pack(side="left", fill="x", expand=True)
+
         # === Progress ===
         prog_frame = ttk.Frame(main)
         prog_frame.pack(fill="x", pady=(0, 4))
@@ -950,6 +988,7 @@ class PatchBuilderApp:
         self.log_text.tag_configure("dim", foreground="#6c7086")
 
         self._on_mode_change()
+        self.real_appid.trace_add("write", lambda *_: self.ws_appid.set(self.real_appid.get()))
         self.try_load_default_config()
 
     def _setup_styles(self):
@@ -1564,6 +1603,166 @@ class PatchBuilderApp:
         if ini.exists():
             self._load_config_file(ini)
             self.log(f"Loaded config: {ini.name}\n", "dim")
+
+    # ── Workshop Downloader ──────────────────────────────────────────
+
+    def _on_ws_anon_change(self, *_):
+        state = "disabled" if self.ws_anonymous.get() else "normal"
+        self.ws_user_entry.configure(state=state)
+
+    def _paste_workshop_url(self):
+        try:
+            clip = self.root.clipboard_get()
+        except tk.TclError:
+            return
+        import re
+        m = re.search(r'[?&]id=(\d+)', clip)
+        if m:
+            wid = m.group(1)
+            cur = self.ws_item_ids.get().strip()
+            if cur:
+                self.ws_item_ids.set(f"{cur}, {wid}")
+            else:
+                self.ws_item_ids.set(wid)
+            self.log(f"[Workshop] Pasted ID: {wid}\n", "info")
+        else:
+            self.log("[Workshop] No workshop ID found in clipboard\n", "warn")
+
+    def _find_steamcmd(self):
+        candidates = [
+            Path("C:/steamcmd/steamcmd.exe"),
+            Path(os.environ.get("PROGRAMFILES(X86)", "")) / "Steam" / "steamcmd.exe",
+            SCRIPT_DIR / "tools" / "steamcmd" / "steamcmd.exe",
+        ]
+        for p in candidates:
+            if p.exists():
+                return p
+        return None
+
+    def _install_steamcmd(self):
+        dest = Path("C:/steamcmd")
+        dest.mkdir(parents=True, exist_ok=True)
+        url = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip"
+        zip_path = dest / "steamcmd.zip"
+        self.log("[Workshop] Downloading SteamCMD...\n", "info")
+        try:
+            urllib.request.urlretrieve(url, zip_path)
+            import zipfile
+            with zipfile.ZipFile(zip_path, 'r') as z:
+                z.extractall(dest)
+            self.log("[Workshop] SteamCMD installed\n", "ok")
+            # Run once to update
+            self.log("[Workshop] Updating SteamCMD (first run)...\n", "info")
+            subprocess.run([str(dest / "steamcmd.exe"), "+quit"],
+                           capture_output=True, timeout=120)
+            return dest / "steamcmd.exe"
+        except Exception as e:
+            self.log(f"[Workshop] Failed to install SteamCMD: {e}\n", "err")
+            return None
+
+    def _start_workshop_download(self):
+        appid = self.ws_appid.get().strip() or self.real_appid.get().strip()
+        if not appid:
+            self.log("[Workshop] Need an AppID\n", "err")
+            return
+        raw_ids = self.ws_item_ids.get().strip()
+        if not raw_ids:
+            self.log("[Workshop] Enter workshop item ID(s) or paste URL(s)\n", "err")
+            return
+        import re
+        item_ids = re.findall(r'\d+', raw_ids)
+        if not item_ids:
+            self.log("[Workshop] No valid item IDs found\n", "err")
+            return
+        self.ws_download_btn.configure(state="disabled")
+        self.ws_status.configure(text="Downloading...", foreground="#f9e2af")
+        threading.Thread(target=self._workshop_download_thread,
+                         args=(appid, item_ids), daemon=True).start()
+
+    def _workshop_download_thread(self, appid, item_ids):
+        try:
+            steamcmd = self._find_steamcmd()
+            if not steamcmd:
+                self.root.after(0, self.log, "[Workshop] SteamCMD not found, installing...\n", "info")
+                steamcmd = self._install_steamcmd()
+                if not steamcmd:
+                    self.root.after(0, self.log, "[Workshop] Cannot proceed without SteamCMD\n", "err")
+                    return
+
+            login = "+login anonymous" if self.ws_anonymous.get() else f"+login {self.ws_username.get().strip()}"
+            download_cmds = []
+            for wid in item_ids:
+                download_cmds.append(f"+workshop_download_item {appid} {wid}")
+
+            cmd = [str(steamcmd)] + login.split() + download_cmds + ["+quit"]
+            self.root.after(0, self.log,
+                            f"[Workshop] Downloading {len(item_ids)} item(s) for AppID {appid}...\n", "info")
+
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True, encoding="utf-8", errors="replace")
+            success_count = 0
+            fail_count = 0
+            downloaded_paths = []
+            for line in proc.stdout:
+                line = line.strip()
+                if "Success" in line and "Downloaded item" in line:
+                    success_count += 1
+                    self.root.after(0, self.log, f"  {line}\n", "ok")
+                    import re
+                    m = re.search(r'to "(.+?)"', line)
+                    if m:
+                        downloaded_paths.append(m.group(1))
+                elif "ERROR" in line or "FAILED" in line or "Failed" in line:
+                    fail_count += 1
+                    self.root.after(0, self.log, f"  {line}\n", "err")
+                elif "Downloading item" in line:
+                    self.root.after(0, self.log, f"  {line}\n", "info")
+            proc.wait()
+
+            # Copy to Steam's workshop folder
+            steam_workshop = Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")) / \
+                              "Steam" / "steamapps" / "workshop" / "content" / appid
+            if downloaded_paths:
+                steam_workshop.mkdir(parents=True, exist_ok=True)
+                import shutil
+                for src in downloaded_paths:
+                    src_path = Path(src)
+                    dst = steam_workshop / src_path.name
+                    if src_path.exists():
+                        if dst.exists():
+                            shutil.rmtree(dst)
+                        shutil.copytree(src_path, dst)
+
+            # Also copy to game dir workshop folder if game dir is set
+            game_dir = self.game_dir.get().strip()
+            if game_dir and downloaded_paths:
+                game_workshop = Path(game_dir) / "workshop" / "content" / appid
+                game_workshop.mkdir(parents=True, exist_ok=True)
+                for src in downloaded_paths:
+                    src_path = Path(src)
+                    dst = game_workshop / src_path.name
+                    if src_path.exists():
+                        if dst.exists():
+                            shutil.rmtree(dst)
+                        shutil.copytree(src_path, dst)
+
+            msg = f"[Workshop] Done: {success_count} downloaded"
+            if fail_count:
+                msg += f", {fail_count} failed"
+            if fail_count and self.ws_anonymous.get():
+                msg += " (try unchecking Anonymous for auth-required mods)"
+            msg += "\n"
+            tag = "ok" if fail_count == 0 else "warn"
+            self.root.after(0, self.log, msg, tag)
+            self.root.after(0, self.ws_status.configure,
+                            {"text": f"{success_count} OK, {fail_count} failed",
+                             "foreground": "#a6e3a1" if fail_count == 0 else "#f38ba8"})
+        except Exception as e:
+            self.root.after(0, self.log, f"[Workshop] Error: {e}\n", "err")
+        finally:
+            self.root.after(0, self.ws_download_btn.configure, {"state": "normal"})
+
+    # ── End Workshop ───────────────────────────────────────────────
 
     def browse_dir(self):
         d = filedialog.askdirectory(title="Select Game Directory")
