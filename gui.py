@@ -14,6 +14,7 @@ import re
 import shutil
 import struct
 import subprocess
+import time
 import sys
 import threading
 import tkinter as tk
@@ -850,6 +851,30 @@ class PatchBuilderApp:
         self.oep_rva = tk.StringVar(value="")
         ttk.Entry(row3b, textvariable=self.oep_rva, width=16).pack(side="left", padx=(8, 0))
 
+        # === Game Info Panel (auto-populates when game dir is set) ===
+        self.info_frame = ttk.LabelFrame(main, text=" Game Info ", padding=6)
+        self.info_frame.pack(fill="x", pady=(0, 8))
+        info_row0 = ttk.Frame(self.info_frame)
+        info_row0.pack(fill="x", pady=1)
+        self.info_patch_status = ttk.Label(info_row0, text="Patch: —", foreground="#6c7086",
+                                            font=("Segoe UI", 9))
+        self.info_patch_status.pack(side="left", padx=(0, 16))
+        self.info_engine = ttk.Label(info_row0, text="Engine: —", foreground="#6c7086",
+                                      font=("Segoe UI", 9))
+        self.info_engine.pack(side="left", padx=(0, 16))
+        self.info_backup = ttk.Label(info_row0, text="Backup: —", foreground="#6c7086",
+                                      font=("Segoe UI", 9))
+        self.info_backup.pack(side="left")
+        info_row1 = ttk.Frame(self.info_frame)
+        info_row1.pack(fill="x", pady=1)
+        self.info_workshop = ttk.Label(info_row1, text="Mods: —", foreground="#6c7086",
+                                        font=("Segoe UI", 9))
+        self.info_workshop.pack(side="left", padx=(0, 16))
+        self.info_last_run = ttk.Label(info_row1, text="Last run: —", foreground="#6c7086",
+                                        font=("Segoe UI", 9))
+        self.info_last_run.pack(side="left")
+        self.game_dir.trace_add("write", lambda *_: self.root.after(100, self._refresh_game_info))
+
         # === Relay Settings ===
         relay_frame = ttk.LabelFrame(main, text=" Relay Server ", padding=6)
         relay_frame.pack(fill="x", pady=(0, 8))
@@ -863,6 +888,19 @@ class PatchBuilderApp:
         ttk.Entry(rrow, textvariable=self.relay_port, width=8).pack(side="left", padx=(8, 12))
         self.relay_enabled = tk.BooleanVar(value=True)
         ttk.Checkbutton(rrow, text="Enabled", variable=self.relay_enabled).pack(side="left", padx=(12, 0))
+
+        rrow2 = ttk.Frame(relay_frame)
+        rrow2.pack(fill="x", pady=2)
+        self._relay_process = None
+        self.relay_start_btn = ttk.Button(rrow2, text="Start Server",
+                                           command=self._start_relay_server)
+        self.relay_start_btn.pack(side="left", padx=(0, 8))
+        self.relay_stop_btn = ttk.Button(rrow2, text="Stop Server", state="disabled",
+                                          command=self._stop_relay_server)
+        self.relay_stop_btn.pack(side="left", padx=(0, 8))
+        self.relay_status_label = ttk.Label(rrow2, text="Stopped", foreground="#6c7086",
+                                             font=("Segoe UI", 9, "bold"))
+        self.relay_status_label.pack(side="left", padx=(8, 0))
 
         # === Emulator Settings (hidden by default, shown only in emu mode) ===
         self.emu_frame = ttk.LabelFrame(main, text=" Emulator Settings ", padding=10)
@@ -976,6 +1014,7 @@ class PatchBuilderApp:
 
         cfg_btns = ttk.Frame(btn_frame)
         cfg_btns.pack(side="right")
+        ttk.Button(cfg_btns, text="Edit Game INI", command=self._edit_game_config).pack(side="left", padx=2)
         ttk.Button(cfg_btns, text="Save Config", command=self.save_config).pack(side="left", padx=2)
         ttk.Button(cfg_btns, text="Load Config", command=self.load_config).pack(side="left", padx=2)
 
@@ -1017,6 +1056,24 @@ class PatchBuilderApp:
         self.ws_status = ttk.Label(ws_row2, text="", foreground="#6c7086",
                                     font=("Segoe UI", 9))
         self.ws_status.pack(side="left", fill="x", expand=True)
+
+        # Installed mods sub-section
+        ws_mods_frame = ttk.Frame(self.workshop_frame)
+        ws_mods_frame.pack(fill="x", pady=(6, 2))
+        ttk.Label(ws_mods_frame, text="Installed Mods:", font=("Segoe UI", 9, "bold")).pack(side="left")
+        ttk.Button(ws_mods_frame, text="Refresh", command=self._refresh_installed_mods).pack(side="left", padx=(8, 4))
+        ttk.Button(ws_mods_frame, text="Open Folder", command=self._open_mods_folder).pack(side="left", padx=(0, 4))
+        ttk.Button(ws_mods_frame, text="Delete Selected", command=self._delete_selected_mod).pack(side="left")
+
+        self.mods_tree = ttk.Treeview(self.workshop_frame, columns=("id", "name", "size"),
+                                       show="headings", height=4, selectmode="extended")
+        self.mods_tree.heading("id", text="Mod ID")
+        self.mods_tree.heading("name", text="Name")
+        self.mods_tree.heading("size", text="Size")
+        self.mods_tree.column("id", width=100, minwidth=80)
+        self.mods_tree.column("name", width=300, minwidth=100)
+        self.mods_tree.column("size", width=80, minwidth=60, anchor="e")
+        self.mods_tree.pack(fill="x", pady=(2, 0))
 
         # === Progress ===
         prog_frame = ttk.Frame(main)
@@ -2047,7 +2104,327 @@ class PatchBuilderApp:
         except Exception:
             return []
 
-    # ── End Workshop ───────────────────────────────────────────────
+    # ── Installed Mods ────────────────────────────────────────────
+
+    def _get_workshop_content_dir(self):
+        appid = self.ws_appid.get().strip() or self.real_appid.get().strip()
+        if not appid:
+            return None, None
+        steam_dir = Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")) / \
+                     "Steam" / "steamapps" / "workshop" / "content" / appid
+        game_dir = self.game_dir.get().strip()
+        game_ws = Path(game_dir) / "workshop" / "content" / appid if game_dir else None
+        for d in [steam_dir, game_ws]:
+            if d and d.exists():
+                return d, appid
+        return steam_dir, appid
+
+    def _refresh_installed_mods(self):
+        for item in self.mods_tree.get_children():
+            self.mods_tree.delete(item)
+        ws_dir, appid = self._get_workshop_content_dir()
+        if not ws_dir or not ws_dir.exists():
+            self.mods_tree.insert("", "end", values=("—", "No mods installed", ""))
+            return
+        count = 0
+        for mod_folder in sorted(ws_dir.iterdir()):
+            if not mod_folder.is_dir():
+                continue
+            mod_id = mod_folder.name
+            mod_name = mod_id
+            filelist = mod_folder / "filelist.xml"
+            if filelist.exists():
+                try:
+                    text = filelist.read_text(encoding="utf-8", errors="replace")
+                    m = re.search(r'<Name>([^<]+)</Name>', text)
+                    if m:
+                        mod_name = m.group(1)
+                except Exception:
+                    pass
+            total_size = sum(f.stat().st_size for f in mod_folder.rglob("*") if f.is_file())
+            if total_size >= 1_000_000:
+                size_str = f"{total_size/1_000_000:.1f} MB"
+            elif total_size >= 1_000:
+                size_str = f"{total_size/1_000:.0f} KB"
+            else:
+                size_str = f"{total_size} B"
+            self.mods_tree.insert("", "end", values=(mod_id, mod_name, size_str))
+            count += 1
+        if count == 0:
+            self.mods_tree.insert("", "end", values=("—", "No mods installed", ""))
+
+    def _open_mods_folder(self):
+        ws_dir, appid = self._get_workshop_content_dir()
+        if ws_dir and ws_dir.exists():
+            os.startfile(str(ws_dir))
+        else:
+            messagebox.showinfo("Mods", f"Workshop folder not found. Download some mods first.")
+
+    def _delete_selected_mod(self):
+        selected = self.mods_tree.selection()
+        if not selected:
+            messagebox.showinfo("Delete", "Select a mod first.")
+            return
+        ws_dir, appid = self._get_workshop_content_dir()
+        if not ws_dir or not ws_dir.exists():
+            return
+        names = []
+        for iid in selected:
+            vals = self.mods_tree.item(iid, "values")
+            if vals[0] != "—":
+                names.append(vals[0])
+        if not names:
+            return
+        if not messagebox.askyesno("Delete Mods", f"Delete {len(names)} mod(s)?\n{', '.join(names[:5])}"):
+            return
+        for mod_id in names:
+            mod_path = ws_dir / mod_id
+            if mod_path.exists():
+                shutil.rmtree(mod_path, ignore_errors=True)
+                self.log(f"[Workshop] Deleted mod {mod_id}\n", "info")
+        self._refresh_installed_mods()
+
+    # ── Game Info Panel ───────────────────────────────────────────
+
+    def _refresh_game_info(self):
+        game_dir = self.game_dir.get().strip()
+        if not game_dir or not Path(game_dir).exists():
+            self.info_patch_status.configure(text="Patch: —", foreground="#6c7086")
+            self.info_engine.configure(text="Engine: —", foreground="#6c7086")
+            self.info_backup.configure(text="Backup: —", foreground="#6c7086")
+            self.info_workshop.configure(text="Mods: —", foreground="#6c7086")
+            self.info_last_run.configure(text="Last run: —", foreground="#6c7086")
+            return
+
+        gd = Path(game_dir)
+
+        # Patch status
+        has_valve64 = any(gd.rglob("steam_api64_valve.dll"))
+        has_valve32 = any(gd.rglob("steam_api_valve.dll"))
+        has_ini = (gd / "OnlineFix.ini").exists() or any(gd.rglob("OnlineFix.ini"))
+        if (has_valve64 or has_valve32) and has_ini:
+            self.info_patch_status.configure(text="Patch: PATCHED", foreground="#a6e3a1")
+        elif has_valve64 or has_valve32:
+            self.info_patch_status.configure(text="Patch: PARTIAL", foreground="#fab387")
+        else:
+            self.info_patch_status.configure(text="Patch: UNPATCHED", foreground="#f38ba8")
+
+        # Engine detection
+        engine = "Native"
+        for d in gd.iterdir():
+            if d.is_dir() and d.name.endswith("_Data") and (d / "Managed").exists():
+                engine = "Unity"
+                break
+        if engine == "Native":
+            for d in gd.rglob("Engine"):
+                if d.is_dir() and (d / "Binaries").exists():
+                    engine = "UE4/UE5"
+                    break
+        if engine == "Native":
+            if any(gd.rglob("*.pck")):
+                engine = "Godot"
+        self.info_engine.configure(text=f"Engine: {engine}", foreground="#89b4fa")
+
+        # Backup status
+        backup_names = []
+        if any(gd.rglob("steam_api64_valve.dll")):
+            backup_names.append("steam_api64_valve.dll")
+        if any(gd.rglob("steam_api64_o.dll")):
+            backup_names.append("steam_api64_o.dll")
+        if any(gd.rglob("steam_api_valve.dll")):
+            backup_names.append("steam_api_valve.dll")
+        if backup_names:
+            self.info_backup.configure(text=f"Backup: {', '.join(backup_names)}", foreground="#a6e3a1")
+        else:
+            self.info_backup.configure(text="Backup: none", foreground="#6c7086")
+
+        # Workshop mods count
+        appid = self.real_appid.get().strip()
+        mod_count = 0
+        if appid:
+            steam_ws = Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")) / \
+                        "Steam" / "steamapps" / "workshop" / "content" / appid
+            game_ws = gd / "workshop" / "content" / appid
+            for ws in [steam_ws, game_ws]:
+                if ws.exists():
+                    mod_count += sum(1 for d in ws.iterdir() if d.is_dir())
+        if mod_count > 0:
+            self.info_workshop.configure(text=f"Mods: {mod_count} installed", foreground="#94e2d5")
+        else:
+            self.info_workshop.configure(text="Mods: none", foreground="#6c7086")
+
+        # Last run (emu.log)
+        emu_logs = list(gd.rglob("emu.log"))
+        if emu_logs:
+            try:
+                last_line = ""
+                with open(emu_logs[0], "r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if line.strip():
+                            last_line = line.strip()
+                mtime = time.strftime("%Y-%m-%d %H:%M", time.localtime(emu_logs[0].stat().st_mtime))
+                self.info_last_run.configure(text=f"Last run: {mtime}", foreground="#94e2d5")
+            except Exception:
+                self.info_last_run.configure(text="Last run: —", foreground="#6c7086")
+        else:
+            self.info_last_run.configure(text="Last run: —", foreground="#6c7086")
+
+    # ── Per-Game Config Editor ────────────────────────────────────
+
+    def _edit_game_config(self):
+        game_dir = self.game_dir.get().strip()
+        if not game_dir or not Path(game_dir).exists():
+            messagebox.showinfo("Edit Config", "Set a Game Directory first.")
+            return
+
+        gd = Path(game_dir)
+        ini_path = None
+        for candidate in [gd / "OnlineFix.ini"]:
+            if candidate.exists():
+                ini_path = candidate
+                break
+        if not ini_path:
+            for found in gd.rglob("OnlineFix.ini"):
+                ini_path = found
+                break
+
+        if not ini_path:
+            messagebox.showinfo("Edit Config", "No OnlineFix.ini found — game is not patched yet.")
+            return
+
+        cfg = configparser.ConfigParser()
+        cfg.read(str(ini_path), encoding="ascii")
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title(f"Edit Config — {gd.name}")
+        dlg.geometry("420x380")
+        dlg.configure(bg="#1e1e2e")
+        dlg.transient(self.root)
+
+        ttk.Label(dlg, text=f"OnlineFix.ini: {ini_path}",
+                  foreground="#6c7086", font=("Segoe UI", 8)).pack(padx=10, pady=(10, 4), anchor="w")
+
+        # Read-only AppID info
+        info_frame = ttk.Frame(dlg)
+        info_frame.pack(fill="x", padx=10, pady=4)
+        real_id = cfg.get("Main", "RealAppId", fallback="?")
+        fake_id = cfg.get("Main", "FakeAppId", fallback="480")
+        ttk.Label(info_frame, text=f"RealAppId: {real_id}",
+                  font=("Segoe UI", 10)).pack(side="left", padx=(0, 16))
+        ttk.Label(info_frame, text=f"FakeAppId: {fake_id}",
+                  foreground="#6c7086", font=("Segoe UI", 10)).pack(side="left")
+
+        # Editable checkboxes
+        opts_frame = ttk.LabelFrame(dlg, text=" Options ", padding=8)
+        opts_frame.pack(fill="x", padx=10, pady=8)
+
+        ws_var = tk.BooleanVar(value=cfg.getboolean("Misc", "WorkshopSupport", fallback=False))
+        ttk.Checkbutton(opts_frame, text="WorkshopSupport", variable=ws_var).pack(anchor="w", pady=2)
+
+        ach_var = tk.BooleanVar(value=cfg.getboolean("Misc", "AchievementPopups", fallback=True))
+        ttk.Checkbutton(opts_frame, text="AchievementPopups", variable=ach_var).pack(anchor="w", pady=2)
+
+        emu_var = tk.BooleanVar(value=cfg.getboolean("Misc", "EmulateTicket", fallback=False))
+        ttk.Checkbutton(opts_frame, text="EmulateTicket", variable=emu_var).pack(anchor="w", pady=2)
+
+        dmd_var = tk.BooleanVar(value=cfg.getboolean("Misc", "DisableManualDispatch", fallback=False))
+        ttk.Checkbutton(opts_frame, text="DisableManualDispatch", variable=dmd_var).pack(anchor="w", pady=2)
+
+        # Extra DLLs
+        dll_frame = ttk.Frame(dlg)
+        dll_frame.pack(fill="x", padx=10, pady=4)
+        ttk.Label(dll_frame, text="Extra DLLs (dlllist.txt):").pack(anchor="w")
+        dlllist_path = ini_path.parent / "dlllist.txt"
+        dll_text = ""
+        if dlllist_path.exists():
+            dll_text = dlllist_path.read_text(encoding="utf-8", errors="replace").strip()
+        dll_var = tk.StringVar(value=dll_text)
+        ttk.Entry(dll_frame, textvariable=dll_var, width=50).pack(fill="x", pady=2)
+
+        btn_frame = ttk.Frame(dlg)
+        btn_frame.pack(fill="x", padx=10, pady=(8, 10))
+
+        def save_ini():
+            ini_content = f"[Main]\nRealAppId={real_id}\nFakeAppId={fake_id}\n\n[Misc]\n"
+            ini_content += f"WorkshopSupport={'1' if ws_var.get() else '0'}\n"
+            ini_content += f"AchievementPopups={'1' if ach_var.get() else '0'}\n"
+            ini_content += f"EmulateTicket={'1' if emu_var.get() else '0'}\n"
+            ini_content += f"DisableManualDispatch={'1' if dmd_var.get() else '0'}\n"
+            ini_path.write_text(ini_content, encoding="ascii")
+            # Save dlllist
+            new_dlls = dll_var.get().strip()
+            if new_dlls:
+                dlllist_path.write_text(new_dlls + "\n", encoding="utf-8")
+            self.log(f"[Config] Saved {ini_path}\n", "ok")
+            dlg.destroy()
+
+        def reset_defaults():
+            ws_var.set(True)
+            ach_var.set(True)
+            emu_var.set(False)
+            dmd_var.set(False)
+
+        ttk.Button(btn_frame, text="Save", style="Build.TButton", command=save_ini).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_frame, text="Reset Defaults", command=reset_defaults).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_frame, text="Cancel", command=dlg.destroy).pack(side="left")
+
+    # ── Relay Server ──────────────────────────────────────────────
+
+    def _start_relay_server(self):
+        port = self.relay_port.get().strip() or "1337"
+        host = self.relay_server.get().strip() or "0.0.0.0"
+        relay_script = SCRIPT_DIR / "relay_server.py"
+        if not relay_script.exists():
+            messagebox.showerror("Relay", "relay_server.py not found in project directory.")
+            return
+        try:
+            self._relay_process = subprocess.Popen(
+                [sys.executable, str(relay_script), "--host", host, "--port", port],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace")
+            self.relay_start_btn.configure(state="disabled")
+            self.relay_stop_btn.configure(state="normal")
+            self.relay_status_label.configure(text=f"Running ({host}:{port})", foreground="#a6e3a1")
+            self.log(f"[Relay] Server started on {host}:{port}\n", "ok")
+            threading.Thread(target=self._relay_log_reader, daemon=True).start()
+        except Exception as e:
+            self.log(f"[Relay] Failed to start: {e}\n", "err")
+            self.relay_status_label.configure(text="Error", foreground="#f38ba8")
+
+    def _stop_relay_server(self):
+        if self._relay_process:
+            try:
+                self._relay_process.terminate()
+                self._relay_process.wait(timeout=5)
+            except Exception:
+                try:
+                    self._relay_process.kill()
+                except Exception:
+                    pass
+            self._relay_process = None
+        self.relay_start_btn.configure(state="normal")
+        self.relay_stop_btn.configure(state="disabled")
+        self.relay_status_label.configure(text="Stopped", foreground="#6c7086")
+        self.log("[Relay] Server stopped\n", "info")
+
+    def _relay_log_reader(self):
+        proc = self._relay_process
+        if not proc:
+            return
+        try:
+            for line in proc.stdout:
+                if proc != self._relay_process:
+                    break
+                self.root.after(0, lambda l=line.rstrip(): self.log(f"  [relay] {l}\n", "dim"))
+        except Exception:
+            pass
+        self.root.after(0, lambda: (
+            self.relay_start_btn.configure(state="normal"),
+            self.relay_stop_btn.configure(state="disabled"),
+            self.relay_status_label.configure(text="Stopped", foreground="#6c7086"),
+        ))
+
+    # ── End Workshop + Mods + Relay ───────────────────────────────
 
     def browse_dir(self):
         d = filedialog.askdirectory(title="Select Game Directory")
