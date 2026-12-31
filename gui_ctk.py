@@ -1,0 +1,1440 @@
+"""
+OpenOnlineFix — Universal Patch Tool (CustomTkinter GUI)
+LuaTools-style sidebar layout with game cards, modern dark theme.
+Runs as a real native desktop app — no browser, no web server.
+"""
+import customtkinter as ctk
+import tkinter as tk
+from tkinter import filedialog, messagebox
+from pathlib import Path
+import threading
+import os
+import json
+import subprocess
+import time
+import sys
+
+# Import backend logic from existing gui.py
+from gui import (
+    SCRIPT_DIR, BUILD_DIR, APPID_CACHE,
+    detect_pe_arch, detect_arch, detect_injection_method,
+    find_steamapi_dll, detect_sdk_version, detect_goldberg,
+    search_steam_appid, run_steamless, get_oep_from_unpacked,
+    get_hook_dlls, find_reference_patch, validate_deployed_dlls,
+)
+
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
+
+# --- Colors (LuaTools-inspired dark theme) ---
+C_SIDEBAR_BG = "#0d0f14"
+C_SIDEBAR_HOVER = "#1a1d27"
+C_SIDEBAR_ACTIVE = "#1e2230"
+C_MAIN_BG = "#12141a"
+C_CARD_BG = "#1a1d27"
+C_CARD_HOVER = "#22263a"
+C_ACCENT = "#5b7fff"
+C_ACCENT_HOVER = "#7b9fff"
+C_TEXT = "#e0e0e8"
+C_TEXT_DIM = "#6b7280"
+C_TEXT_BRIGHT = "#ffffff"
+C_GREEN = "#4ade80"
+C_RED = "#f87171"
+C_YELLOW = "#fbbf24"
+C_ORANGE = "#fb923c"
+C_BORDER = "#2a2d3a"
+C_INPUT_BG = "#1a1d27"
+C_ENTRY_BG = "#0d0f14"
+
+FONT_TITLE = ("Segoe UI", 22, "bold")
+FONT_NAV = ("Segoe UI", 13)
+FONT_NAV_SMALL = ("Segoe UI", 11)
+FONT_HEADING = ("Segoe UI", 16, "bold")
+FONT_BODY = ("Segoe UI", 12)
+FONT_SMALL = ("Segoe UI", 10)
+FONT_MONO = ("Cascadia Code", 10)
+
+GAMES_DIR = Path("C:/Games")
+
+
+class SidebarButton(ctk.CTkButton):
+    """Navigation button for the sidebar."""
+    def __init__(self, master, text, icon="", command=None, **kwargs):
+        super().__init__(
+            master,
+            text=f"  {icon}  {text}" if icon else f"    {text}",
+            command=command,
+            anchor="w",
+            height=42,
+            corner_radius=8,
+            font=FONT_NAV,
+            fg_color="transparent",
+            hover_color=C_SIDEBAR_HOVER,
+            text_color=C_TEXT_DIM,
+            **kwargs,
+        )
+        self._is_active = False
+
+    def set_active(self, active):
+        self._is_active = active
+        if active:
+            self.configure(fg_color=C_SIDEBAR_ACTIVE, text_color=C_TEXT_BRIGHT)
+        else:
+            self.configure(fg_color="transparent", text_color=C_TEXT_DIM)
+
+
+class GameCard(ctk.CTkFrame):
+    """A game card widget showing name, AppID, and patch status."""
+    def __init__(self, master, game_info, on_click=None, **kwargs):
+        super().__init__(master, corner_radius=10, fg_color=C_CARD_BG,
+                         border_width=1, border_color=C_BORDER, **kwargs)
+        self.game_info = game_info
+        self.on_click = on_click
+        self.configure(cursor="hand2")
+
+        # Card content
+        pad = ctk.CTkFrame(self, fg_color="transparent")
+        pad.pack(fill="both", expand=True, padx=14, pady=12)
+
+        # Game name
+        name = game_info.get("name", "Unknown")
+        ctk.CTkLabel(pad, text=name, font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT, anchor="w", wraplength=200).pack(
+            fill="x", anchor="w")
+
+        # AppID
+        appid = game_info.get("appid", "—")
+        ctk.CTkLabel(pad, text=f"App ID: {appid}", font=FONT_SMALL,
+                     text_color=C_TEXT_DIM, anchor="w").pack(fill="x", anchor="w", pady=(2, 0))
+
+        # Status badge
+        status = game_info.get("status", "unknown")
+        badge_frame = ctk.CTkFrame(pad, fg_color="transparent")
+        badge_frame.pack(fill="x", anchor="w", pady=(8, 0))
+
+        if status == "patched":
+            badge_color = C_GREEN
+            badge_text = "PATCHED"
+        elif status == "unpatched":
+            badge_color = C_ORANGE
+            badge_text = "UNPATCHED"
+        else:
+            badge_color = C_TEXT_DIM
+            badge_text = "UNKNOWN"
+
+        badge = ctk.CTkLabel(badge_frame, text=f" {badge_text} ", font=("Segoe UI", 9, "bold"),
+                             fg_color=badge_color, text_color="#000000", corner_radius=4,
+                             height=20)
+        badge.pack(side="left")
+
+        # Engine info
+        engine = game_info.get("engine", "")
+        if engine:
+            ctk.CTkLabel(badge_frame, text=engine, font=("Segoe UI", 9),
+                         text_color=C_TEXT_DIM).pack(side="left", padx=(8, 0))
+
+        # Click binding
+        self.bind("<Button-1>", self._on_click)
+        for child in self.winfo_children():
+            child.bind("<Button-1>", self._on_click)
+            for gc in child.winfo_children():
+                gc.bind("<Button-1>", self._on_click)
+                for ggc in gc.winfo_children():
+                    ggc.bind("<Button-1>", self._on_click)
+
+        # Hover effect
+        self.bind("<Enter>", lambda e: self.configure(fg_color=C_CARD_HOVER))
+        self.bind("<Leave>", lambda e: self.configure(fg_color=C_CARD_BG))
+
+    def _on_click(self, event=None):
+        if self.on_click:
+            self.on_click(self.game_info)
+
+
+class App(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("OpenOnlineFix")
+        self.geometry("1100x720")
+        self.minsize(900, 600)
+        self.configure(fg_color=C_MAIN_BG)
+
+        # State
+        self.games = []
+        self.selected_game = None
+        self.mode_var = tk.StringVar(value="universal_proxy")
+        self.game_dir = tk.StringVar(value="")
+        self.game_name = tk.StringVar(value="")
+        self.game_exe = tk.StringVar(value="")
+        self.real_appid = tk.StringVar(value="")
+        self.fake_appid = tk.StringVar(value="480")
+        self.arch_var = tk.StringVar(value="x64")
+
+        # Universal Proxy settings
+        self.up_unlock_dlc = tk.BooleanVar(value=True)
+        self.up_emulate_ticket = tk.BooleanVar(value=False)
+        self.up_achievements = tk.BooleanVar(value=True)
+        self.up_add_to_library = tk.BooleanVar(value=False)
+        self.up_language = tk.StringVar(value="english")
+        self.up_extra_dlls = tk.StringVar(value="")
+        self.up_disable_manual_dispatch = tk.BooleanVar(value=False)
+
+        # Emulator settings
+        self.persona_name = tk.StringVar(value="Player")
+        self.language = tk.StringVar(value="english")
+        self.steam_id = tk.StringVar(value="76561198000000001")
+        self.listen_port = tk.StringVar(value="47584")
+        self.disable_overlay = tk.BooleanVar(value=False)
+        self.offline_mode = tk.BooleanVar(value=False)
+        self.disable_networking = tk.BooleanVar(value=False)
+
+        # Relay
+        self.relay_server = tk.StringVar(value="127.0.0.1")
+        self.relay_port = tk.StringVar(value="1337")
+        self.relay_enabled = tk.BooleanVar(value=True)
+        self._relay_process = None
+
+        # Workshop
+        self.ws_appid = tk.StringVar(value="")
+        self.ws_item_ids = tk.StringVar(value="")
+        self.ws_anonymous = tk.BooleanVar(value=True)
+        self.ws_username = tk.StringVar(value="")
+
+        # Build the layout
+        self._build_sidebar()
+        self._build_pages()
+
+        # Start on Games page
+        self._show_page("games")
+
+        # Auto-scan games
+        self.after(500, self._scan_games_thread)
+
+    # ─── Sidebar ───────────────────────────────────────────────
+    def _build_sidebar(self):
+        self.sidebar = ctk.CTkFrame(self, width=200, corner_radius=0, fg_color=C_SIDEBAR_BG)
+        self.sidebar.pack(side="left", fill="y")
+        self.sidebar.pack_propagate(False)
+
+        # Logo / title
+        logo_frame = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        logo_frame.pack(fill="x", padx=16, pady=(20, 24))
+        ctk.CTkLabel(logo_frame, text="OpenOnlineFix",
+                     font=("Segoe UI", 16, "bold"), text_color=C_ACCENT).pack(anchor="w")
+
+        # Nav buttons
+        self.nav_buttons = {}
+        nav_items = [
+            ("games", "Games", "\U0001F3AE"),
+            ("patch", "Patch Game", "\U0001F527"),
+            ("workshop", "Workshop", "\U0001F4E6"),
+            ("settings", "Settings", "\u2699"),
+        ]
+        for key, label, icon in nav_items:
+            btn = SidebarButton(self.sidebar, text=label, icon=icon,
+                                command=lambda k=key: self._show_page(k))
+            btn.pack(fill="x", padx=10, pady=2)
+            self.nav_buttons[key] = btn
+
+        # Spacer
+        spacer = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        spacer.pack(fill="both", expand=True)
+
+        # Bottom section
+        sep = ctk.CTkFrame(self.sidebar, height=1, fg_color=C_BORDER)
+        sep.pack(fill="x", padx=16, pady=(0, 8))
+
+        self.relay_status_sidebar = ctk.CTkLabel(
+            self.sidebar, text="Relay: Stopped", font=FONT_NAV_SMALL,
+            text_color=C_TEXT_DIM, anchor="w")
+        self.relay_status_sidebar.pack(fill="x", padx=20, pady=2)
+
+        ver_label = ctk.CTkLabel(self.sidebar, text="v1.0 — Universal Patch",
+                                 font=("Segoe UI", 9), text_color="#3a3d4a", anchor="w")
+        ver_label.pack(fill="x", padx=20, pady=(4, 16))
+
+    # ─── Pages ─────────────────────────────────────────────────
+    def _build_pages(self):
+        self.main_container = ctk.CTkFrame(self, corner_radius=0, fg_color=C_MAIN_BG)
+        self.main_container.pack(side="right", fill="both", expand=True)
+
+        self.pages = {}
+        self.pages["games"] = self._build_games_page()
+        self.pages["patch"] = self._build_patch_page()
+        self.pages["workshop"] = self._build_workshop_page()
+        self.pages["settings"] = self._build_settings_page()
+
+    def _show_page(self, page_key):
+        for key, btn in self.nav_buttons.items():
+            btn.set_active(key == page_key)
+        for key, frame in self.pages.items():
+            if key == page_key:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+
+    # ─── Games Page ────────────────────────────────────────────
+    def _build_games_page(self):
+        page = ctk.CTkFrame(self.main_container, fg_color=C_MAIN_BG, corner_radius=0)
+
+        # Header
+        header = ctk.CTkFrame(page, fg_color="transparent")
+        header.pack(fill="x", padx=28, pady=(24, 16))
+
+        ctk.CTkLabel(header, text="Games", font=FONT_TITLE,
+                     text_color=C_TEXT_BRIGHT).pack(side="left")
+
+        # Buttons row
+        btn_row = ctk.CTkFrame(header, fg_color="transparent")
+        btn_row.pack(side="right")
+
+        ctk.CTkButton(btn_row, text="Scan Games", font=FONT_BODY,
+                      fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                      height=36, corner_radius=8,
+                      command=self._scan_games_thread).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(btn_row, text="Batch Patch All", font=FONT_BODY,
+                      fg_color="#374151", hover_color="#4b5563",
+                      height=36, corner_radius=8,
+                      command=self._batch_patch).pack(side="left")
+
+        # Search bar
+        search_frame = ctk.CTkFrame(page, fg_color="transparent")
+        search_frame.pack(fill="x", padx=28, pady=(0, 16))
+
+        self.search_var = tk.StringVar()
+        self.search_var.trace_add("write", lambda *_: self._filter_games())
+        search_entry = ctk.CTkEntry(search_frame, textvariable=self.search_var,
+                                    placeholder_text="Search by name or App ID...",
+                                    font=FONT_BODY, height=40, corner_radius=8,
+                                    fg_color=C_ENTRY_BG, border_color=C_BORDER)
+        search_entry.pack(fill="x")
+
+        # Games grid (scrollable)
+        self.games_scroll = ctk.CTkScrollableFrame(page, fg_color=C_MAIN_BG,
+                                                    corner_radius=0)
+        self.games_scroll.pack(fill="both", expand=True, padx=24, pady=(0, 16))
+
+        # Status bar
+        self.games_status = ctk.CTkLabel(page, text="Scanning...", font=FONT_SMALL,
+                                         text_color=C_TEXT_DIM)
+        self.games_status.pack(fill="x", padx=28, pady=(0, 12))
+
+        return page
+
+    def _populate_games_grid(self, games=None):
+        for w in self.games_scroll.winfo_children():
+            w.destroy()
+
+        display = games if games is not None else self.games
+        if not display:
+            ctk.CTkLabel(self.games_scroll, text="No games found. Click 'Scan Games' to search C:\\Games",
+                         font=FONT_BODY, text_color=C_TEXT_DIM).pack(pady=40)
+            return
+
+        # Create a grid: 3 columns
+        cols = 3
+        row_frame = None
+        for i, game in enumerate(display):
+            if i % cols == 0:
+                row_frame = ctk.CTkFrame(self.games_scroll, fg_color="transparent")
+                row_frame.pack(fill="x", pady=4)
+                for c in range(cols):
+                    row_frame.columnconfigure(c, weight=1, uniform="card")
+
+            card = GameCard(row_frame, game, on_click=self._on_game_click)
+            card.grid(row=0, column=i % cols, padx=6, pady=4, sticky="nsew")
+
+        patched = sum(1 for g in display if g.get("status") == "patched")
+        total = len(display)
+        self.games_status.configure(text=f"{total} games found — {patched} patched, {total - patched} unpatched")
+
+    def _filter_games(self):
+        query = self.search_var.get().lower().strip()
+        if not query:
+            self._populate_games_grid()
+            return
+        filtered = [g for g in self.games if
+                    query in g.get("name", "").lower() or
+                    query in str(g.get("appid", ""))]
+        self._populate_games_grid(filtered)
+
+    def _on_game_click(self, game_info):
+        self.selected_game = game_info
+        self.game_dir.set(game_info.get("path", ""))
+        self.game_name.set(game_info.get("name", ""))
+        self.game_exe.set(game_info.get("exe", ""))
+        self.real_appid.set(str(game_info.get("appid", "")))
+        self.ws_appid.set(str(game_info.get("appid", "")))
+        self._show_page("patch")
+
+    # ─── Patch Page ────────────────────────────────────────────
+    def _build_patch_page(self):
+        page = ctk.CTkFrame(self.main_container, fg_color=C_MAIN_BG, corner_radius=0)
+
+        scroll = ctk.CTkScrollableFrame(page, fg_color=C_MAIN_BG, corner_radius=0)
+        scroll.pack(fill="both", expand=True)
+
+        pad = ctk.CTkFrame(scroll, fg_color="transparent")
+        pad.pack(fill="x", padx=28, pady=24)
+
+        ctk.CTkLabel(pad, text="Patch Game", font=FONT_TITLE,
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w")
+
+        # --- Mode Selection ---
+        mode_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
+                                  border_width=1, border_color=C_BORDER)
+        mode_frame.pack(fill="x", pady=(16, 12))
+        mode_inner = ctk.CTkFrame(mode_frame, fg_color="transparent")
+        mode_inner.pack(fill="x", padx=16, pady=14)
+
+        ctk.CTkLabel(mode_inner, text="Patch Mode", font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w")
+
+        mode_row = ctk.CTkFrame(mode_inner, fg_color="transparent")
+        mode_row.pack(fill="x", pady=(8, 0))
+
+        ctk.CTkRadioButton(mode_row, text="Universal Proxy", variable=self.mode_var,
+                           value="universal_proxy", font=FONT_BODY,
+                           fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                           command=self._on_mode_change).pack(side="left", padx=(0, 20))
+        ctk.CTkRadioButton(mode_row, text="Hook Mode", variable=self.mode_var,
+                           value="hook", font=FONT_BODY,
+                           fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                           command=self._on_mode_change).pack(side="left", padx=(0, 20))
+        ctk.CTkRadioButton(mode_row, text="Emulator (LAN)", variable=self.mode_var,
+                           value="emulator", font=FONT_BODY,
+                           fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                           command=self._on_mode_change).pack(side="left")
+
+        # --- Game Configuration ---
+        cfg_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
+                                 border_width=1, border_color=C_BORDER)
+        cfg_frame.pack(fill="x", pady=(0, 12))
+        cfg_inner = ctk.CTkFrame(cfg_frame, fg_color="transparent")
+        cfg_inner.pack(fill="x", padx=16, pady=14)
+
+        ctk.CTkLabel(cfg_inner, text="Game Configuration", font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w")
+
+        # Game Name
+        row1 = ctk.CTkFrame(cfg_inner, fg_color="transparent")
+        row1.pack(fill="x", pady=(10, 4))
+        ctk.CTkLabel(row1, text="Game Name:", font=FONT_BODY, text_color=C_TEXT,
+                     width=120, anchor="w").pack(side="left")
+        ctk.CTkEntry(row1, textvariable=self.game_name, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34).pack(
+            side="left", fill="x", expand=True)
+
+        # Game Directory
+        row2 = ctk.CTkFrame(cfg_inner, fg_color="transparent")
+        row2.pack(fill="x", pady=4)
+        ctk.CTkLabel(row2, text="Directory:", font=FONT_BODY, text_color=C_TEXT,
+                     width=120, anchor="w").pack(side="left")
+        ctk.CTkEntry(row2, textvariable=self.game_dir, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34).pack(
+            side="left", fill="x", expand=True, padx=(0, 8))
+        ctk.CTkButton(row2, text="Browse", width=80, height=34, corner_radius=6,
+                      fg_color="#374151", hover_color="#4b5563",
+                      command=self._browse_dir).pack(side="right")
+
+        # AppIDs
+        row3 = ctk.CTkFrame(cfg_inner, fg_color="transparent")
+        row3.pack(fill="x", pady=4)
+        ctk.CTkLabel(row3, text="Real AppID:", font=FONT_BODY, text_color=C_TEXT,
+                     width=120, anchor="w").pack(side="left")
+        ctk.CTkEntry(row3, textvariable=self.real_appid, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34,
+                     width=120).pack(side="left", padx=(0, 16))
+        ctk.CTkLabel(row3, text="Fake AppID:", font=FONT_BODY, text_color=C_TEXT).pack(side="left")
+        ctk.CTkEntry(row3, textvariable=self.fake_appid, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34,
+                     width=80).pack(side="left", padx=(8, 16))
+        ctk.CTkButton(row3, text="Search", width=70, height=34, corner_radius=6,
+                      fg_color="#374151", hover_color="#4b5563",
+                      command=self._search_appid).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(row3, text="Detect", width=70, height=34, corner_radius=6,
+                      fg_color="#374151", hover_color="#4b5563",
+                      command=self._detect_game).pack(side="left")
+
+        # EXE + Arch
+        row4 = ctk.CTkFrame(cfg_inner, fg_color="transparent")
+        row4.pack(fill="x", pady=4)
+        ctk.CTkLabel(row4, text="Game EXE:", font=FONT_BODY, text_color=C_TEXT,
+                     width=120, anchor="w").pack(side="left")
+        ctk.CTkEntry(row4, textvariable=self.game_exe, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34).pack(
+            side="left", fill="x", expand=True, padx=(0, 16))
+        ctk.CTkLabel(row4, text="Arch:", font=FONT_BODY, text_color=C_TEXT).pack(side="left")
+        arch_menu = ctk.CTkOptionMenu(row4, variable=self.arch_var, values=["x64", "x86"],
+                                       width=80, height=34, fg_color=C_ENTRY_BG,
+                                       button_color="#374151", button_hover_color="#4b5563")
+        arch_menu.pack(side="left", padx=(8, 0))
+
+        # --- Universal Proxy Settings ---
+        self.uproxy_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
+                                         border_width=1, border_color=C_BORDER)
+        uproxy_inner = ctk.CTkFrame(self.uproxy_frame, fg_color="transparent")
+        uproxy_inner.pack(fill="x", padx=16, pady=14)
+
+        ctk.CTkLabel(uproxy_inner, text="Proxy Settings", font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w")
+
+        chk_row1 = ctk.CTkFrame(uproxy_inner, fg_color="transparent")
+        chk_row1.pack(fill="x", pady=(8, 4))
+        ctk.CTkCheckBox(chk_row1, text="Unlock All DLC", variable=self.up_unlock_dlc,
+                        font=FONT_BODY, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER).pack(
+            side="left", padx=(0, 20))
+        ctk.CTkCheckBox(chk_row1, text="Achievement Popups", variable=self.up_achievements,
+                        font=FONT_BODY, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER).pack(
+            side="left", padx=(0, 20))
+        ctk.CTkCheckBox(chk_row1, text="Emulate Auth Ticket", variable=self.up_emulate_ticket,
+                        font=FONT_BODY, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER).pack(
+            side="left")
+
+        chk_row2 = ctk.CTkFrame(uproxy_inner, fg_color="transparent")
+        chk_row2.pack(fill="x", pady=4)
+        ctk.CTkCheckBox(chk_row2, text="Enable Workshop (adds to Steam Library)",
+                        variable=self.up_add_to_library, font=FONT_BODY,
+                        fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER).pack(side="left")
+
+        lang_row = ctk.CTkFrame(uproxy_inner, fg_color="transparent")
+        lang_row.pack(fill="x", pady=(8, 0))
+        ctk.CTkLabel(lang_row, text="Language:", font=FONT_BODY, text_color=C_TEXT).pack(side="left")
+        ctk.CTkEntry(lang_row, textvariable=self.up_language, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34,
+                     width=120).pack(side="left", padx=(8, 20))
+        ctk.CTkLabel(lang_row, text="Extra DLLs:", font=FONT_BODY, text_color=C_TEXT).pack(side="left")
+        ctk.CTkEntry(lang_row, textvariable=self.up_extra_dlls, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34).pack(
+            side="left", fill="x", expand=True, padx=(8, 0))
+
+        # --- Emulator Settings (shown only in emu mode) ---
+        self.emu_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
+                                      border_width=1, border_color=C_BORDER)
+        emu_inner = ctk.CTkFrame(self.emu_frame, fg_color="transparent")
+        emu_inner.pack(fill="x", padx=16, pady=14)
+
+        ctk.CTkLabel(emu_inner, text="Emulator Settings", font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w")
+
+        erow1 = ctk.CTkFrame(emu_inner, fg_color="transparent")
+        erow1.pack(fill="x", pady=(8, 4))
+        ctk.CTkLabel(erow1, text="Persona:", font=FONT_BODY, text_color=C_TEXT).pack(side="left")
+        ctk.CTkEntry(erow1, textvariable=self.persona_name, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34,
+                     width=160).pack(side="left", padx=(8, 20))
+        ctk.CTkLabel(erow1, text="Language:", font=FONT_BODY, text_color=C_TEXT).pack(side="left")
+        ctk.CTkEntry(erow1, textvariable=self.language, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34,
+                     width=120).pack(side="left", padx=(8, 0))
+
+        erow2 = ctk.CTkFrame(emu_inner, fg_color="transparent")
+        erow2.pack(fill="x", pady=4)
+        ctk.CTkLabel(erow2, text="SteamID:", font=FONT_BODY, text_color=C_TEXT).pack(side="left")
+        ctk.CTkEntry(erow2, textvariable=self.steam_id, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34,
+                     width=200).pack(side="left", padx=(8, 20))
+        ctk.CTkLabel(erow2, text="Port:", font=FONT_BODY, text_color=C_TEXT).pack(side="left")
+        ctk.CTkEntry(erow2, textvariable=self.listen_port, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34,
+                     width=80).pack(side="left", padx=(8, 0))
+
+        erow3 = ctk.CTkFrame(emu_inner, fg_color="transparent")
+        erow3.pack(fill="x", pady=(8, 0))
+        ctk.CTkCheckBox(erow3, text="Disable Overlay", variable=self.disable_overlay,
+                        font=FONT_BODY, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER).pack(
+            side="left", padx=(0, 20))
+        ctk.CTkCheckBox(erow3, text="Offline Mode", variable=self.offline_mode,
+                        font=FONT_BODY, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER).pack(
+            side="left", padx=(0, 20))
+        ctk.CTkCheckBox(erow3, text="Disable Networking", variable=self.disable_networking,
+                        font=FONT_BODY, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER).pack(
+            side="left")
+
+        # --- Action Buttons ---
+        btn_frame = ctk.CTkFrame(pad, fg_color="transparent")
+        btn_frame.pack(fill="x", pady=(12, 8))
+
+        self.auto_patch_btn = ctk.CTkButton(
+            btn_frame, text="Auto Patch", font=("Segoe UI", 14, "bold"),
+            fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+            height=44, corner_radius=8, command=self._auto_patch)
+        self.auto_patch_btn.pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(btn_frame, text="Deploy", font=("Segoe UI", 13, "bold"),
+                      fg_color="#059669", hover_color="#10b981",
+                      height=44, corner_radius=8,
+                      command=self._deploy).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(btn_frame, text="Restore", font=("Segoe UI", 13, "bold"),
+                      fg_color="#dc2626", hover_color="#ef4444",
+                      height=44, corner_radius=8,
+                      command=self._restore).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(btn_frame, text="Launch", font=("Segoe UI", 13, "bold"),
+                      fg_color="#d97706", hover_color="#f59e0b",
+                      height=44, corner_radius=8,
+                      command=self._launch_game).pack(side="left")
+
+        # --- Log Output ---
+        log_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
+                                 border_width=1, border_color=C_BORDER)
+        log_frame.pack(fill="both", expand=True, pady=(8, 0))
+
+        log_header = ctk.CTkFrame(log_frame, fg_color="transparent")
+        log_header.pack(fill="x", padx=16, pady=(12, 4))
+        ctk.CTkLabel(log_header, text="Build Log", font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT).pack(side="left")
+        self.patch_status = ctk.CTkLabel(log_header, text="Ready", font=FONT_SMALL,
+                                         text_color=C_GREEN)
+        self.patch_status.pack(side="right")
+
+        self.log_text = ctk.CTkTextbox(log_frame, font=FONT_MONO, height=200,
+                                        fg_color=C_ENTRY_BG, text_color=C_TEXT,
+                                        corner_radius=0, state="disabled",
+                                        border_width=0)
+        self.log_text.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        self._on_mode_change()
+        return page
+
+    def _on_mode_change(self):
+        mode = self.mode_var.get()
+        self.uproxy_frame.pack_forget()
+        self.emu_frame.pack_forget()
+        if mode == "universal_proxy":
+            self.uproxy_frame.pack(fill="x", pady=(0, 12),
+                                   in_=self.uproxy_frame.master)
+        elif mode == "emulator":
+            self.emu_frame.pack(fill="x", pady=(0, 12),
+                                in_=self.emu_frame.master)
+
+    # ─── Workshop Page ─────────────────────────────────────────
+    def _build_workshop_page(self):
+        page = ctk.CTkFrame(self.main_container, fg_color=C_MAIN_BG, corner_radius=0)
+
+        pad = ctk.CTkFrame(page, fg_color="transparent")
+        pad.pack(fill="both", expand=True, padx=28, pady=24)
+
+        ctk.CTkLabel(pad, text="Workshop", font=FONT_TITLE,
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w")
+        ctk.CTkLabel(pad, text="Download and manage Steam Workshop mods via SteamCMD",
+                     font=FONT_BODY, text_color=C_TEXT_DIM).pack(anchor="w", pady=(4, 16))
+
+        # Download section
+        dl_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
+                                border_width=1, border_color=C_BORDER)
+        dl_frame.pack(fill="x", pady=(0, 12))
+        dl_inner = ctk.CTkFrame(dl_frame, fg_color="transparent")
+        dl_inner.pack(fill="x", padx=16, pady=14)
+
+        ctk.CTkLabel(dl_inner, text="Download Mods", font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w")
+
+        ws_row1 = ctk.CTkFrame(dl_inner, fg_color="transparent")
+        ws_row1.pack(fill="x", pady=(10, 4))
+        ctk.CTkLabel(ws_row1, text="AppID:", font=FONT_BODY, text_color=C_TEXT,
+                     width=100, anchor="w").pack(side="left")
+        ctk.CTkEntry(ws_row1, textvariable=self.ws_appid, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34,
+                     width=120).pack(side="left", padx=(0, 16))
+        ctk.CTkLabel(ws_row1, text="Workshop ID(s):", font=FONT_BODY,
+                     text_color=C_TEXT).pack(side="left")
+        ctk.CTkEntry(ws_row1, textvariable=self.ws_item_ids, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34).pack(
+            side="left", fill="x", expand=True, padx=(8, 0))
+
+        ws_row2 = ctk.CTkFrame(dl_inner, fg_color="transparent")
+        ws_row2.pack(fill="x", pady=4)
+        ctk.CTkCheckBox(ws_row2, text="Anonymous (no login needed for most mods)",
+                        variable=self.ws_anonymous, font=FONT_BODY,
+                        fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER).pack(side="left", padx=(0, 16))
+        ctk.CTkLabel(ws_row2, text="Steam User:", font=FONT_BODY,
+                     text_color=C_TEXT).pack(side="left")
+        self.ws_user_entry = ctk.CTkEntry(ws_row2, textvariable=self.ws_username,
+                                           font=FONT_BODY, fg_color=C_ENTRY_BG,
+                                           border_color=C_BORDER, height=34, width=140,
+                                           state="disabled")
+        self.ws_user_entry.pack(side="left", padx=(8, 0))
+
+        ws_btns = ctk.CTkFrame(dl_inner, fg_color="transparent")
+        ws_btns.pack(fill="x", pady=(10, 0))
+        ctk.CTkButton(ws_btns, text="Download Mods", font=("Segoe UI", 13, "bold"),
+                      fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                      height=40, corner_radius=8,
+                      command=self._download_mods).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(ws_btns, text="Paste URL", font=FONT_BODY,
+                      fg_color="#374151", hover_color="#4b5563",
+                      height=40, corner_radius=8,
+                      command=self._paste_workshop_url).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(ws_btns, text="Browse Workshop", font=FONT_BODY,
+                      fg_color="#374151", hover_color="#4b5563",
+                      height=40, corner_radius=8,
+                      command=self._open_workshop_browser).pack(side="left")
+
+        self.ws_status_label = ctk.CTkLabel(ws_btns, text="", font=FONT_SMALL,
+                                             text_color=C_TEXT_DIM)
+        self.ws_status_label.pack(side="left", padx=(16, 0))
+
+        # Installed mods
+        mods_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
+                                  border_width=1, border_color=C_BORDER)
+        mods_frame.pack(fill="both", expand=True, pady=(0, 0))
+        mods_inner = ctk.CTkFrame(mods_frame, fg_color="transparent")
+        mods_inner.pack(fill="both", expand=True, padx=16, pady=14)
+
+        mods_header = ctk.CTkFrame(mods_inner, fg_color="transparent")
+        mods_header.pack(fill="x")
+        ctk.CTkLabel(mods_header, text="Installed Mods", font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT).pack(side="left")
+        ctk.CTkButton(mods_header, text="Refresh", width=80, height=30,
+                      fg_color="#374151", hover_color="#4b5563", corner_radius=6,
+                      command=self._refresh_mods).pack(side="left", padx=(12, 4))
+        ctk.CTkButton(mods_header, text="Open Folder", width=100, height=30,
+                      fg_color="#374151", hover_color="#4b5563", corner_radius=6,
+                      command=self._open_mods_folder).pack(side="left", padx=4)
+
+        self.mods_list = ctk.CTkTextbox(mods_inner, font=FONT_MONO, height=200,
+                                         fg_color=C_ENTRY_BG, text_color=C_TEXT,
+                                         corner_radius=8, state="disabled")
+        self.mods_list.pack(fill="both", expand=True, pady=(10, 0))
+
+        return page
+
+    # ─── Settings Page ─────────────────────────────────────────
+    def _build_settings_page(self):
+        page = ctk.CTkFrame(self.main_container, fg_color=C_MAIN_BG, corner_radius=0)
+
+        scroll = ctk.CTkScrollableFrame(page, fg_color=C_MAIN_BG, corner_radius=0)
+        scroll.pack(fill="both", expand=True)
+
+        pad = ctk.CTkFrame(scroll, fg_color="transparent")
+        pad.pack(fill="x", padx=28, pady=24)
+
+        ctk.CTkLabel(pad, text="Settings", font=FONT_TITLE,
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w", pady=(0, 16))
+
+        # Relay Server
+        relay_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
+                                   border_width=1, border_color=C_BORDER)
+        relay_frame.pack(fill="x", pady=(0, 12))
+        relay_inner = ctk.CTkFrame(relay_frame, fg_color="transparent")
+        relay_inner.pack(fill="x", padx=16, pady=14)
+
+        ctk.CTkLabel(relay_inner, text="Relay Server", font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w")
+
+        rrow1 = ctk.CTkFrame(relay_inner, fg_color="transparent")
+        rrow1.pack(fill="x", pady=(10, 4))
+        ctk.CTkLabel(rrow1, text="Server:", font=FONT_BODY, text_color=C_TEXT).pack(side="left")
+        ctk.CTkEntry(rrow1, textvariable=self.relay_server, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34,
+                     width=180).pack(side="left", padx=(8, 20))
+        ctk.CTkLabel(rrow1, text="Port:", font=FONT_BODY, text_color=C_TEXT).pack(side="left")
+        ctk.CTkEntry(rrow1, textvariable=self.relay_port, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34,
+                     width=80).pack(side="left", padx=(8, 20))
+        ctk.CTkCheckBox(rrow1, text="Enabled", variable=self.relay_enabled,
+                        font=FONT_BODY, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER).pack(
+            side="left")
+
+        rrow2 = ctk.CTkFrame(relay_inner, fg_color="transparent")
+        rrow2.pack(fill="x", pady=(8, 0))
+        self.relay_start_btn = ctk.CTkButton(rrow2, text="Start Server", width=120,
+                                              height=36, corner_radius=6,
+                                              fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                                              command=self._start_relay)
+        self.relay_start_btn.pack(side="left", padx=(0, 8))
+        self.relay_stop_btn = ctk.CTkButton(rrow2, text="Stop Server", width=120,
+                                             height=36, corner_radius=6,
+                                             fg_color="#dc2626", hover_color="#ef4444",
+                                             state="disabled", command=self._stop_relay)
+        self.relay_stop_btn.pack(side="left", padx=(0, 16))
+        self.relay_status_label = ctk.CTkLabel(rrow2, text="Stopped", font=("Segoe UI", 11, "bold"),
+                                                text_color=C_RED)
+        self.relay_status_label.pack(side="left")
+
+        # Games Directory
+        dir_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
+                                 border_width=1, border_color=C_BORDER)
+        dir_frame.pack(fill="x", pady=(0, 12))
+        dir_inner = ctk.CTkFrame(dir_frame, fg_color="transparent")
+        dir_inner.pack(fill="x", padx=16, pady=14)
+
+        ctk.CTkLabel(dir_inner, text="Scan Directory", font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w")
+        dir_row = ctk.CTkFrame(dir_inner, fg_color="transparent")
+        dir_row.pack(fill="x", pady=(10, 0))
+        self.scan_dir_var = tk.StringVar(value=str(GAMES_DIR))
+        ctk.CTkEntry(dir_row, textvariable=self.scan_dir_var, font=FONT_BODY,
+                     fg_color=C_ENTRY_BG, border_color=C_BORDER, height=34).pack(
+            side="left", fill="x", expand=True, padx=(0, 8))
+        ctk.CTkButton(dir_row, text="Browse", width=80, height=34,
+                      fg_color="#374151", hover_color="#4b5563", corner_radius=6,
+                      command=self._browse_scan_dir).pack(side="right")
+
+        # Config buttons
+        cfg_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
+                                 border_width=1, border_color=C_BORDER)
+        cfg_frame.pack(fill="x", pady=(0, 12))
+        cfg_inner = ctk.CTkFrame(cfg_frame, fg_color="transparent")
+        cfg_inner.pack(fill="x", padx=16, pady=14)
+
+        ctk.CTkLabel(cfg_inner, text="Configuration", font=("Segoe UI", 13, "bold"),
+                     text_color=C_TEXT_BRIGHT).pack(anchor="w")
+
+        cfg_btns = ctk.CTkFrame(cfg_inner, fg_color="transparent")
+        cfg_btns.pack(fill="x", pady=(10, 0))
+        ctk.CTkButton(cfg_btns, text="Save Config", width=120, height=36,
+                      fg_color="#374151", hover_color="#4b5563", corner_radius=6,
+                      command=self._save_config).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(cfg_btns, text="Load Config", width=120, height=36,
+                      fg_color="#374151", hover_color="#4b5563", corner_radius=6,
+                      command=self._load_config).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(cfg_btns, text="Edit Game INI", width=120, height=36,
+                      fg_color="#374151", hover_color="#4b5563", corner_radius=6,
+                      command=self._edit_game_ini).pack(side="left")
+
+        return page
+
+    # ─── Backend Logic ─────────────────────────────────────────
+    def log(self, msg, tag="info"):
+        self.log_text.configure(state="normal")
+        color_map = {"ok": C_GREEN, "err": C_RED, "info": C_ACCENT,
+                     "warn": C_YELLOW, "dim": C_TEXT_DIM}
+        self.log_text.insert("end", msg + "\n")
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+
+    def _browse_dir(self):
+        d = filedialog.askdirectory(title="Select Game Directory")
+        if d:
+            self.game_dir.set(d)
+            self._detect_game()
+
+    def _browse_scan_dir(self):
+        d = filedialog.askdirectory(title="Select Games Scan Directory")
+        if d:
+            self.scan_dir_var.set(d)
+
+    def _detect_game(self):
+        gd = self.game_dir.get().strip()
+        if not gd or not Path(gd).exists():
+            return
+        gd_path = Path(gd)
+        if not self.game_name.get().strip():
+            self.game_name.set(gd_path.name)
+
+        # Find EXE
+        exes = []
+        for f in gd_path.iterdir():
+            if f.suffix.lower() == ".exe" and f.is_file():
+                if f.stat().st_size > 100_000 and not any(
+                    skip in f.name.lower() for skip in
+                    ["uninstall", "setup", "redist", "vc_", "dxsetup", "unins",
+                     "crashhandler", "bugreport", "updater", "launcher"]):
+                    exes.append(f)
+        if exes:
+            exes.sort(key=lambda x: x.stat().st_size, reverse=True)
+            self.game_exe.set(exes[0].name)
+            arch = detect_pe_arch(str(exes[0]))
+            if arch:
+                self.arch_var.set(arch)
+
+        # Try AppID from cache
+        name_lower = gd_path.name.lower().strip()
+        for key, appid in APPID_CACHE.items():
+            if key in name_lower or name_lower in key:
+                self.real_appid.set(str(appid))
+                self.ws_appid.set(str(appid))
+                break
+
+        # Check steam_appid.txt
+        appid_file = gd_path / "steam_appid.txt"
+        if appid_file.exists():
+            try:
+                appid_val = appid_file.read_text().strip()
+                if appid_val.isdigit() and int(appid_val) != 480:
+                    self.real_appid.set(appid_val)
+                    self.ws_appid.set(appid_val)
+            except Exception:
+                pass
+
+    def _search_appid(self):
+        name = self.game_name.get().strip()
+        if not name:
+            messagebox.showwarning("Search", "Enter a game name first")
+            return
+        self.log(f"Searching Steam for '{name}'...")
+        def _do():
+            results = search_steam_appid(name)
+            if results:
+                self.after(0, lambda: self._show_appid_results(results))
+            else:
+                self.after(0, lambda: self.log("No results found", "warn"))
+        threading.Thread(target=_do, daemon=True).start()
+
+    def _show_appid_results(self, results):
+        win = ctk.CTkToplevel(self)
+        win.title("AppID Search Results")
+        win.geometry("400x350")
+        win.configure(fg_color=C_MAIN_BG)
+        win.transient(self)
+        win.grab_set()
+
+        ctk.CTkLabel(win, text="Select a game:", font=FONT_HEADING,
+                     text_color=C_TEXT_BRIGHT).pack(padx=16, pady=(16, 8))
+
+        scroll = ctk.CTkScrollableFrame(win, fg_color=C_MAIN_BG)
+        scroll.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+
+        for appid, name in results:
+            btn = ctk.CTkButton(scroll, text=f"{name}  ({appid})", font=FONT_BODY,
+                                fg_color=C_CARD_BG, hover_color=C_CARD_HOVER,
+                                height=36, anchor="w", corner_radius=6,
+                                command=lambda a=appid, n=name, w=win: (
+                                    self.real_appid.set(str(a)),
+                                    self.ws_appid.set(str(a)),
+                                    self.game_name.set(n),
+                                    w.destroy()))
+            btn.pack(fill="x", pady=2)
+
+    def _scan_games_thread(self):
+        self.games_status.configure(text="Scanning...")
+        threading.Thread(target=self._scan_games, daemon=True).start()
+
+    def _scan_games(self):
+        scan_path = Path(self.scan_dir_var.get() if hasattr(self, 'scan_dir_var') else "C:/Games")
+        games = []
+        if not scan_path.exists():
+            self.after(0, lambda: self.games_status.configure(
+                text=f"Directory not found: {scan_path}"))
+            return
+
+        for entry in sorted(scan_path.iterdir()):
+            if not entry.is_dir():
+                continue
+            if entry.name.startswith("."):
+                continue
+
+            game_info = {"name": entry.name, "path": str(entry), "status": "unknown",
+                         "appid": "—", "exe": "", "engine": ""}
+
+            # Find main exe
+            exes = []
+            for f in entry.iterdir():
+                if f.suffix.lower() == ".exe" and f.is_file():
+                    if f.stat().st_size > 100_000 and not any(
+                        skip in f.name.lower() for skip in
+                        ["uninstall", "setup", "redist", "vc_", "dxsetup",
+                         "unins", "crashhandler", "bugreport", "updater"]):
+                        exes.append(f)
+            if exes:
+                exes.sort(key=lambda x: x.stat().st_size, reverse=True)
+                game_info["exe"] = exes[0].name
+
+            # Check AppID
+            name_lower = entry.name.lower().strip()
+            for key, appid in APPID_CACHE.items():
+                if key in name_lower or name_lower in key:
+                    game_info["appid"] = str(appid)
+                    break
+
+            appid_file = entry / "steam_appid.txt"
+            if appid_file.exists():
+                try:
+                    val = appid_file.read_text().strip()
+                    if val.isdigit():
+                        game_info["appid"] = val
+                except Exception:
+                    pass
+
+            # Detect patch status
+            has_proxy = (entry / "steam_api64_valve.dll").exists() or \
+                        (entry / "steam_api64_o.dll").exists()
+            has_hook = (entry / "winmm.dll").exists() and (
+                (entry / "OnlineFix64.dll").exists() or (entry / "OnlineFix.dll").exists())
+            has_onlinefix_ini = (entry / "OnlineFix.ini").exists()
+
+            if has_proxy or has_hook or has_onlinefix_ini:
+                game_info["status"] = "patched"
+            else:
+                # Check subdirs for steam_api DLLs
+                steam_api = find_steamapi_dll(str(entry), "x64")
+                if steam_api:
+                    game_info["status"] = "unpatched"
+
+            # Engine detection
+            if any(entry.glob("*_Data")):
+                game_info["engine"] = "Unity"
+            elif any(entry.glob("*.pck")):
+                game_info["engine"] = "Godot"
+            elif (entry / "Engine").is_dir():
+                game_info["engine"] = "Unreal"
+
+            games.append(game_info)
+
+        self.games = games
+        self.after(0, lambda: self._populate_games_grid())
+
+    def _auto_patch(self):
+        gd = self.game_dir.get().strip()
+        if not gd:
+            messagebox.showwarning("Auto Patch", "Select a game directory first")
+            return
+        self.log(f"\n{'='*50}")
+        self.log(f"Auto-patching: {self.game_name.get()}")
+        self.log(f"Directory: {gd}")
+        self.log(f"Mode: {self.mode_var.get()}")
+        self.patch_status.configure(text="Patching...", text_color=C_YELLOW)
+        self.auto_patch_btn.configure(state="disabled")
+        threading.Thread(target=self._auto_patch_thread, daemon=True).start()
+
+    def _auto_patch_thread(self):
+        try:
+            gd = self.game_dir.get().strip()
+            mode = self.mode_var.get()
+            exe_name = self.game_exe.get().strip()
+            real_appid = self.real_appid.get().strip()
+            fake_appid = self.fake_appid.get().strip() or "480"
+            arch = self.arch_var.get()
+
+            if not exe_name:
+                self.after(0, lambda: self.log("No game EXE specified", "err"))
+                return
+
+            exe_path = Path(gd) / exe_name
+            if not exe_path.exists():
+                self.after(0, lambda: self.log(f"EXE not found: {exe_path}", "err"))
+                return
+
+            # Detect injection method
+            self.after(0, lambda: self.log("Analyzing game...", "info"))
+            info = detect_injection_method(str(exe_path), gd)
+            self.after(0, lambda: self.log(f"  Arch: {info['arch']}", "dim"))
+            self.after(0, lambda: self.log(f"  Method: {info.get('method_desc', '?')}", "dim"))
+            self.after(0, lambda: self.log(f"  Reason: {info.get('reason', '?')}", "dim"))
+            if info.get("third_party"):
+                self.after(0, lambda: self.log(
+                    f"  Third-party: {', '.join(info['third_party'])}", "dim"))
+
+            if mode == "universal_proxy":
+                self._do_universal_proxy_patch(gd, exe_name, real_appid, fake_appid, arch, info)
+            elif mode == "hook":
+                self._do_hook_patch(gd, exe_name, real_appid, fake_appid, arch, info)
+            else:
+                self.after(0, lambda: self.log("Emulator mode: not yet wired up in new GUI", "warn"))
+
+            self.after(0, lambda: self.patch_status.configure(text="Done!", text_color=C_GREEN))
+            self.after(0, lambda: self.log("Patch complete!", "ok"))
+        except Exception as e:
+            self.after(0, lambda: self.patch_status.configure(text="Error", text_color=C_RED))
+            self.after(0, lambda: self.log(f"Error: {e}", "err"))
+        finally:
+            self.after(0, lambda: self.auto_patch_btn.configure(state="normal"))
+
+    def _do_universal_proxy_patch(self, gd, exe_name, real_appid, fake_appid, arch, info):
+        self.after(0, lambda: self.log("Building universal proxy DLL...", "info"))
+
+        build_script = SCRIPT_DIR / "build_custom_emu.py"
+        if not build_script.exists():
+            self.after(0, lambda: self.log("build_custom_emu.py not found!", "err"))
+            return
+
+        # Build the proxy
+        cmd = [sys.executable, str(build_script)]
+        if real_appid:
+            cmd += ["--appid", real_appid]
+        cmd += ["--arch", arch]
+
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(SCRIPT_DIR))
+        if result.returncode != 0:
+            self.after(0, lambda: self.log(f"Build failed: {result.stderr[:500]}", "err"))
+            return
+        self.after(0, lambda: self.log("Build successful", "ok"))
+
+        # Deploy
+        self._deploy_universal_proxy(gd, arch, real_appid, fake_appid, info)
+
+    def _deploy_universal_proxy(self, gd, arch, real_appid, fake_appid, info):
+        self.after(0, lambda: self.log("Deploying to game directory...", "info"))
+        gd_path = Path(gd)
+        s = "64" if arch == "x64" else ""
+        steamapi = f"steam_api{s}.dll"
+
+        # Find where steam_api DLL is
+        steamapi_path = find_steamapi_dll(gd, arch)
+        if steamapi_path:
+            deploy_dir = steamapi_path.parent
+        else:
+            deploy_dir = gd_path
+            self.after(0, lambda: self.log(f"No {steamapi} found, deploying to game root", "warn"))
+
+        # Backup original
+        orig = deploy_dir / steamapi
+        backup = deploy_dir / f"steam_api{s}_valve.dll"
+        if orig.exists() and not backup.exists():
+            import shutil
+            shutil.copy2(str(orig), str(backup))
+            self.after(0, lambda: self.log(f"Backed up {steamapi} -> {backup.name}", "ok"))
+
+        # Copy our proxy DLL
+        built_dll = BUILD_DIR / steamapi
+        if built_dll.exists():
+            import shutil
+            shutil.copy2(str(built_dll), str(deploy_dir / steamapi))
+            self.after(0, lambda: self.log(f"Deployed {steamapi}", "ok"))
+        else:
+            self.after(0, lambda: self.log(f"Built DLL not found: {built_dll}", "err"))
+            return
+
+        # Write steam_appid.txt with 480 (Spacewar)
+        (gd_path / "steam_appid.txt").write_text(fake_appid)
+        self.after(0, lambda: self.log(f"Set steam_appid.txt = {fake_appid}", "ok"))
+
+        # Write OnlineFix.ini
+        ini_path = deploy_dir / "OnlineFix.ini"
+        import configparser
+        cfg = configparser.ConfigParser()
+        cfg["Main"] = {
+            "RealAppId": real_appid or "0",
+            "FakeAppId": fake_appid,
+            "Language": self.up_language.get(),
+            "UnlockAllDLCs": "1" if self.up_unlock_dlc.get() else "0",
+        }
+        cfg["Misc"] = {
+            "WorkshopSupport": "1" if self.up_add_to_library.get() else "0",
+        }
+        if self.up_emulate_ticket.get():
+            cfg["Main"]["EmulateAuthTicket"] = "1"
+        with open(str(ini_path), "w") as f:
+            cfg.write(f)
+        self.after(0, lambda: self.log(f"Wrote {ini_path.name}", "ok"))
+
+    def _do_hook_patch(self, gd, exe_name, real_appid, fake_appid, arch, info):
+        self.after(0, lambda: self.log("Hook mode: building DLLs...", "info"))
+        s = "64" if arch == "x64" else ""
+
+        for dll_name, build_script, desc, default in get_hook_dlls(arch):
+            script = SCRIPT_DIR / build_script
+            if not script.exists():
+                self.after(0, lambda n=dll_name: self.log(f"  Skipped {n} (no build script)", "dim"))
+                continue
+            self.after(0, lambda n=dll_name: self.log(f"  Building {n}...", "info"))
+            result = subprocess.run(
+                [sys.executable, str(script), "--arch", arch],
+                capture_output=True, text=True, cwd=str(SCRIPT_DIR))
+            if result.returncode == 0:
+                self.after(0, lambda n=dll_name: self.log(f"  {n} OK", "ok"))
+            else:
+                self.after(0, lambda n=dll_name, e=result.stderr[:200]: self.log(
+                    f"  {n} FAILED: {e}", "err"))
+
+        # Deploy hook DLLs
+        self.after(0, lambda: self.log("Deploying hook DLLs...", "info"))
+        gd_path = Path(gd)
+        import shutil
+        for dll_name, _, _, _ in get_hook_dlls(arch):
+            src = BUILD_DIR / dll_name
+            if src.exists():
+                shutil.copy2(str(src), str(gd_path / dll_name))
+                self.after(0, lambda n=dll_name: self.log(f"  Deployed {n}", "ok"))
+
+        # Write steam_appid.txt
+        (gd_path / "steam_appid.txt").write_text(fake_appid)
+
+        # Write OnlineFix.ini
+        ini_path = gd_path / "OnlineFix.ini"
+        import configparser
+        cfg = configparser.ConfigParser()
+        cfg["Main"] = {
+            "RealAppId": real_appid or "0",
+            "FakeAppId": fake_appid,
+        }
+        with open(str(ini_path), "w") as f:
+            cfg.write(f)
+        self.after(0, lambda: self.log("Hook patch complete", "ok"))
+
+    def _deploy(self):
+        gd = self.game_dir.get().strip()
+        if not gd:
+            messagebox.showwarning("Deploy", "No game directory selected")
+            return
+        self.log("Deploying built DLLs...")
+        arch = self.arch_var.get()
+        gd_path = Path(gd)
+        import shutil
+        deployed = 0
+        for f in BUILD_DIR.iterdir():
+            if f.suffix == ".dll":
+                shutil.copy2(str(f), str(gd_path / f.name))
+                self.log(f"  {f.name}", "ok")
+                deployed += 1
+        self.log(f"Deployed {deployed} files", "ok")
+
+    def _restore(self):
+        gd = self.game_dir.get().strip()
+        if not gd or not Path(gd).exists():
+            messagebox.showwarning("Restore", "No valid game directory")
+            return
+        if not messagebox.askyesno("Restore", "Remove all patch files and restore originals?"):
+            return
+        self.log("Restoring original files...")
+        gd_path = Path(gd)
+
+        # Restore backups
+        for suffix in ["_valve.dll", "_o.dll"]:
+            for backup in gd_path.glob(f"*{suffix}"):
+                original_name = backup.name.replace(suffix, ".dll")
+                orig = gd_path / original_name
+                import shutil
+                shutil.copy2(str(backup), str(orig))
+                backup.unlink()
+                self.log(f"  Restored {original_name}", "ok")
+
+        # Remove patch files
+        patch_files = ["OnlineFix.ini", "OnlineFix64.dll", "OnlineFix.dll",
+                       "StubDRM64.dll", "StubDRM.dll", "SteamOverlay64.dll",
+                       "SteamOverlay.dll", "dlllist.txt", "RelayClient64.dll",
+                       "RelayClient.dll"]
+        for pf in patch_files:
+            p = gd_path / pf
+            if p.exists():
+                p.unlink()
+                self.log(f"  Removed {pf}", "dim")
+
+        self.log("Restore complete!", "ok")
+
+    def _launch_game(self):
+        gd = self.game_dir.get().strip()
+        exe = self.game_exe.get().strip()
+        if not gd or not exe:
+            messagebox.showwarning("Launch", "No game directory or EXE specified")
+            return
+        exe_path = Path(gd) / exe
+        if not exe_path.exists():
+            messagebox.showerror("Launch", f"EXE not found: {exe_path}")
+            return
+        self.log(f"Launching {exe}...")
+        try:
+            subprocess.Popen([str(exe_path)], cwd=gd)
+            self.log("Game launched!", "ok")
+        except Exception as e:
+            self.log(f"Launch failed: {e}", "err")
+
+    def _batch_patch(self):
+        if not self.games:
+            messagebox.showinfo("Batch Patch", "No games found. Scan first.")
+            return
+        unpatched = [g for g in self.games if g.get("status") == "unpatched"]
+        if not unpatched:
+            messagebox.showinfo("Batch Patch", "All games are already patched!")
+            return
+        if not messagebox.askyesno("Batch Patch",
+                                   f"Patch {len(unpatched)} unpatched games?"):
+            return
+        self.log(f"\nBatch patching {len(unpatched)} games...")
+        for game in unpatched:
+            self.game_dir.set(game["path"])
+            self.game_name.set(game["name"])
+            self.game_exe.set(game.get("exe", ""))
+            self.real_appid.set(str(game.get("appid", "")))
+            self._detect_game()
+            self._auto_patch_thread()
+        self.log("Batch patch complete!", "ok")
+        self._scan_games_thread()
+
+    def _download_mods(self):
+        appid = self.ws_appid.get().strip()
+        item_ids = self.ws_item_ids.get().strip()
+        if not appid or not item_ids:
+            messagebox.showwarning("Workshop", "Enter AppID and Workshop ID(s)")
+            return
+        self.ws_status_label.configure(text="Downloading...")
+        self.log(f"Downloading workshop items: {item_ids} for app {appid}")
+
+        def _do():
+            steamcmd = Path("C:/steamcmd/steamcmd.exe")
+            if not steamcmd.exists():
+                self.after(0, lambda: self.log("SteamCMD not found at C:/steamcmd/", "err"))
+                self.after(0, lambda: self.ws_status_label.configure(text="SteamCMD not found"))
+                return
+            ids = [i.strip() for i in item_ids.replace(",", " ").split() if i.strip()]
+            cmd = [str(steamcmd)]
+            if self.ws_anonymous.get():
+                cmd += ["+login", "anonymous"]
+            else:
+                cmd += ["+login", self.ws_username.get()]
+            for wid in ids:
+                cmd += ["+workshop_download_item", appid, wid]
+            cmd += ["+quit"]
+
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            self.after(0, lambda: self.log(result.stdout[-500:] if result.stdout else "No output", "dim"))
+            if result.returncode == 0:
+                self.after(0, lambda: self.ws_status_label.configure(text="Done!"))
+                self.after(0, lambda: self.log("Workshop download complete!", "ok"))
+            else:
+                self.after(0, lambda: self.ws_status_label.configure(text="Failed"))
+                self.after(0, lambda: self.log(f"SteamCMD error: {result.stderr[:300]}", "err"))
+
+        threading.Thread(target=_do, daemon=True).start()
+
+    def _paste_workshop_url(self):
+        try:
+            url = self.clipboard_get()
+            import re
+            m = re.search(r'id=(\d+)', url)
+            if m:
+                current = self.ws_item_ids.get().strip()
+                new_id = m.group(1)
+                if current:
+                    self.ws_item_ids.set(f"{current} {new_id}")
+                else:
+                    self.ws_item_ids.set(new_id)
+                self.log(f"Pasted workshop ID: {new_id}", "ok")
+        except Exception:
+            messagebox.showwarning("Paste", "No valid workshop URL in clipboard")
+
+    def _open_workshop_browser(self):
+        appid = self.ws_appid.get().strip() or self.real_appid.get().strip()
+        if appid and appid != "—":
+            import webbrowser
+            webbrowser.open(f"https://steamcommunity.com/app/{appid}/workshop/")
+        else:
+            messagebox.showwarning("Workshop", "Set an AppID first")
+
+    def _refresh_mods(self):
+        gd = self.game_dir.get().strip()
+        if not gd:
+            return
+        self.mods_list.configure(state="normal")
+        self.mods_list.delete("1.0", "end")
+
+        gd_path = Path(gd)
+        appid = self.real_appid.get().strip()
+
+        # Check workshop content folder
+        workshop_dirs = []
+        if appid:
+            steam_base = Path("C:/Program Files (x86)/Steam")
+            ws_content = steam_base / "steamapps" / "workshop" / "content" / appid
+            if ws_content.exists():
+                workshop_dirs.append(ws_content)
+            ws_content2 = gd_path / "workshop" / "content" / appid
+            if ws_content2.exists():
+                workshop_dirs.append(ws_content2)
+
+        if workshop_dirs:
+            for ws_dir in workshop_dirs:
+                for mod_dir in sorted(ws_dir.iterdir()):
+                    if mod_dir.is_dir():
+                        size = sum(f.stat().st_size for f in mod_dir.rglob("*") if f.is_file())
+                        size_str = f"{size / 1024 / 1024:.1f} MB" if size > 1024*1024 else f"{size / 1024:.0f} KB"
+                        self.mods_list.insert("end", f"  {mod_dir.name:>12}  |  {size_str:>8}\n")
+        else:
+            self.mods_list.insert("end", "  No workshop mods found.\n")
+            self.mods_list.insert("end", f"  Checked: workshop/content/{appid or '?'}\n")
+
+        self.mods_list.configure(state="disabled")
+
+    def _open_mods_folder(self):
+        gd = self.game_dir.get().strip()
+        appid = self.real_appid.get().strip()
+        if not gd:
+            return
+        ws_path = Path(gd) / "workshop" / "content" / (appid or "")
+        if ws_path.exists():
+            os.startfile(str(ws_path))
+        elif Path(gd).exists():
+            os.startfile(gd)
+
+    def _start_relay(self):
+        relay_script = SCRIPT_DIR / "relay_server.py"
+        if not relay_script.exists():
+            self.log("relay_server.py not found", "err")
+            return
+        host = self.relay_server.get()
+        port = self.relay_port.get()
+        try:
+            self._relay_process = subprocess.Popen(
+                [sys.executable, str(relay_script), "--host", host, "--port", port],
+                cwd=str(SCRIPT_DIR))
+            self.relay_start_btn.configure(state="disabled")
+            self.relay_stop_btn.configure(state="normal")
+            self.relay_status_label.configure(text="Running", text_color=C_GREEN)
+            self.relay_status_sidebar.configure(text=f"Relay: {host}:{port}", text_color=C_GREEN)
+            self.log(f"Relay server started on {host}:{port}", "ok")
+        except Exception as e:
+            self.log(f"Failed to start relay: {e}", "err")
+
+    def _stop_relay(self):
+        if self._relay_process:
+            self._relay_process.terminate()
+            self._relay_process = None
+        self.relay_start_btn.configure(state="normal")
+        self.relay_stop_btn.configure(state="disabled")
+        self.relay_status_label.configure(text="Stopped", text_color=C_RED)
+        self.relay_status_sidebar.configure(text="Relay: Stopped", text_color=C_TEXT_DIM)
+        self.log("Relay server stopped", "dim")
+
+    def _save_config(self):
+        path = filedialog.asksaveasfilename(
+            defaultextension=".json", filetypes=[("JSON", "*.json")],
+            title="Save Configuration")
+        if not path:
+            return
+        config = {
+            "mode": self.mode_var.get(),
+            "game_dir": self.game_dir.get(),
+            "game_name": self.game_name.get(),
+            "game_exe": self.game_exe.get(),
+            "real_appid": self.real_appid.get(),
+            "fake_appid": self.fake_appid.get(),
+            "arch": self.arch_var.get(),
+            "scan_dir": self.scan_dir_var.get(),
+            "relay_server": self.relay_server.get(),
+            "relay_port": self.relay_port.get(),
+        }
+        with open(path, "w") as f:
+            json.dump(config, f, indent=2)
+        self.log(f"Config saved to {path}", "ok")
+
+    def _load_config(self):
+        path = filedialog.askopenfilename(
+            filetypes=[("JSON", "*.json")], title="Load Configuration")
+        if not path:
+            return
+        with open(path) as f:
+            config = json.load(f)
+        for key, var in [("mode", self.mode_var), ("game_dir", self.game_dir),
+                         ("game_name", self.game_name), ("game_exe", self.game_exe),
+                         ("real_appid", self.real_appid), ("fake_appid", self.fake_appid),
+                         ("arch", self.arch_var)]:
+            if key in config:
+                var.set(config[key])
+        if "scan_dir" in config:
+            self.scan_dir_var.set(config["scan_dir"])
+        self.log(f"Config loaded from {path}", "ok")
+        self._on_mode_change()
+
+    def _edit_game_ini(self):
+        gd = self.game_dir.get().strip()
+        if not gd:
+            messagebox.showwarning("Edit INI", "No game directory selected")
+            return
+        ini_path = Path(gd) / "OnlineFix.ini"
+        if ini_path.exists():
+            os.startfile(str(ini_path))
+        else:
+            messagebox.showinfo("Edit INI", f"No OnlineFix.ini in {gd}")
+
+
+def main():
+    app = App()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()
