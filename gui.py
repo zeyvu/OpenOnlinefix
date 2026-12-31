@@ -710,22 +710,22 @@ class PatchBuilderApp:
         mode_frame = ttk.Frame(main)
         mode_frame.pack(fill="x", pady=(0, 8))
 
-        self.mode_var = tk.StringVar(value="hook")
+        self.mode_var = tk.StringVar(value="universal_proxy")
         ttk.Label(mode_frame, text="Mode:", font=("Segoe UI", 11, "bold")).pack(side="left")
-
-        self.hook_rb = tk.Radiobutton(mode_frame, text="Hook Mode (real Steam)",
-                                       variable=self.mode_var, value="hook",
-                                       bg="#1e1e2e", fg="#f9e2af", activebackground="#1e1e2e",
-                                       activeforeground="#f9e2af", selectcolor="#313244",
-                                       font=("Segoe UI", 10), command=self._on_mode_change)
-        self.hook_rb.pack(side="left", padx=(12, 8))
 
         self.uproxy_rb = tk.Radiobutton(mode_frame, text="Universal Proxy",
                                         variable=self.mode_var, value="universal_proxy",
                                         bg="#1e1e2e", fg="#94e2d5", activebackground="#1e1e2e",
                                         activeforeground="#94e2d5", selectcolor="#313244",
                                         font=("Segoe UI", 10, "bold"), command=self._on_mode_change)
-        self.uproxy_rb.pack(side="left", padx=(0, 8))
+        self.uproxy_rb.pack(side="left", padx=(12, 8))
+
+        self.hook_rb = tk.Radiobutton(mode_frame, text="Hook Mode (real Steam)",
+                                       variable=self.mode_var, value="hook",
+                                       bg="#1e1e2e", fg="#f9e2af", activebackground="#1e1e2e",
+                                       activeforeground="#f9e2af", selectcolor="#313244",
+                                       font=("Segoe UI", 10), command=self._on_mode_change)
+        self.hook_rb.pack(side="left", padx=(0, 8))
 
         self.emu_rb = tk.Radiobutton(mode_frame, text="Emulator (LAN)",
                                       variable=self.mode_var, value="emulator",
@@ -858,6 +858,8 @@ class PatchBuilderApp:
                         variable=self.up_unlock_dlc).pack(side="left", padx=(20, 0))
         self.up_enable_workshop = tk.BooleanVar(value=False)
         self.up_emulate_ticket = tk.BooleanVar(value=False)
+        ttk.Checkbutton(uprow0, text="Emulate Auth Ticket",
+                        variable=self.up_emulate_ticket).pack(side="left", padx=(20, 0))
 
         uprow1 = ttk.Frame(self.uproxy_frame)
         uprow1.pack(fill="x", pady=2)
@@ -1936,7 +1938,7 @@ class PatchBuilderApp:
             # OnlineFix.ini
             workshop = "1" if self.up_add_to_library.get() else "0"
             achievements = "1" if self.up_achievements.get() else "0"
-            emulate_ticket = "0"
+            emulate_ticket = "1" if self.up_emulate_ticket.get() else "0"
             disable_md = "1" if self.up_disable_manual_dispatch.get() else "0"
             unlock_dlc = "1" if self.up_unlock_dlc.get() else "0"
             ini = (
@@ -3604,6 +3606,8 @@ class PatchBuilderApp:
                 ini_lines.append("AchievementPopups=1")
             if self.up_add_to_library.get():
                 ini_lines.append("WorkshopSupport=1")
+            if self.up_emulate_ticket.get():
+                ini_lines.append("EmulateTicket=1")
             ini_content = "\n".join(ini_lines) + "\n"
             ini_path.write_text(ini_content, encoding="utf-8")
             self.root.after(0, lambda: self.log(f"  Created OnlineFix.ini (RealAppId={real_appid})\n", "ok"))
