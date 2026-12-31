@@ -33,9 +33,44 @@ from gui import (
     get_hook_dlls, find_reference_patch, validate_deployed_dlls,
 )
 
+APP_VERSION = "1.0.0"
+GITHUB_REPO = "zeyvu/OpenOnlinefix"
+
 # Image cache directory
 IMG_CACHE_DIR = SCRIPT_DIR / ".img_cache"
 IMG_CACHE_DIR.mkdir(exist_ok=True)
+
+
+def check_for_updates():
+    """Check GitHub for a newer release. Returns (latest_tag, url) or None."""
+    try:
+        api_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+        req = urllib.request.Request(api_url, headers={
+            "User-Agent": "OpenOnlineFix/1.0",
+            "Accept": "application/vnd.github.v3+json"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode())
+        tag = data.get("tag_name", "").lstrip("v")
+        html_url = data.get("html_url", "")
+        if tag and tag != APP_VERSION:
+            from packaging.version import Version
+            if Version(tag) > Version(APP_VERSION):
+                return tag, html_url
+    except Exception:
+        try:
+            # Fallback: simple string compare if packaging not installed
+            api_url = f"https://api.github.com/repos/{GITHUB_REPO}/tags?per_page=1"
+            req = urllib.request.Request(api_url, headers={
+                "User-Agent": "OpenOnlineFix/1.0"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                tags = json.loads(resp.read().decode())
+            if tags:
+                tag = tags[0].get("name", "").lstrip("v")
+                if tag and tag != APP_VERSION and tag > APP_VERSION:
+                    return tag, f"https://github.com/{GITHUB_REPO}/releases"
+        except Exception:
+            pass
+    return None
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -260,6 +295,9 @@ class App(ctk.CTk):
         # Auto-scan games
         self.after(500, self._scan_games_thread)
 
+        # Check for updates in background
+        self.after(1000, self._check_updates_thread)
+
     # ─── Sidebar ───────────────────────────────────────────────
     def _build_sidebar(self):
         self.sidebar = ctk.CTkFrame(self, width=200, corner_radius=0, fg_color=C_SIDEBAR_BG)
@@ -303,9 +341,43 @@ class App(ctk.CTk):
             text_color=C_TEXT_DIM, anchor="w")
         self.relay_status_sidebar.pack(fill="x", padx=20, pady=2)
 
-        ver_label = ctk.CTkLabel(self.sidebar, text="v1.0 — Universal Patch",
-                                 font=("Segoe UI", 9), text_color="#3a3d4a", anchor="w")
-        ver_label.pack(fill="x", padx=20, pady=(4, 16))
+        self.ver_label = ctk.CTkLabel(self.sidebar, text=f"v{APP_VERSION} — Universal Patch",
+                                      font=("Segoe UI", 9), text_color="#3a3d4a", anchor="w")
+        self.ver_label.pack(fill="x", padx=20, pady=(4, 16))
+
+    # ─── Update Check ─────────────────────────────────────────
+    def _check_updates_thread(self):
+        threading.Thread(target=self._check_updates, daemon=True).start()
+
+    def _check_updates(self):
+        result = check_for_updates()
+        if result:
+            tag, url = result
+            self.after(0, lambda: self._show_update_banner(tag, url))
+
+    def _show_update_banner(self, tag, url):
+        self._update_banner = ctk.CTkFrame(self.main_container, fg_color="#1e3a5f",
+                                            corner_radius=8, height=40)
+        self._update_banner.pack(fill="x", padx=20, pady=(12, 0), before=list(self.pages.values())[0])
+
+        inner = ctk.CTkFrame(self._update_banner, fg_color="transparent")
+        inner.pack(fill="x", padx=16, pady=8)
+
+        ctk.CTkLabel(inner, text=f"\u2B06  New version v{tag} available!",
+                     font=("Segoe UI", 12, "bold"), text_color="#7bb8ff").pack(side="left")
+
+        ctk.CTkButton(inner, text="Open GitHub", width=100, height=28,
+                      font=("Segoe UI", 11), fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER,
+                      corner_radius=6,
+                      command=lambda: os.startfile(url)).pack(side="right", padx=(8, 0))
+
+        ctk.CTkButton(inner, text="\u2715", width=28, height=28,
+                      font=("Segoe UI", 12), fg_color="transparent", hover_color="#2a4a6f",
+                      corner_radius=6,
+                      command=self._update_banner.destroy).pack(side="right")
+
+        self.ver_label.configure(text=f"v{APP_VERSION} — Update available!",
+                                 text_color=C_YELLOW)
 
     # ─── Pages ─────────────────────────────────────────────────
     def _build_pages(self):
