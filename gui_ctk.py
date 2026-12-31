@@ -49,7 +49,7 @@ from gui import (
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = Path(sys.executable).parent
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 GITHUB_REPO = "zeyvu/OpenOnlinefix"
 
 # Image cache directory
@@ -428,64 +428,114 @@ class App(ctk.CTk):
         threading.Thread(target=self._update_worker, args=(tag,), daemon=True).start()
 
     def _update_worker(self, tag):
+        import tempfile
         try:
-            # Download the repo archive (zip) from GitHub
-            zip_url = f"https://github.com/{GITHUB_REPO}/archive/refs/tags/v{tag}.zip"
-            # Try gh CLI first (works for private repos)
-            import tempfile, zipfile, shutil
-            tmp_zip = Path(tempfile.gettempdir()) / f"openonlinefix_v{tag}.zip"
+            if getattr(sys, 'frozen', False):
+                self._update_frozen(tag)
+            else:
+                self._update_scripts(tag)
+        except Exception as e:
+            self.after(0, lambda: self._update_failed(str(e)))
 
-            # Try direct download first
-            downloaded = False
-            try:
-                req = urllib.request.Request(zip_url, headers={"User-Agent": "OpenOnlineFix/1.0"})
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    tmp_zip.write_bytes(resp.read())
+    def _update_frozen(self, tag):
+        """Update the .exe: download new exe from release assets."""
+        import tempfile
+        tmp_exe = Path(tempfile.gettempdir()) / f"OpenOnlineFix_v{tag}.exe"
+        current_exe = Path(sys.executable)
+        old_exe = current_exe.with_suffix(".old.exe")
+
+        downloaded = False
+        # Try gh CLI (works for private repos)
+        try:
+            result = subprocess.run(
+                ["gh", "release", "download", f"v{tag}", "--repo", GITHUB_REPO,
+                 "--pattern", "OpenOnlineFix.exe", "--output", str(tmp_exe), "--clobber"],
+                capture_output=True, text=True, timeout=120)
+            if result.returncode == 0 and tmp_exe.exists() and tmp_exe.stat().st_size > 1_000_000:
                 downloaded = True
+        except Exception:
+            pass
+
+        # Try direct download from GitHub release
+        if not downloaded:
+            try:
+                url = f"https://github.com/{GITHUB_REPO}/releases/download/v{tag}/OpenOnlineFix.exe"
+                req = urllib.request.Request(url, headers={"User-Agent": "OpenOnlineFix/1.0"})
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    tmp_exe.write_bytes(resp.read())
+                if tmp_exe.exists() and tmp_exe.stat().st_size > 1_000_000:
+                    downloaded = True
             except Exception:
                 pass
 
-            # Fallback: gh CLI
-            if not downloaded:
+        if not downloaded:
+            self.after(0, lambda: self._update_failed("Could not download new .exe"))
+            return
+
+        # Rename current exe -> .old, move new one in
+        try:
+            old_exe.unlink(missing_ok=True)
+            current_exe.rename(old_exe)
+            import shutil
+            shutil.move(str(tmp_exe), str(current_exe))
+        except Exception as e:
+            # Restore if rename failed
+            if old_exe.exists() and not current_exe.exists():
+                old_exe.rename(current_exe)
+            self.after(0, lambda: self._update_failed(f"Replace failed: {e}"))
+            return
+
+        self.after(0, lambda: self._update_success(tag, ["OpenOnlineFix.exe"]))
+
+    def _update_scripts(self, tag):
+        """Update Python source files from GitHub release archive."""
+        import tempfile, zipfile
+        zip_url = f"https://github.com/{GITHUB_REPO}/archive/refs/tags/v{tag}.zip"
+        tmp_zip = Path(tempfile.gettempdir()) / f"openonlinefix_v{tag}.zip"
+
+        downloaded = False
+        try:
+            req = urllib.request.Request(zip_url, headers={"User-Agent": "OpenOnlineFix/1.0"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                tmp_zip.write_bytes(resp.read())
+            downloaded = True
+        except Exception:
+            pass
+
+        if not downloaded:
+            try:
                 result = subprocess.run(
                     ["gh", "release", "download", f"v{tag}", "--repo", GITHUB_REPO,
                      "--archive", "zip", "--output", str(tmp_zip)],
                     capture_output=True, text=True, timeout=60)
                 if result.returncode == 0:
                     downloaded = True
+            except Exception:
+                pass
 
-            if not downloaded:
-                self.after(0, lambda: self._update_failed("Download failed"))
-                return
+        if not downloaded:
+            self.after(0, lambda: self._update_failed("Download failed"))
+            return
 
-            # Extract and replace files
-            with zipfile.ZipFile(str(tmp_zip), 'r') as zf:
-                # Find the root folder in the zip (e.g. OpenOnlinefix-1.1.0/)
-                names = zf.namelist()
-                root_prefix = names[0].split("/")[0] + "/" if names else ""
+        with zipfile.ZipFile(str(tmp_zip), 'r') as zf:
+            names = zf.namelist()
+            root_prefix = names[0].split("/")[0] + "/" if names else ""
+            update_files = ["gui_ctk.py", "gui.py", "build_custom_emu.py",
+                            "relay_server.py", "relay_client.py"]
+            updated = []
+            for uf in update_files:
+                zip_path = root_prefix + uf
+                if zip_path in names:
+                    data = zf.read(zip_path)
+                    target = SCRIPT_DIR / uf
+                    target.write_bytes(data)
+                    updated.append(uf)
 
-                # Key files to update
-                update_files = ["gui_ctk.py", "gui.py", "build_custom_emu.py",
-                                "relay_server.py", "relay_client.py"]
-
-                updated = []
-                for uf in update_files:
-                    zip_path = root_prefix + uf
-                    if zip_path in names:
-                        data = zf.read(zip_path)
-                        target = SCRIPT_DIR / uf
-                        target.write_bytes(data)
-                        updated.append(uf)
-
-            tmp_zip.unlink(missing_ok=True)
-
-            if updated:
-                self.after(0, lambda: self._update_success(tag, updated))
-            else:
-                self.after(0, lambda: self._update_failed("No files found in release"))
-
-        except Exception as e:
-            self.after(0, lambda: self._update_failed(str(e)))
+        tmp_zip.unlink(missing_ok=True)
+        if updated:
+            self.after(0, lambda: self._update_success(tag, updated))
+        else:
+            self.after(0, lambda: self._update_failed("No files found in release"))
 
     def _update_success(self, tag, files):
         self._update_btn.configure(text="\u2713 Updated!", fg_color="#059669",
