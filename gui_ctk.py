@@ -270,9 +270,15 @@ class App(ctk.CTk):
         self.minsize(900, 600)
         self.configure(fg_color=C_MAIN_BG)
 
-        # Set window icon
-        icon_path = SCRIPT_DIR / "icon.ico"
-        if icon_path.exists():
+        # Set window icon (check bundled location first, then script dir)
+        icon_path = None
+        if getattr(sys, 'frozen', False):
+            _bundled = Path(sys._MEIPASS) / "icon.ico"
+            if _bundled.exists():
+                icon_path = _bundled
+        if not icon_path:
+            icon_path = SCRIPT_DIR / "icon.ico"
+        if icon_path and icon_path.exists():
             self.iconbitmap(str(icon_path))
             self.after(200, lambda: self.iconbitmap(str(icon_path)))
 
