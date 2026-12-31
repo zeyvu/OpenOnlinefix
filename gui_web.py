@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-OpenOnlineFix — Modern Web GUI (pywebview + HTML/CSS/JS)
+OpenOnlineFix — Modern Web GUI (bottle HTTP server + browser)
 Wraps the same patching logic from gui.py in a modern LuaTools-style interface.
+Runs a local HTTP server and opens the browser — no pywebview/.NET dependency.
 """
 
-import webview
 import json
 import os
 import sys
@@ -13,30 +13,27 @@ import shutil
 import subprocess
 import threading
 import time
+import webbrowser
 from pathlib import Path
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+from urllib.parse import parse_qs
+import socketserver
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 FRONTEND_DIR = SCRIPT_DIR / "frontend"
+PORT = 8271
 
 sys.path.insert(0, str(SCRIPT_DIR))
 from gui import (
-    detect_pe_arch, detect_arch, detect_pe_imports, detect_has_bind_section,
-    detect_sdk_version, find_steamapi_dll, detect_goldberg, detect_il2cpp,
-    detect_java_game, detect_ue4_shipping_dir, detect_old_steamapi,
-    detect_injection_method, search_steam_appid, validate_deployed_dlls,
-    detect_dotnet_selfcontained, get_hook_dlls, run_steamless,
-    find_reference_patch, detect_injection_method,
+    detect_sdk_version, search_steam_appid, detect_il2cpp,
+    detect_ue4_shipping_dir,
 )
 
 
 class Api:
     def __init__(self):
-        self.window = None
         self._log_buffer = []
         self._building = False
-
-    def set_window(self, window):
-        self.window = window
 
     # --- Game scanning ---
     def scan_games(self):
@@ -179,13 +176,17 @@ class Api:
 
     # --- Browse directory ---
     def browse_directory(self):
-        result = self.window.create_file_dialog(
-            webview.FOLDER_DIALOG,
-            directory="C:\\Games",
-        )
-        if result and len(result) > 0:
-            return result[0]
-        return None
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes('-topmost', True)
+            d = filedialog.askdirectory(initialdir="C:\\Games", title="Select Game Directory")
+            root.destroy()
+            return d if d else None
+        except Exception:
+            return None
 
     # --- AppID search ---
     def search_appid(self, name):
@@ -438,28 +439,103 @@ class Api:
         return None
 
     def _js_log(self, text, cls="dim"):
-        if self.window:
-            safe = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
-            self.window.evaluate_js(f"appendLog('{safe}\\n', '{cls}')")
+        self._log_buffer.append({"text": text, "cls": cls})
 
     def _js_progress(self, pct):
-        if self.window:
-            self.window.evaluate_js(f"setProgress({pct})")
+        self._log_buffer.append({"progress": pct})
+
+    def get_logs(self):
+        logs = list(self._log_buffer)
+        self._log_buffer.clear()
+        return logs
+
+
+api = Api()
+
+
+class ApiHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(FRONTEND_DIR), **kwargs)
+
+    def do_GET(self):
+        if self.path == "/api/scan_games":
+            self._json_response(api.scan_games())
+        elif self.path.startswith("/api/detect_game?"):
+            qs = parse_qs(self.path.split("?", 1)[1])
+            d = qs.get("dir", [""])[0]
+            self._json_response(api.detect_game(d))
+        elif self.path.startswith("/api/search_appid?"):
+            qs = parse_qs(self.path.split("?", 1)[1])
+            name = qs.get("name", [""])[0]
+            self._json_response(api.search_appid(name))
+        elif self.path.startswith("/api/installed_mods?"):
+            qs = parse_qs(self.path.split("?", 1)[1])
+            appid = qs.get("appid", [""])[0]
+            self._json_response(api.get_installed_mods(appid))
+        elif self.path == "/api/browse":
+            self._json_response({"dir": api.browse_directory()})
+        elif self.path == "/api/logs":
+            self._json_response(api.get_logs())
+        else:
+            super().do_GET()
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(length)) if length else {}
+
+        if self.path == "/api/auto_patch":
+            self._json_response(api.auto_patch(body))
+        elif self.path == "/api/deploy":
+            self._json_response(api.deploy(body.get("dir", "")))
+        elif self.path == "/api/restore":
+            self._json_response(api.restore(body.get("dir", "")))
+        elif self.path == "/api/launch":
+            self._json_response(api.launch_game(body.get("dir", "")))
+        elif self.path == "/api/download_mods":
+            self._json_response(api.download_mods(body))
+        elif self.path == "/api/batch_patch":
+            self._json_response(api.batch_patch(body.get("dirs", [])))
+        elif self.path == "/api/workshop_browser":
+            api.open_workshop_browser(body.get("appid", ""))
+            self._json_response(True)
+        else:
+            self.send_error(404)
+
+    def _json_response(self, data):
+        body = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(200)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        pass
+
+
+class ThreadedHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
 
 def main():
-    api = Api()
-    window = webview.create_window(
-        "OpenOnlineFix",
-        url=str(FRONTEND_DIR / "index.html"),
-        js_api=api,
-        width=1100,
-        height=750,
-        min_size=(900, 600),
-        background_color="#0d1117",
-    )
-    api.set_window(window)
-    webview.start(debug=False)
+    server = ThreadedHTTPServer(("127.0.0.1", PORT), ApiHandler)
+    print(f"OpenOnlineFix server running at http://127.0.0.1:{PORT}")
+    print("Press Ctrl+C to stop")
+    threading.Timer(0.5, lambda: webbrowser.open(f"http://127.0.0.1:{PORT}")).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down...")
+        server.shutdown()
 
 
 if __name__ == "__main__":

@@ -458,12 +458,22 @@ body {
 let games = [];
 let currentPage = 'games';
 
-// --- pywebview API bridge ---
-function api(method, ...args) {
-  if (window.pywebview && window.pywebview.api) {
-    return window.pywebview.api[method](...args);
-  }
-  return Promise.resolve(null);
+// --- HTTP API bridge ---
+async function apiGet(path) {
+  try {
+    const r = await fetch(path);
+    return await r.json();
+  } catch(e) { console.error(e); return null; }
+}
+async function apiPost(path, body) {
+  try {
+    const r = await fetch(path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+    });
+    return await r.json();
+  } catch(e) { console.error(e); return null; }
 }
 
 // --- Navigation ---
@@ -555,7 +565,7 @@ function selectGame(g) {
 async function scanGames() {
   setStatus('Scanning...', 'orange');
   showToast('Scanning C:\\Games for games...');
-  const result = await api('scan_games');
+  const result = await apiGet('/api/scan_games');
   if (result) {
     games = result;
     renderGames();
@@ -570,7 +580,7 @@ async function batchPatch() {
   if (unpatched.length === 0) { showToast('All games already patched!', 'success'); return; }
   if (!confirm(`Patch ${unpatched.length} unpatched games?`)) return;
   setStatus('Batch patching...', 'orange');
-  const result = await api('batch_patch', unpatched.map(g => g.dir));
+  const result = await apiPost('/api/batch_patch', {dirs: unpatched.map(g => g.dir)});
   if (result) {
     showToast(`Patched ${result.success}/${result.total} games`, result.success > 0 ? 'success' : 'error');
     scanGames();
@@ -579,10 +589,11 @@ async function batchPatch() {
 
 // --- Patch ---
 async function browseDir() {
-  const dir = await api('browse_directory');
+  const resp = await apiGet('/api/browse');
+  const dir = resp ? resp.dir : null;
   if (dir) {
     document.getElementById('patch-dir').value = dir;
-    const info = await api('detect_game', dir);
+    const info = await apiGet('/api/detect_game?dir=' + encodeURIComponent(dir));
     if (info) {
       document.getElementById('patch-name').value = info.name || '';
       document.getElementById('patch-appid').value = info.appid || '';
@@ -612,7 +623,7 @@ async function autoPatch() {
   setStatus('Patching...', 'orange');
   setProgress(0);
   document.getElementById('btn-patch').disabled = true;
-  const result = await api('auto_patch', opts);
+  const result = await apiPost('/api/auto_patch', opts);
   document.getElementById('btn-patch').disabled = false;
   setProgress(100);
   if (result && result.success) {
@@ -628,7 +639,7 @@ async function deployToGame() {
   const dir = document.getElementById('patch-dir').value;
   if (!dir) { showToast('Set game directory first', 'error'); return; }
   setStatus('Deploying...', 'orange');
-  const result = await api('deploy', dir);
+  const result = await apiPost('/api/deploy', {dir});
   setStatus(result ? 'Deployed' : 'Failed', result ? 'green' : 'red');
   showToast(result ? 'Deployed to game' : 'Deploy failed', result ? 'success' : 'error');
 }
@@ -638,7 +649,7 @@ async function restoreOriginal() {
   if (!dir) { showToast('Set game directory first', 'error'); return; }
   if (!confirm('Restore original game files?')) return;
   setStatus('Restoring...', 'orange');
-  const result = await api('restore', dir);
+  const result = await apiPost('/api/restore', {dir});
   setStatus(result ? 'Restored' : 'Failed', result ? 'green' : 'red');
   showToast(result ? 'Game restored' : 'Restore failed', result ? 'success' : 'error');
 }
@@ -646,13 +657,13 @@ async function restoreOriginal() {
 async function launchGame() {
   const dir = document.getElementById('patch-dir').value;
   if (!dir) return;
-  await api('launch_game', dir);
+  await apiPost('/api/launch', {dir});
 }
 
 async function searchAppId() {
   const name = document.getElementById('patch-name').value;
   if (!name) return;
-  const result = await api('search_appid', name);
+  const result = await apiGet('/api/search_appid?name=' + encodeURIComponent(name));
   if (result) document.getElementById('patch-appid').value = result;
 }
 
@@ -671,7 +682,7 @@ async function downloadMods() {
     anonymous: document.getElementById('ws-anon').checked,
     username: document.getElementById('ws-user').value,
   };
-  const result = await api('download_mods', opts);
+  const result = await apiPost('/api/download_mods', opts);
   setStatus(result ? 'Downloaded' : 'Failed', result ? 'green' : 'red');
   showToast(result ? 'Mods downloaded!' : 'Download failed', result ? 'success' : 'error');
   refreshInstalledMods();
@@ -681,7 +692,7 @@ async function browseWorkshop() {
   const appid = document.getElementById('ws-appid').value;
   if (!appid) { showToast('Enter AppID first', 'error'); return; }
   showToast('Opening workshop browser...');
-  await api('open_workshop_browser', appid);
+  await apiPost('/api/workshop_browser', {appid});
 }
 
 function pasteWorkshopUrl() {
@@ -698,7 +709,7 @@ function pasteWorkshopUrl() {
 async function refreshInstalledMods() {
   const appid = document.getElementById('ws-appid').value;
   if (!appid) return;
-  const mods = await api('get_installed_mods', appid);
+  const mods = await apiGet('/api/installed_mods?appid=' + encodeURIComponent(appid));
   const grid = document.getElementById('installed-mods');
   const noMods = document.getElementById('no-mods');
   const count = document.getElementById('mod-count');
@@ -717,9 +728,7 @@ async function refreshInstalledMods() {
 }
 
 // --- Init ---
-window.addEventListener('pywebviewready', () => { scanGames(); });
-// Fallback if no pywebview
-setTimeout(() => { if (!window.pywebview) renderGames(); }, 500);
+document.addEventListener('DOMContentLoaded', () => { scanGames(); });
 </script>
 </body>
 </html>
