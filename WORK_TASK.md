@@ -1,138 +1,125 @@
-# Work Task: Patch More Games with Workshop + Online Support
+# Work Task: Test Workshop + Online on More Games
+
+## IMMEDIATE TASK
+Test workshop and online support on games beyond Teardown and Project Zomboid. Subscribe to workshop mods on Steam, verify they download, then launch each game and confirm the proxy picks them up.
+
+**Priority games to test workshop on:**
+1. **Barotrauma** (602960) — C:\Games\barotrauma — already patched, needs workshop mods subscribed
+2. **Noita** (881100) — C:\Games\noita — x86 game (steam_api.dll not steam_api64.dll), needs x86 build
+3. **Portal 2** (620) — C:\Games\portal2 — x86 game, has workshop maps
+4. **Hearts of Iron IV** (394360) — C:\Games\heartsofiron4 — has tons of workshop mods
+5. **Deep Rock Galactic** (548430) — C:\Games\deeprockgalactic — has workshop mods
+6. **PlateUp** (1599600) — C:\Games\plateup — has workshop
+
+**For each game:**
+1. Check if game is already patched (has `steam_api64_valve.dll` and `OnlineFix.ini`)
+2. If patched, make sure `OnlineFix.ini` has `WorkshopSupport=1` 
+3. Update proxy DLL to latest build: `build/custom_emu_build/steam_api64.dll`
+4. Subscribe to 1-2 workshop mods on the Steam Workshop page for that game
+5. Wait for Steam to download the mods to `steamapps/workshop/content/<appid>/`
+6. Launch the game exe directly and check `emu.log` for workshop scan results
+7. Verify mods appear in-game
+8. Close the game after testing
+
+**For games that need adding to Steam library (no appmanifest yet):**
+```
+cd D:\ooo\decompiled\python_reconstruction
+python -I -c "from build_custom_emu import setup_steam_library; r=setup_steam_library('C:\\Games\\<gamename>\\steamapps\\common\\<GameName>', app_id='<APPID>'); [print(s) for s in r['steps']]; [print('ERR:',e) for e in r['errors']]"
+```
+Then restart Steam so it picks up the new manifest.
 
 ## Project Overview
 
-This is the **OpenOnlineFix** project — a universal Steam emulator (transparent proxy) that replaces `steam_api64.dll`, forwards most calls to the real Valve DLL, and overrides only what's needed for online play, workshop mods, and Steam overlay.
-
-**Repository:** https://github.com/zeyvu/OpenOnlinefix
-**Working directory:** `D:\ooo\decompiled\python_reconstruction`
-**Games directory:** `C:\Games` (external installs) + `C:\Program Files (x86)\Steam\steamapps\common\` (internal installs)
-
-## How the Patch Works
+**Repository:** https://github.com/zeyvu/OpenOnlinefix  
+**Working directory:** `D:\ooo\decompiled\python_reconstruction`  
+**Games directory:** `C:\Games` (external/accela installs) + `C:\Program Files (x86)\Steam\steamapps\common\` (internal/luatools installs)
 
 ### Architecture
-- `build_custom_emu.py` generates C source + .def file + ASM thunks, compiles to `steam_api64.dll` (~166KB x64)
-- The proxy DLL loads the real Valve DLL (`steam_api64_valve.dll`) and forwards 994/1042 exports
-- It overrides: SteamAppId (always 480/Spacewar), ISteamUGC vtable (workshop), achievement popups
-- `gui.py` is the auto-patch GUI tool — handles all three install types automatically
+- `build_custom_emu.py` generates C source + .def file + ASM thunks, compiles to DLL (~166KB x64)
+- The proxy DLL loads real Valve DLL (`steam_api64_valve.dll`) and forwards ~1000 exports
+- Overrides: SteamAppId (always 480/Spacewar), ISteamUGC (workshop folder scan), achievement popups
+- `gui.py` is the auto-patch GUI — handles external, internal, and legit installs automatically
+
+### How Workshop Works
+Two paths for workshop mod discovery:
+1. **Flat API exports** (`SteamAPI_ISteamUGC_GetNumSubscribedItems`, etc.) — always active, used by most games
+2. **Vtable hooks** — for games that call ISteamUGC methods via interface pointer (PZ, Teardown)
+
+The proxy scans workshop folders at:
+- Relative: `..\..\workshop\content\<RealAppId>\` (works for internal installs)
+- Hardcoded: `C:\Program Files (x86)\Steam\steamapps\workshop\content\<RealAppId>\` (works for external)
+
+Dual vtable index patching for VERSION016: patches both {67,68,69,70} AND {74,75,76,77} so it works with any Valve DLL version.
 
 ### Three Install Types
 1. **External (Accela)** — Game in `C:\Games\<name>\steamapps\common\<GameName>\`
-   - Workshop: found via hardcoded Steam path `C:\Program Files (x86)\Steam\steamapps\workshop\content\<appid>`
-   - Overlay: needs junction from Steam's common folder to external game folder
-   - DRM: usually no DRM
+   - Workshop: found via hardcoded Steam path
+   - Needs junction from Steam's common folder to game folder (for overlay + workshop downloads)
+   - Needs appmanifest in Steam's steamapps folder (so Steam recognizes it and downloads workshop mods)
 
 2. **Internal (Luatools)** — Game in `C:\Program Files (x86)\Steam\steamapps\common\<GameName>\`
-   - Workshop: found via relative path `..\..\workshop\content\<appid>`
-   - Overlay: works automatically (game is already in Steam's folder)
-   - DRM: has SteamStub DRM, must unpack with Steamless
-   - Must set `AutoUpdateBehavior=2` in appmanifest to prevent Steam from overwriting
+   - Workshop: found via relative path
+   - No junction needed — game is already in Steam's folder
+   - Set `AutoUpdateBehavior=2` in appmanifest to prevent Steam from overwriting patch
+   - May need DRM unpacking with Steamless (`tools/Steamless.CLI.exe`)
 
-3. **Legit Steam** — Game bought on Steam
-   - Same as internal, but no DRM unpacking needed
-   - Same auto-update protection
+3. **Legit Steam** — Same as internal, no DRM unpacking needed
 
-### Patching Steps (for any game)
-1. **Find the game's exe and `steam_api64.dll`** (or `steam_api.dll` for x86)
-2. **Check for DRM** — look for `.bind` section in exe header. If present, unpack with Steamless (`tools/Steamless.CLI.exe`)
-3. **Backup original DLL** as `steam_api64_valve.dll`
-4. **Build and deploy proxy** — `python build_custom_emu.py --arch x64` (or x86)
-5. **Write config files:**
-   - `OnlineFix.ini` — RealAppId=<game's Steam AppID>, FakeAppId=480, WorkshopSupport=1
-   - `steam_appid.txt` — always `480`
-   - `dlllist.txt` — `SteamOverlay64.dll`
-6. **For internal installs:** Set AutoUpdateBehavior=2 in appmanifest
-7. **For external installs:** Create junction from Steam's common folder to game folder
-8. **Test:** Launch exe directly (NOT through Steam), check Shift+Tab shows Spacewar
+### Patching Steps (any game)
+1. Find the game's exe and `steam_api64.dll` (or `steam_api.dll` for x86)
+2. Check for DRM — `.bind` section in exe header → unpack with Steamless
+3. Backup original DLL as `steam_api64_valve.dll` (or `steam_api_valve.dll` for x86)
+4. Build proxy: `python build_custom_emu.py --arch x64` (or `--arch x86`)
+5. Deploy proxy as `steam_api64.dll` (or `steam_api.dll`)
+6. Write `OnlineFix.ini`: RealAppId=<appid>, FakeAppId=480, WorkshopSupport=1
+7. Write `steam_appid.txt`: 480
+8. Write `dlllist.txt`: SteamOverlay64.dll
+9. For internal installs: set AutoUpdateBehavior=2 in appmanifest
+10. For external installs: run `setup_steam_library()` to create manifest + junction
+11. Test: launch exe directly, check `emu.log`, verify Shift+Tab shows Spacewar
 
-### Key Rules
+## Key Rules — READ THESE
 - **SteamAppId MUST be 480 (Spacewar)** — using real AppID makes Steam think user owns the game
-- **Shift+Tab MUST show Spacewar** — this confirms the patch is working correctly
-- **NEVER re-patch working games** — R31 broke 6 games by forcing hook mode on working ones
+- **Shift+Tab MUST show Spacewar** — confirms patch is working
+- **NEVER re-patch working games** — R31 broke 6 games by forcing hook mode
 - **NEVER test Minecraft Dungeons or sm64coopdx**
 - **NEVER test games from `D:\SteamLibrary`** — those are real Steam library games
-- **Only test games in `C:\Games`**
+- **Only test games in `C:\Games` or `C:\Program Files (x86)\Steam\steamapps\common\`**
 - **Close games after testing each one**
 - **Steam account:** rut6611 / SteamID 76561198585867570
-- **Use the REAL Steam overlay, NOT a custom one**
-
-### Workshop Support Details
-The proxy hooks ISteamUGC VERSION016 vtable with dual-index patching:
-- Old SDK (~1.57): indices {67, 68, 69, 70}
-- New SDK (~1.59+): indices {74, 75, 76, 77}
-- Both sets are patched so it works with any Valve DLL version
-
-Hooks: `GetNumSubscribedItems`, `GetSubscribedItems`, `GetItemState`, `GetItemInstallInfo`
-Workshop mods must be subscribed on Steam first — the proxy scans the workshop folder.
+- **Commit working changes to GitHub before and after testing**
 
 ## Current Game Status (2026-12-31)
 
-### 25 Working (DO NOT TOUCH)
+### 25 Working (DO NOT RE-PATCH — only update config/proxy if needed)
 Lethal Company, Stardew Valley, Gamble With Friends, Teardown, Stick Fight, Dome Keeper, RV There Yet, Satisfactory, Barotrauma, REPO, Risk of Rain 2, Ravenswatch, Defilade, Moon Sweepers, Golf With Friends, Bread & Fred, Valheim, Core Keeper, Project Zomboid, Necesse, Deep Rock Galactic, Portal 2, Rivals of Aether 2, Noita, Factorio
 
-### 3 Lobby Works / MP Not Tested
-PlateUp, Bodycam, Hearts of Iron IV
+### Workshop Tested & Working
+- **Teardown** (1167630) — 3 mods, vtable hook path, works internal + external
+- **Project Zomboid** (108600) — 3 mods, vtable hook path, works external
 
-### 8 Broken — PRIORITY FIX LIST
-| Game | Issue | Engine | Notes |
-|------|-------|--------|-------|
-| The Forest | No Shift+Tab overlay, can't host | Unity Mono | Try different valve DLL |
-| Raft | PlayFab rejects Spacewar tickets | Unity | CancelAuthTicket loop |
-| Payday 2 | Diesel engine stall after init | Custom | May need specific exports |
-| Phasmophobia | Unity Cloud auth rejects Spacewar | IL2CPP | Server-side check |
-| Palworld | SP works, EOS blocks MP | UE5 GDK | EOS auth issue |
-| Cuphead | SteamAPI_InitSafe -> 0 | Unity | Valve init fails entirely |
-| Ultimate Chicken Horse | No Shift+Tab, no online | Unity | Steam init OK but features missing |
-| Meccha Chameleon | 449 missing exports crash | UE5 | Delay-load, needs more thunks |
+### Workshop Untested (need mods subscribed)
+- Barotrauma (602960), Noita (881100), Portal 2 (620), Hearts of Iron IV (394360), Deep Rock Galactic (548430), PlateUp (1599600), Human Fall Flat (477160), Payday 2 (322500)
 
-### 5 Broken / Old Patches
-Castle Crashers, Overcooked, Human Fall Flat, Moving Out 2, Terraria
+### 8 Broken — Fix List
+| Game | Issue | Engine |
+|------|-------|--------|
+| The Forest | No overlay, can't host | Unity Mono |
+| Raft | PlayFab rejects Spacewar tickets | Unity |
+| Payday 2 | Engine stall after init | Diesel |
+| Phasmophobia | Unity Cloud auth rejects Spacewar | IL2CPP |
+| Palworld | SP works, EOS blocks MP | UE5 GDK |
+| Cuphead | SteamAPI_InitSafe -> 0 | Unity |
+| Ultimate Chicken Horse | No overlay, no online | Unity |
+| Meccha Chameleon | 449 missing exports crash | UE5 |
 
-### 4 Server-Side Blocked (probably unfixable)
+### 4 Server-Side Blocked
 Rust, PEAK, Moving Out 2, Killing Floor 2
 
-## Task: Fix Broken Games
-
-### Approach for Each Broken Game
-1. Read the game's log (`emu.log` in game folder) to understand what's failing
-2. Check if the valve DLL is genuine (not another emulator) — look for `[EMU]`, `Custom Steam Emulator`, `OnlineFix`, `Goldberg` markers
-3. If valve init fails: try using the saved genuine valve DLL from `build/valve_steam_api64_298384.dll`
-4. If missing exports: check what the game needs and add overrides to `build_custom_emu.py`
-5. If server rejects tickets: check if `EmulateTicket=1` in OnlineFix.ini helps
-6. Test: launch exe directly, check Shift+Tab shows Spacewar, try online features
-
-### How to Use the GUI
-```
-cd D:\ooo\decompiled\python_reconstruction
-python gui.py
-```
-- Select "Universal Proxy" mode
-- Browse to game folder
-- Set Real App ID (from SteamDB)
-- Check "Workshop Support" if game has workshop
-- Click "Auto Patch"
-
-### How to Build Proxy Manually
-```
-cd D:\ooo\decompiled\python_reconstruction
-python build_custom_emu.py --arch x64
-```
-Output: `build/custom_emu_build/steam_api64.dll`
-
-### Key Files
-- `build_custom_emu.py` — Main build script, generates C source + compiles proxy DLL
-- `gui.py` — Auto-patch GUI tool
-- `build/custom_emu_build/steam_api64.dll` — Built proxy (166KB x64)
-- `build/valve_steam_api64_298384.dll` — Known-good genuine Valve DLL (298KB)
+## Key Files
+- `build_custom_emu.py` — Build script, generates C + compiles proxy
+- `gui.py` — Auto-patch GUI
+- `build/custom_emu_build/steam_api64.dll` — Latest proxy (166KB x64)
+- `build/valve_steam_api64_298384.dll` — Known-good genuine Valve DLL
 - `tools/Steamless.CLI.exe` — DRM unpacker
-
-### Finding a Game's Real AppID
-- Search on SteamDB: https://steamdb.info/
-- Or check the game's Steam store page URL: `store.steampowered.com/app/<APPID>/`
-
-## Important Notes
-- The proxy uses the genuine Valve DLL for all real Steam operations — we're not emulating Steam, we're proxying it
-- FakeAppId=480 makes Steam think we're playing Spacewar (free game, allows online)
-- RealAppId is used for auth tickets so game servers accept the connection
-- Workshop mods download normally through Steam — the proxy just intercepts the game's queries to point at the right folder
-- Always commit working changes to GitHub before testing new games
+- `WORK_TASK.md` — This file
