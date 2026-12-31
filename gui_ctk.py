@@ -164,13 +164,16 @@ def fetch_steam_header(appid, size=(292, 136)):
     try:
         if cache_file.exists():
             img = PILImage.open(str(cache_file))
+            img.load()  # force read into memory before closing file handle
         else:
             url = f"https://cdn.akamai.steamstatic.com/steam/apps/{appid}/header.jpg"
             req = urllib.request.Request(url, headers={"User-Agent": "OpenOnlineFix/1.0"})
             with urllib.request.urlopen(req, timeout=5) as resp:
                 data = resp.read()
             img = PILImage.open(io.BytesIO(data))
+            img.load()
             img.save(str(cache_file), "JPEG", quality=85)
+        img = img.convert("RGB")
         img = img.resize(size, PILImage.LANCZOS)
         return ctk.CTkImage(light_image=img, dark_image=img, size=size)
     except Exception:
@@ -262,10 +265,16 @@ class GameCard(ctk.CTkFrame):
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("OpenOnlineFix")
+        self.title(f"OpenOnlineFix v{APP_VERSION} - by FatBoy Repacks")
         self.geometry("1100x720")
         self.minsize(900, 600)
         self.configure(fg_color=C_MAIN_BG)
+
+        # Set window icon
+        icon_path = SCRIPT_DIR / "icon.ico"
+        if icon_path.exists():
+            self.iconbitmap(str(icon_path))
+            self.after(200, lambda: self.iconbitmap(str(icon_path)))
 
         # State
         self.games = []
