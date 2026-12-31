@@ -1475,17 +1475,23 @@ static void patch_ugc_vtable(void* ugc_iface) {{
             (idx_getnum>=0)+(idx_getsub>=0)+(idx_state>=0)+(idx_info>=0));
 }}
 
-__declspec(dllexport) void* __cdecl SteamAPI_SteamUGC_v021(void) {{
+static void* ugc_accessor_hook(const char* version) {{
     typedef void* (__cdecl *fn_t)(void);
-    static fn_t fn = NULL;
-    if (!fn) fn = (fn_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamUGC_v021");
+    fn_t fn = (fn_t)GetProcAddress(g_valve_dll, version);
     void* iface = fn ? fn() : NULL;
     if (iface && g_workshop_support && !g_vtable_patched) {{
-        emu_log("SteamAPI_SteamUGC_v021() -> %p, patching vtable...", iface);
+        emu_log("%s() -> %p, patching vtable...", version, iface);
         patch_ugc_vtable(iface);
     }}
     return iface;
 }}
+
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUGC_v016(void) {{ return ugc_accessor_hook("SteamAPI_SteamUGC_v016"); }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUGC_v017(void) {{ return ugc_accessor_hook("SteamAPI_SteamUGC_v017"); }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUGC_v018(void) {{ return ugc_accessor_hook("SteamAPI_SteamUGC_v018"); }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUGC_v019(void) {{ return ugc_accessor_hook("SteamAPI_SteamUGC_v019"); }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUGC_v020(void) {{ return ugc_accessor_hook("SteamAPI_SteamUGC_v020"); }}
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUGC_v021(void) {{ return ugc_accessor_hook("SteamAPI_SteamUGC_v021"); }}
 
 // Intercept SteamInternal_FindOrCreateUserInterface — this is how Java/JNI games get ISteamUGC
 __declspec(dllexport) void* __cdecl SteamInternal_FindOrCreateUserInterface(int hSteamUser, const char* pszVersion) {{
@@ -1515,6 +1521,20 @@ __declspec(dllexport) void* __cdecl SteamInternal_CreateInterface(const char* ps
             emu_log("UGC interface via CreateInterface(%s), patching vtable...", pszVersion);
             patch_ugc_vtable(iface);
         }}
+    }}
+    return iface;
+}}
+
+// --- ISteamClient::GetISteamUGC intercept (Facepunch.Steamworks uses this path) ---
+__declspec(dllexport) void* __cdecl SteamAPI_ISteamClient_GetISteamUGC(void* self, int hSteamUser, int hSteamPipe, const char* pchVersion) {{
+    typedef void* (__cdecl *fn_t)(void*, int, int, const char*);
+    static fn_t fn = NULL;
+    if (!fn) fn = (fn_t)GetProcAddress(g_valve_dll, "SteamAPI_ISteamClient_GetISteamUGC");
+    void* iface = fn ? fn(self, hSteamUser, hSteamPipe, pchVersion) : NULL;
+    emu_log("ISteamClient_GetISteamUGC(user=%d, pipe=%d, ver=%s) -> %p", hSteamUser, hSteamPipe, pchVersion ? pchVersion : "null", iface);
+    if (iface && g_workshop_support && !g_vtable_patched) {{
+        emu_log("UGC interface via ISteamClient, patching vtable...");
+        patch_ugc_vtable(iface);
     }}
     return iface;
 }}
