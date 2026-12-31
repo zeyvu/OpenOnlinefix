@@ -128,36 +128,30 @@ class GameCard(ctk.CTkFrame):
         self._ctk_image = ctk_image  # prevent GC
         self.configure(cursor="hand2")
 
-        # Card content — image on top, info below
-        # Header image
+        # Image label — always present, updated in-place when image arrives
+        self._img_label = ctk.CTkLabel(self, text="", corner_radius=10, height=136)
+        self._img_label.pack(fill="x", padx=2, pady=(2, 0))
+        self._img_label.bind("<Button-1>", self._on_click)
+
         if ctk_image:
-            img_label = ctk.CTkLabel(self, image=ctk_image, text="",
-                                      corner_radius=10)
-            img_label.pack(fill="x", padx=2, pady=(2, 0))
-            img_label.bind("<Button-1>", self._on_click)
+            self._img_label.configure(image=ctk_image)
         else:
-            # Placeholder gradient bar
-            placeholder = ctk.CTkFrame(self, height=60, fg_color="#1f2937",
-                                        corner_radius=8)
-            placeholder.pack(fill="x", padx=6, pady=(6, 0))
-            placeholder.pack_propagate(False)
-            ctk.CTkLabel(placeholder, text=game_info.get("name", "?")[0].upper(),
-                         font=("Segoe UI", 24, "bold"), text_color="#374151").pack(
-                expand=True)
-            placeholder.bind("<Button-1>", self._on_click)
+            # Show first letter as placeholder
+            self._img_label.configure(
+                text=game_info.get("name", "?")[0].upper(),
+                font=("Segoe UI", 28, "bold"), text_color="#374151",
+                fg_color="#1f2937", height=80)
 
         # Info section
         pad = ctk.CTkFrame(self, fg_color="transparent")
         pad.pack(fill="both", expand=True, padx=10, pady=(6, 10))
 
-        # Game name
         name = game_info.get("name", "Unknown")
         name_label = ctk.CTkLabel(pad, text=name, font=("Segoe UI", 12, "bold"),
                                    text_color=C_TEXT_BRIGHT, anchor="w", wraplength=240)
         name_label.pack(fill="x", anchor="w")
         name_label.bind("<Button-1>", self._on_click)
 
-        # AppID + date
         appid = game_info.get("appid", "—")
         info_text = f"App ID: {appid}"
         engine = game_info.get("engine", "")
@@ -168,7 +162,6 @@ class GameCard(ctk.CTkFrame):
         info_label.pack(fill="x", anchor="w", pady=(1, 0))
         info_label.bind("<Button-1>", self._on_click)
 
-        # Status badge
         status = game_info.get("status", "unknown")
         badge_frame = ctk.CTkFrame(pad, fg_color="transparent")
         badge_frame.pack(fill="x", anchor="w", pady=(6, 0))
@@ -189,14 +182,18 @@ class GameCard(ctk.CTkFrame):
         badge.pack(side="left")
         badge.bind("<Button-1>", self._on_click)
 
-        # Click binding on self
         self.bind("<Button-1>", self._on_click)
         pad.bind("<Button-1>", self._on_click)
         badge_frame.bind("<Button-1>", self._on_click)
 
-        # Hover effect
         self.bind("<Enter>", lambda e: self.configure(fg_color=C_CARD_HOVER))
         self.bind("<Leave>", lambda e: self.configure(fg_color=C_CARD_BG))
+
+    def set_image(self, ctk_image):
+        """Update the card image in-place without rebuilding."""
+        self._ctk_image = ctk_image
+        self._img_label.configure(image=ctk_image, text="", fg_color="transparent",
+                                   height=136)
 
     def _on_click(self, event=None):
         if self.on_click:
@@ -346,6 +343,11 @@ class App(ctk.CTk):
                       height=36, corner_radius=8,
                       command=self._scan_games_thread).pack(side="left", padx=(0, 8))
 
+        ctk.CTkButton(btn_row, text="Add Folder", font=FONT_BODY,
+                      fg_color="#374151", hover_color="#4b5563",
+                      height=36, corner_radius=8,
+                      command=self._add_game_folder).pack(side="left", padx=(0, 8))
+
         ctk.CTkButton(btn_row, text="Batch Patch All", font=FONT_BODY,
                       fg_color="#374151", hover_color="#4b5563",
                       height=36, corner_radius=8,
@@ -378,6 +380,7 @@ class App(ctk.CTk):
     def _populate_games_grid(self, games=None):
         for w in self.games_scroll.winfo_children():
             w.destroy()
+        self._card_widgets = {}  # appid/name -> GameCard for in-place image updates
 
         display = games if games is not None else self.games
         if not display:
@@ -385,7 +388,6 @@ class App(ctk.CTk):
                          font=FONT_BODY, text_color=C_TEXT_DIM).pack(pady=40)
             return
 
-        # Create a grid: 3 columns
         cols = 3
         row_frame = None
         for i, game in enumerate(display):
@@ -398,6 +400,9 @@ class App(ctk.CTk):
             img = self._image_cache.get(game.get("appid", ""))
             card = GameCard(row_frame, game, on_click=self._on_game_click, ctk_image=img)
             card.grid(row=0, column=i % cols, padx=6, pady=4, sticky="nsew")
+            # Store ref for in-place image updates
+            key = game.get("appid", game.get("name", str(i)))
+            self._card_widgets[key] = card
 
         patched = sum(1 for g in display if g.get("status") == "patched")
         unpatched = sum(1 for g in display if g.get("status") == "unpatched")
@@ -414,6 +419,21 @@ class App(ctk.CTk):
                     query in g.get("name", "").lower() or
                     query in str(g.get("appid", ""))]
         self._populate_games_grid(filtered)
+
+    def _add_game_folder(self):
+        """Let user add a single game folder from anywhere on disk."""
+        from tkinter import filedialog
+        folder = filedialog.askdirectory(title="Select a game folder")
+        if not folder:
+            return
+        folder = Path(folder)
+        if not folder.is_dir():
+            return
+        # Add to extra_game_dirs and rescan
+        if not hasattr(self, '_extra_game_dirs'):
+            self._extra_game_dirs = set()
+        self._extra_game_dirs.add(str(folder))
+        self._scan_games_thread()
 
     def _on_game_click(self, game_info):
         self.selected_game = game_info
@@ -608,6 +628,10 @@ class App(ctk.CTk):
                         font=FONT_BODY, fg_color=C_ACCENT, hover_color=C_ACCENT_HOVER).pack(
             side="left")
 
+        # Anchor frame so settings always pack before action buttons
+        self._settings_anchor = ctk.CTkFrame(pad, fg_color="transparent", height=0)
+        self._settings_anchor.pack(fill="x")
+
         # --- Action Buttons ---
         btn_frame = ctk.CTkFrame(pad, fg_color="transparent")
         btn_frame.pack(fill="x", pady=(12, 8))
@@ -636,7 +660,7 @@ class App(ctk.CTk):
         # --- Log Output ---
         log_frame = ctk.CTkFrame(pad, fg_color=C_CARD_BG, corner_radius=10,
                                  border_width=1, border_color=C_BORDER)
-        log_frame.pack(fill="both", expand=True, pady=(8, 0))
+        log_frame.pack(fill="x", pady=(8, 0))
 
         log_header = ctk.CTkFrame(log_frame, fg_color="transparent")
         log_header.pack(fill="x", padx=16, pady=(12, 4))
@@ -646,11 +670,11 @@ class App(ctk.CTk):
                                          text_color=C_GREEN)
         self.patch_status.pack(side="right")
 
-        self.log_text = ctk.CTkTextbox(log_frame, font=FONT_MONO, height=200,
+        self.log_text = ctk.CTkTextbox(log_frame, font=FONT_MONO, height=180,
                                         fg_color=C_ENTRY_BG, text_color=C_TEXT,
                                         corner_radius=0, state="disabled",
                                         border_width=0)
-        self.log_text.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.log_text.pack(fill="x", padx=8, pady=(0, 8))
 
         self._on_mode_change()
         return page
@@ -661,10 +685,10 @@ class App(ctk.CTk):
         self.emu_frame.pack_forget()
         if mode == "universal_proxy":
             self.uproxy_frame.pack(fill="x", pady=(0, 12),
-                                   in_=self.uproxy_frame.master)
+                                   before=self._settings_anchor)
         elif mode == "emulator":
             self.emu_frame.pack(fill="x", pady=(0, 12),
-                                in_=self.emu_frame.master)
+                                before=self._settings_anchor)
 
     # ─── Workshop Page ─────────────────────────────────────────
     def _build_workshop_page(self):
@@ -968,7 +992,16 @@ class App(ctk.CTk):
                 text=f"Directory not found: {scan_path}"))
             return
 
-        for entry in sorted(scan_path.iterdir()):
+        # Collect all game directories: children of scan_path + individually added folders
+        all_entries = sorted(scan_path.iterdir())
+        # Add extra game folders (individually added via "Add Folder")
+        extra = getattr(self, '_extra_game_dirs', set())
+        for extra_dir in sorted(extra):
+            p = Path(extra_dir)
+            if p.is_dir() and p.parent != scan_path:
+                all_entries.append(p)
+
+        for entry in all_entries:
             if not entry.is_dir():
                 continue
             if entry.name.startswith("."):
@@ -1064,7 +1097,7 @@ class App(ctk.CTk):
         self._fetch_images_progressively(games)
 
     def _fetch_images_progressively(self, games):
-        """Fetch images one at a time in a background thread, updating the grid after each."""
+        """Fetch images one at a time, updating each card in-place (no flicker)."""
         appids_to_fetch = []
         for game in games:
             appid = game.get("appid", "—")
@@ -1082,21 +1115,28 @@ class App(ctk.CTk):
             loaded = 0
             for appid in appids_to_fetch:
                 if appid in self._image_cache:
+                    loaded += 1
                     continue
                 img = fetch_steam_header(appid)
+                loaded += 1
                 if img:
                     self._image_cache[appid] = img
-                loaded += 1
-                # Refresh grid every 4 images (batch updates for speed)
-                if loaded % 4 == 0 or loaded == total:
-                    count = loaded
-                    self.after(0, lambda c=count: self.games_status.configure(
-                        text=f"Loading images... {c}/{total}"))
-                    self.after(0, lambda: self._populate_games_grid())
-            # Final refresh
-            self.after(0, lambda: self._populate_games_grid())
+                    # Update just the one card in-place — no grid rebuild
+                    self.after(0, lambda a=appid, i=img: self._update_card_image(a, i))
+                count = loaded
+                self.after(0, lambda c=count: self.games_status.configure(
+                    text=f"Loading images... {c}/{total}"))
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _update_card_image(self, appid, ctk_image):
+        """Update a single card's image without rebuilding the grid."""
+        card = getattr(self, '_card_widgets', {}).get(appid)
+        if card:
+            try:
+                card.set_image(ctk_image)
+            except Exception:
+                pass
 
     def _auto_patch(self):
         gd = self.game_dir.get().strip()
