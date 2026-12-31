@@ -207,6 +207,56 @@ def get_oep_from_unpacked(unpacked_path):
         return None
 
 
+def detect_sdk_version(steamapi_path):
+    """Scan a steam_api DLL for Steamworks SDK version strings.
+    Returns dict with 'sdk_version' (e.g. '1.57'), 'ugc_version' (e.g. 'v021'),
+    and 'interfaces' list of detected interface version strings."""
+    if not steamapi_path or not Path(steamapi_path).exists():
+        return None
+    try:
+        data = Path(steamapi_path).read_bytes()
+    except Exception:
+        return None
+
+    result = {"sdk_version": None, "ugc_version": None, "interfaces": []}
+
+    sdk_match = re.search(rb'Steamworks SDK v(\d+\.\d+)', data)
+    if sdk_match:
+        result["sdk_version"] = sdk_match.group(1).decode()
+
+    ugc_patterns = re.findall(rb'STEAMUGC_INTERFACE_VERSION(\d+)', data)
+    if ugc_patterns:
+        versions = sorted(set(v.decode() for v in ugc_patterns), key=lambda v: int(v))
+        result["ugc_version"] = f"v{versions[-1]}"
+
+    api_ugc = re.findall(rb'SteamAPI_SteamUGC_v(\d+)', data)
+    if api_ugc:
+        versions = sorted(set(v.decode() for v in api_ugc), key=lambda v: int(v))
+        if not result["ugc_version"]:
+            result["ugc_version"] = f"v{versions[-1]}"
+
+    iface_patterns = [
+        rb'STEAMAPPS_INTERFACE_VERSION(\d+)',
+        rb'STEAMFRIENDS_INTERFACE_VERSION(\d+)',
+        rb'STEAMUSER_INTERFACE_VERSION(\d+)',
+        rb'STEAMMATCHMAKING_INTERFACE_VERSION(\d+)',
+        rb'STEAMUTILS_INTERFACE_VERSION(\d+)',
+        rb'STEAMNETWORKING_INTERFACE_VERSION(\d+)',
+        rb'STEAMREMOTESTORAGE_INTERFACE_VERSION(\d+)',
+        rb'STEAMUSERSTATS_INTERFACE_VERSION(\d+)',
+    ]
+    for pat in iface_patterns:
+        matches = re.findall(pat, data)
+        if matches:
+            name = pat.decode().split('(')[0].replace('\\d+', '').rstrip(')')
+            for m in sorted(set(matches)):
+                result["interfaces"].append(f"{name}{m.decode()}")
+
+    if not result["sdk_version"] and not result["ugc_version"] and not result["interfaces"]:
+        return None
+    return result
+
+
 def find_steamapi_dll(game_dir, arch):
     """Find steam_api64.dll (or steam_api.dll for x86) in game directory or Unity subdirs.
     Returns the path if found, or None. Checks:
@@ -774,6 +824,9 @@ class PatchBuilderApp:
                                      font=("Segoe UI", 10, "bold"))
         self.arch_label.pack(side="left", padx=(4, 12))
         ttk.Button(row2b, text="Detect", command=self._full_detect).pack(side="left")
+        self.sdk_version_label = ttk.Label(row2b, text="", foreground="#6c7086",
+                                            font=("Segoe UI", 9))
+        self.sdk_version_label.pack(side="left", padx=(12, 0))
 
         # Injection method indicator
         row2c = ttk.Frame(cfg_frame)
@@ -915,7 +968,11 @@ class PatchBuilderApp:
 
         self.launch_btn = ttk.Button(btn_frame, text="Launch",
                                       style="Launch.TButton", command=self.launch_game)
-        self.launch_btn.pack(side="left")
+        self.launch_btn.pack(side="left", padx=(0, 8))
+
+        self.batch_patch_btn = ttk.Button(btn_frame, text="Batch Patch",
+                                           command=self.batch_patch_games)
+        self.batch_patch_btn.pack(side="left")
 
         cfg_btns = ttk.Frame(btn_frame)
         cfg_btns.pack(side="right")
@@ -954,6 +1011,9 @@ class PatchBuilderApp:
         self.ws_paste_btn = ttk.Button(ws_row2, text="Paste URL",
                                         command=self._paste_workshop_url)
         self.ws_paste_btn.pack(side="left", padx=(0, 8))
+        self.ws_browse_btn = ttk.Button(ws_row2, text="Browse Mods",
+                                         command=self._open_workshop_browser)
+        self.ws_browse_btn.pack(side="left", padx=(0, 8))
         self.ws_status = ttk.Label(ws_row2, text="", foreground="#6c7086",
                                     font=("Segoe UI", 9))
         self.ws_status.pack(side="left", fill="x", expand=True)
@@ -1236,6 +1296,35 @@ class PatchBuilderApp:
         self._needs_delay_appid = info.get("needs_delay_appid", False)
         # SpoofGetAppID defaults to 1 (spoof to Spacewar). OnlineFix.dll reads from INI.
         self._spoof_getappid = 1
+
+        # Detect SDK version from steam_api DLL
+        sdk_path = self._steamapi_path
+        if not sdk_path:
+            steamapi_name = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+            backup_name = steamapi_name.replace(".dll", "_o.dll")
+            gd = Path(game_dir)
+            for candidate in [gd / backup_name, gd / steamapi_name]:
+                if candidate.exists():
+                    sdk_path = str(candidate)
+                    break
+        sdk_info = detect_sdk_version(sdk_path) if sdk_path else None
+        if sdk_info:
+            parts = []
+            if sdk_info["sdk_version"]:
+                parts.append(f"SDK v{sdk_info['sdk_version']}")
+            if sdk_info["ugc_version"]:
+                parts.append(f"UGC {sdk_info['ugc_version']}")
+            sdk_text = " | ".join(parts) if parts else "Unknown SDK"
+            self.sdk_version_label.configure(text=f"SDK: {sdk_text}", foreground="#94e2d5")
+            self.log(f"  Steamworks {sdk_text}\n", "info")
+            if sdk_info["ugc_version"]:
+                ver_num = int(sdk_info["ugc_version"].lstrip("v"))
+                if 16 <= ver_num <= 21:
+                    self.log(f"    UGC {sdk_info['ugc_version']} — supported by proxy (v016-v021)\n", "ok")
+                else:
+                    self.log(f"    UGC {sdk_info['ugc_version']} — outside proxy range (v016-v021)\n", "warn")
+        else:
+            self.sdk_version_label.configure(text="", foreground="#6c7086")
 
         # Show detected third-party SDKs
         third_party = info.get("third_party", [])
@@ -1761,6 +1850,202 @@ class PatchBuilderApp:
             self.root.after(0, self.log, f"[Workshop] Error: {e}\n", "err")
         finally:
             self.root.after(0, self.ws_download_btn.configure, {"state": "normal"})
+
+    def _open_workshop_browser(self):
+        """Open a dialog to search and browse Steam Workshop mods by name."""
+        appid = self.ws_appid.get().strip() or self.real_appid.get().strip()
+        if not appid:
+            messagebox.showinfo("Workshop Browser", "Set an AppID first (in Game Configuration or Workshop AppID).")
+            return
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title(f"Workshop Browser — AppID {appid}")
+        dlg.geometry("700x520")
+        dlg.configure(bg="#1e1e2e")
+        dlg.transient(self.root)
+
+        search_frame = ttk.Frame(dlg)
+        search_frame.pack(fill="x", padx=10, pady=(10, 4))
+        ttk.Label(search_frame, text="Search:", font=("Segoe UI", 10)).pack(side="left")
+        search_var = tk.StringVar()
+        search_entry = ttk.Entry(search_frame, textvariable=search_var, width=40)
+        search_entry.pack(side="left", padx=(8, 8), fill="x", expand=True)
+
+        status_label = ttk.Label(search_frame, text="", foreground="#6c7086",
+                                  font=("Segoe UI", 9))
+        status_label.pack(side="right", padx=(8, 0))
+
+        # Results treeview
+        tree_frame = ttk.Frame(dlg)
+        tree_frame.pack(fill="both", expand=True, padx=10, pady=4)
+
+        columns = ("name", "subscribers", "description")
+        tree = ttk.Treeview(tree_frame, columns=columns, show="headings", selectmode="extended")
+        tree.heading("name", text="Mod Name")
+        tree.heading("subscribers", text="Subscribers")
+        tree.heading("description", text="Description")
+        tree.column("name", width=250, minwidth=150)
+        tree.column("subscribers", width=80, minwidth=60, anchor="e")
+        tree.column("description", width=350, minwidth=100)
+
+        tree_scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=tree_scroll.set)
+        tree_scroll.pack(side="right", fill="y")
+        tree.pack(fill="both", expand=True)
+
+        # Store workshop item data keyed by treeview item id
+        ws_items = {}
+
+        def do_search(*_):
+            query = search_var.get().strip()
+            if not query:
+                return
+            status_label.configure(text="Searching...", foreground="#f9e2af")
+            search_btn.configure(state="disabled")
+            threading.Thread(target=_search_thread, args=(query,), daemon=True).start()
+
+        def _search_thread(query):
+            try:
+                results = self._workshop_search(appid, query)
+                dlg.after(0, lambda: _populate_results(results))
+            except Exception as e:
+                dlg.after(0, lambda err=str(e): status_label.configure(
+                    text=f"Error: {err[:60]}", foreground="#f38ba8"))
+            finally:
+                dlg.after(0, lambda: search_btn.configure(state="normal"))
+
+        def _populate_results(results):
+            for item in tree.get_children():
+                tree.delete(item)
+            ws_items.clear()
+            if not results:
+                status_label.configure(text="No results", foreground="#6c7086")
+                return
+            for item in results:
+                name = item.get("title", "Unknown")
+                subs = item.get("subscriptions", 0)
+                if subs >= 1000000:
+                    subs_str = f"{subs/1000000:.1f}M"
+                elif subs >= 1000:
+                    subs_str = f"{subs/1000:.1f}K"
+                else:
+                    subs_str = str(subs)
+                desc = item.get("short_description", item.get("description", ""))[:100]
+                desc = desc.replace("\n", " ").replace("\r", "")
+                iid = tree.insert("", "end", values=(name, subs_str, desc))
+                ws_items[iid] = item
+            status_label.configure(text=f"{len(results)} results", foreground="#a6e3a1")
+
+        def download_selected():
+            selected = tree.selection()
+            if not selected:
+                messagebox.showinfo("Workshop", "Select one or more mods first.")
+                return
+            ids = []
+            for iid in selected:
+                item = ws_items.get(iid)
+                if item:
+                    ids.append(str(item.get("publishedfileid", "")))
+            if ids:
+                self.ws_item_ids.set(", ".join(ids))
+                self.log(f"[Workshop] Added {len(ids)} mod(s) to download queue\n", "info")
+                dlg.destroy()
+                self._start_workshop_download()
+
+        def add_to_queue():
+            selected = tree.selection()
+            if not selected:
+                return
+            ids = []
+            for iid in selected:
+                item = ws_items.get(iid)
+                if item:
+                    ids.append(str(item.get("publishedfileid", "")))
+            if ids:
+                cur = self.ws_item_ids.get().strip()
+                new_ids = ", ".join(ids)
+                if cur:
+                    self.ws_item_ids.set(f"{cur}, {new_ids}")
+                else:
+                    self.ws_item_ids.set(new_ids)
+                status_label.configure(text=f"Added {len(ids)} to queue", foreground="#a6e3a1")
+
+        search_btn = ttk.Button(search_frame, text="Search", command=do_search)
+        search_btn.pack(side="left")
+        search_entry.bind("<Return>", do_search)
+
+        btn_frame = ttk.Frame(dlg)
+        btn_frame.pack(fill="x", padx=10, pady=(4, 10))
+        ttk.Button(btn_frame, text="Download Selected", style="Build.TButton",
+                   command=download_selected).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_frame, text="Add to Queue", command=add_to_queue).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_frame, text="Close", command=dlg.destroy).pack(side="left")
+
+        search_entry.focus_set()
+
+    def _workshop_search(self, appid, query, count=25):
+        """Search Steam Workshop via the public web API. Returns list of item dicts."""
+        # Try the Steam Web API (IPublishedFileService/QueryFiles)
+        url = "https://api.steampowered.com/IPublishedFileService/QueryFiles/v1/"
+        params = {
+            "query_type": "1",
+            "page": "1",
+            "numperpage": str(count),
+            "appid": str(appid),
+            "search_text": query,
+            "return_short_description": "1",
+            "return_metadata": "1",
+        }
+        # Try without API key first (works for some queries)
+        query_str = urllib.parse.urlencode(params)
+        full_url = f"{url}?{query_str}"
+        try:
+            req = urllib.request.Request(full_url, headers={"User-Agent": "SteamPatchBuilder/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.loads(resp.read())
+                items = data.get("response", {}).get("publishedfiledetails", [])
+                if items:
+                    return items
+        except Exception:
+            pass
+
+        # Fallback: scrape Steam Workshop search page
+        try:
+            search_url = f"https://steamcommunity.com/workshop/browse/?appid={appid}&searchtext={urllib.parse.quote(query)}&browsesort=textsearch&section=readytouseitems"
+            req = urllib.request.Request(search_url, headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Accept-Language": "en-US,en;q=0.9",
+            })
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                html = resp.read().decode("utf-8", errors="replace")
+
+            items = []
+            # Extract workshop item IDs and names from the HTML
+            item_blocks = re.findall(
+                r'id="sharedfile_(\d+)".*?workshopItemTitle[^>]*>([^<]+)<',
+                html, re.DOTALL)
+            for file_id, title in item_blocks[:count]:
+                items.append({
+                    "publishedfileid": file_id,
+                    "title": title.strip(),
+                    "subscriptions": 0,
+                    "short_description": "(from Steam Community search)",
+                })
+            if items:
+                return items
+
+            # Simpler regex for workshop items
+            ids_found = re.findall(r'href="[^"]*filedetails/\?id=(\d+)"[^>]*>\s*<div[^>]*class="workshopItemTitle[^"]*"[^>]*>([^<]+)', html)
+            for file_id, title in ids_found[:count]:
+                items.append({
+                    "publishedfileid": file_id,
+                    "title": title.strip(),
+                    "subscriptions": 0,
+                    "short_description": "(from Steam Community search)",
+                })
+            return items
+        except Exception:
+            return []
 
     # ── End Workshop ───────────────────────────────────────────────
 
@@ -4082,6 +4367,7 @@ class PatchBuilderApp:
         unpatched = sum(1 for r in results if r[3] == "UNPATCHED")
         partial = sum(1 for r in results if r[3] == "PARTIAL")
         self.root.after(0, lambda: self.log(f"\n{'=' * 70}\n", "dim"))
+        self._batch_scan_results = results
         self.root.after(0, lambda p=patched, u=unpatched, pa=partial, t=len(results): (
             self.log(f"  Found {t} games: ", "info"),
             self.log(f"{p} patched", "ok"),
@@ -4089,6 +4375,220 @@ class PatchBuilderApp:
             self.log(f", {pa} partial\n", "warn") if pa else self.log("\n", "dim"),
             self.set_status(f"Scan: {t} games ({p} patched)", "#a6e3a1"),
         ))
+        unpatchable = [r for r in results if r[3] != "PATCHED"]
+        if unpatchable:
+            self.root.after(0, lambda n=len(unpatchable): self.log(
+                f"\n  {n} game(s) can be batch-patched. Click 'Batch Patch' to patch them.\n", "info"))
+
+    def batch_patch_games(self):
+        """Open batch patch dialog: scan C:\\Games, let user select games, patch all."""
+        games_root = Path("C:/Games")
+        if not games_root.exists():
+            messagebox.showerror("Not Found", "C:\\Games directory not found.")
+            return
+        if not hasattr(self, '_batch_scan_results') or not self._batch_scan_results:
+            self.log("[BATCH] Running scan first...\n", "info")
+            self.clear_log()
+            self.set_status("Scanning...", "#89b4fa")
+            threading.Thread(target=self._batch_scan_then_dialog, daemon=True).start()
+            return
+        self._show_batch_patch_dialog()
+
+    def _batch_scan_then_dialog(self):
+        self._batch_scan_thread()
+        self.root.after(0, self._show_batch_patch_dialog)
+
+    def _show_batch_patch_dialog(self):
+        results = getattr(self, '_batch_scan_results', [])
+        if not results:
+            messagebox.showinfo("Batch Patch", "No games found in C:\\Games.")
+            return
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Batch Patch — Select Games")
+        dlg.geometry("650x500")
+        dlg.configure(bg="#1e1e2e")
+        dlg.transient(self.root)
+
+        ttk.Label(dlg, text="Select games to patch with Universal Proxy:",
+                  font=("Segoe UI", 11, "bold")).pack(padx=10, pady=(10, 4), anchor="w")
+
+        list_frame = ttk.Frame(dlg)
+        list_frame.pack(fill="both", expand=True, padx=10, pady=4)
+
+        canvas = tk.Canvas(list_frame, bg="#181825", highlightthickness=0)
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        check_vars = []
+        for game_name, arch, appid, status, engine, dll_path in results:
+            var = tk.BooleanVar(value=(status != "PATCHED"))
+            check_vars.append((var, game_name, arch, appid, status, dll_path))
+            row = ttk.Frame(inner)
+            row.pack(fill="x", pady=1, padx=4)
+            cb = ttk.Checkbutton(row, variable=var)
+            cb.pack(side="left")
+            color = "#a6e3a1" if status == "PATCHED" else "#f38ba8" if status == "UNPATCHED" else "#fab387"
+            ttk.Label(row, text=f"{game_name}", font=("Segoe UI", 10)).pack(side="left", padx=(4, 8))
+            ttk.Label(row, text=f"[{status}]", foreground=color,
+                      font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 8))
+            ttk.Label(row, text=f"{arch} | AppID:{appid} | {engine}",
+                      foreground="#6c7086", font=("Segoe UI", 9)).pack(side="left")
+
+        # Select/deselect buttons
+        sel_frame = ttk.Frame(dlg)
+        sel_frame.pack(fill="x", padx=10, pady=4)
+
+        def select_all():
+            for v, *_ in check_vars:
+                v.set(True)
+
+        def select_unpatched():
+            for v, _, _, _, status, _ in check_vars:
+                v.set(status != "PATCHED")
+
+        def deselect_all():
+            for v, *_ in check_vars:
+                v.set(False)
+
+        ttk.Button(sel_frame, text="Select All", command=select_all).pack(side="left", padx=(0, 4))
+        ttk.Button(sel_frame, text="Unpatched Only", command=select_unpatched).pack(side="left", padx=(0, 4))
+        ttk.Button(sel_frame, text="Deselect All", command=deselect_all).pack(side="left")
+
+        progress_label = ttk.Label(dlg, text="", foreground="#6c7086", font=("Segoe UI", 9))
+        progress_label.pack(padx=10, pady=2, anchor="w")
+        progress_bar = ttk.Progressbar(dlg, style="green.Horizontal.TProgressbar",
+                                        length=400, mode="determinate")
+        progress_bar.pack(fill="x", padx=10, pady=2)
+
+        btn_frame = ttk.Frame(dlg)
+        btn_frame.pack(fill="x", padx=10, pady=(4, 10))
+
+        def start_batch():
+            selected = [(name, arch, appid, dll_path)
+                        for var, name, arch, appid, status, dll_path in check_vars if var.get()]
+            if not selected:
+                messagebox.showinfo("Batch Patch", "No games selected.")
+                return
+            patch_btn.configure(state="disabled")
+            threading.Thread(target=self._batch_patch_thread,
+                             args=(selected, progress_label, progress_bar, dlg, patch_btn),
+                             daemon=True).start()
+
+        patch_btn = ttk.Button(btn_frame, text="Patch Selected", style="Build.TButton",
+                               command=start_batch)
+        patch_btn.pack(side="left", padx=(0, 8))
+        ttk.Button(btn_frame, text="Close", command=dlg.destroy).pack(side="left")
+
+    def _batch_patch_thread(self, games, progress_label, progress_bar, dlg, patch_btn):
+        """Patch multiple games using Universal Proxy mode."""
+        total = len(games)
+        success = 0
+        failed = 0
+
+        self.root.after(0, lambda: self.clear_log())
+        self.root.after(0, lambda: self.log(f"[BATCH PATCH] Patching {total} games...\n", "info"))
+        self.root.after(0, lambda: self.log("=" * 70 + "\n", "dim"))
+
+        for i, (game_name, arch, appid, dll_path) in enumerate(games):
+            game_dir = dll_path.parent
+            # Walk up to find game root (the folder directly under C:\Games)
+            while game_dir.parent != Path("C:/Games") and game_dir.parent != game_dir:
+                game_dir = game_dir.parent
+
+            self.root.after(0, lambda n=game_name, idx=i: (
+                progress_label.configure(text=f"Patching {idx+1}/{total}: {n}"),
+                progress_bar.configure(value=int((idx / total) * 100)),
+            ))
+            self.root.after(0, lambda n=game_name: self.log(f"\n[{n}] ", "info"))
+
+            steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
+            valve_name = steamapi.replace(".dll", "_valve.dll")
+            deploy_dir = dll_path.parent
+
+            try:
+                # Skip if already patched
+                if (deploy_dir / valve_name).exists():
+                    self.root.after(0, lambda: self.log("already patched, skipping\n", "dim"))
+                    success += 1
+                    continue
+
+                # Build proxy
+                self.root.after(0, lambda: self.log("building proxy... ", "dim"))
+                build_args = [sys.executable, str(SCRIPT_DIR / "build_custom_emu.py"),
+                              "--arch", arch]
+                if appid and appid != "?":
+                    build_args += ["--appid", str(appid)]
+                r = subprocess.run(build_args, capture_output=True, text=True, timeout=120)
+                if r.returncode != 0:
+                    self.root.after(0, lambda e=r.stderr[:200]: self.log(f"BUILD FAILED: {e}\n", "err"))
+                    failed += 1
+                    continue
+
+                proxy_built = BUILD_DIR / "custom_emu_build" / steamapi
+                if not proxy_built.exists():
+                    self.root.after(0, lambda: self.log("proxy DLL not found after build\n", "err"))
+                    failed += 1
+                    continue
+
+                # Deploy
+                self.root.after(0, lambda: self.log("deploying... ", "dim"))
+
+                # Backup original
+                main_dll = deploy_dir / steamapi
+                valve_dll = deploy_dir / valve_name
+                if main_dll.exists() and not valve_dll.exists():
+                    shutil.copy2(main_dll, valve_dll)
+
+                # Copy proxy
+                shutil.copy2(proxy_built, deploy_dir / steamapi)
+
+                # Write OnlineFix.ini
+                real_id = str(appid) if appid and appid != "?" else "480"
+                ini = f"[Main]\nRealAppId={real_id}\nFakeAppId=480\n\n[Misc]\nWorkshopSupport=1\nAchievementPopups=1\nEmulateTicket=0\nDisableManualDispatch=0\n"
+                (deploy_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
+
+                # Write steam_appid.txt
+                (deploy_dir / "steam_appid.txt").write_text("480", encoding="ascii")
+
+                # Deploy OnlineFix + SteamOverlay + RelayClient DLLs
+                suffix = "64" if arch == "x64" else ""
+                for dll_name in [f"OnlineFix{suffix}.dll", f"SteamOverlay{suffix}.dll", f"RelayClient{suffix}.dll"]:
+                    src = BUILD_DIR / dll_name
+                    if not src.exists():
+                        src = SCRIPT_DIR / "dlls" / dll_name
+                    if src.exists():
+                        shutil.copy2(src, deploy_dir / dll_name)
+
+                # dlllist.txt
+                dll_list = [f"OnlineFix{suffix}.dll", f"SteamOverlay{suffix}.dll", f"RelayClient{suffix}.dll"]
+                (deploy_dir / "dlllist.txt").write_text("\n".join(dll_list) + "\n")
+
+                self.root.after(0, lambda: self.log("OK\n", "ok"))
+                success += 1
+
+            except Exception as e:
+                self.root.after(0, lambda err=str(e): self.log(f"ERROR: {err}\n", "err"))
+                failed += 1
+
+        # Done
+        self.root.after(0, lambda: (
+            progress_bar.configure(value=100),
+            progress_label.configure(text=f"Done: {success} patched, {failed} failed"),
+        ))
+        self.root.after(0, lambda s=success, f=failed: (
+            self.log(f"\n{'=' * 70}\n", "dim"),
+            self.log(f"  Batch complete: {s} patched, {f} failed\n", "ok" if f == 0 else "warn"),
+            self.set_status(f"Batch: {s} patched, {f} failed", "#a6e3a1" if f == 0 else "#fab387"),
+        ))
+        self.root.after(0, lambda: patch_btn.configure(state="normal"))
+        # Refresh scan results
+        self._batch_scan_thread()
 
     def _restore_emu(self, game_dir):
         self.clear_log()
