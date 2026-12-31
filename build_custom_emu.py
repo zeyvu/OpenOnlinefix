@@ -2353,6 +2353,29 @@ def setup_steam_library(game_dir, app_id=None, lua_manifests_dir=None, steam_id=
                 f.write(manifest_content)
         result["steps"].append(f"Created full manifest: appmanifest_{app_id}.acf (build {build_id}, {len(depots)} depots, auto-update disabled)")
 
+    # --- Step 2b: Extract depot manifests to depotcache ---
+    if os.path.exists(lua_zip) and depots:
+        depotcache = os.path.join(steam_path, "depotcache")
+        if os.path.isdir(depotcache):
+            import zipfile
+            extracted = 0
+            with zipfile.ZipFile(lua_zip) as z:
+                skip_platforms = {'linux', 'mac', 'macos', 'osx'}
+                for mf in z.namelist():
+                    if not mf.endswith('.manifest'):
+                        continue
+                    depot_id = mf.split('_')[0]
+                    dest = os.path.join(depotcache, mf)
+                    if os.path.exists(dest):
+                        continue
+                    if not dry_run:
+                        with z.open(mf) as src:
+                            with open(dest, 'wb') as dst:
+                                dst.write(src.read())
+                    extracted += 1
+            if extracted:
+                result["steps"].append(f"Extracted {extracted} depot manifests to depotcache")
+
     # --- Step 3: Create junction from Steam library to cracked game ---
     if create_junction:
         steam_common = os.path.join(steamapps, "common")

@@ -871,8 +871,8 @@ class PatchBuilderApp:
 
         uprow1b = ttk.Frame(self.uproxy_frame)
         uprow1b.pack(fill="x", pady=2)
-        self.up_add_to_library = tk.BooleanVar(value=True)
-        ttk.Checkbutton(uprow1b, text="Add to Steam Library (full manifest + Play button + workshop)",
+        self.up_add_to_library = tk.BooleanVar(value=False)
+        ttk.Checkbutton(uprow1b, text="Enable Workshop (adds game to Steam Library for mod downloads)",
                         variable=self.up_add_to_library).pack(side="left")
 
         uprow1c = ttk.Frame(self.uproxy_frame)
@@ -1097,6 +1097,10 @@ class PatchBuilderApp:
                 self.real_appid.set("")
         self._unpacked_exe_path = None
         self.oep_rva.set("")
+        # Auto-detect if game is already in Steam library (has appmanifest)
+        appid = self.real_appid.get().strip()
+        if appid:
+            self._detect_steam_library(gd, appid)
         # Clear stale build artifacts from previous game
         stale_bin = BUILD_DIR / "text_section.bin"
         if stale_bin.exists():
@@ -1105,6 +1109,20 @@ class PatchBuilderApp:
             except OSError:
                 pass
         self._full_detect(game_dir=game_dir)
+
+    def _detect_steam_library(self, game_dir, appid):
+        """Auto-detect if game is in Steam library and enable workshop checkbox if so."""
+        try:
+            import winreg
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam")
+            steam_path = winreg.QueryValueEx(key, "InstallPath")[0]
+            winreg.CloseKey(key)
+        except Exception:
+            steam_path = r"C:\Program Files (x86)\Steam"
+        manifest = Path(steam_path) / "steamapps" / f"appmanifest_{appid}.acf"
+        game_in_steamapps = "steamapps" in str(game_dir).lower() and "common" in str(game_dir).lower()
+        if manifest.exists() or game_in_steamapps:
+            self.up_add_to_library.set(True)
 
     def _full_detect(self, game_dir=None):
         """Full auto-detection: arch, injection method, DRM, imports."""
