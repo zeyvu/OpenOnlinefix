@@ -857,11 +857,7 @@ class PatchBuilderApp:
         ttk.Checkbutton(uprow0, text="Unlock All DLC",
                         variable=self.up_unlock_dlc).pack(side="left", padx=(20, 0))
         self.up_enable_workshop = tk.BooleanVar(value=False)
-        ttk.Checkbutton(uprow0, text="Workshop Support",
-                        variable=self.up_enable_workshop).pack(side="left", padx=(20, 0))
         self.up_emulate_ticket = tk.BooleanVar(value=False)
-        ttk.Checkbutton(uprow0, text="Emulate Auth Ticket",
-                        variable=self.up_emulate_ticket).pack(side="left", padx=(20, 0))
 
         uprow1 = ttk.Frame(self.uproxy_frame)
         uprow1.pack(fill="x", pady=2)
@@ -874,12 +870,7 @@ class PatchBuilderApp:
         self.up_add_to_library = tk.BooleanVar(value=False)
         ttk.Checkbutton(uprow1b, text="Enable Workshop (adds game to Steam Library for mod downloads)",
                         variable=self.up_add_to_library).pack(side="left")
-
-        uprow1c = ttk.Frame(self.uproxy_frame)
-        uprow1c.pack(fill="x", pady=2)
         self.up_relocate_from_steam = tk.BooleanVar(value=False)
-        ttk.Checkbutton(uprow1c, text="Relocate from Steam folder (optional — moves game to C:\\Games)",
-                        variable=self.up_relocate_from_steam).pack(side="left")
 
         uprow2 = ttk.Frame(self.uproxy_frame)
         uprow2.pack(fill="x", pady=2)
@@ -1123,6 +1114,7 @@ class PatchBuilderApp:
         game_in_steamapps = "steamapps" in str(game_dir).lower() and "common" in str(game_dir).lower()
         if manifest.exists() or game_in_steamapps:
             self.up_add_to_library.set(True)
+            self.up_enable_workshop.set(True)
 
     def _full_detect(self, game_dir=None):
         """Full auto-detection: arch, injection method, DRM, imports."""
@@ -1760,35 +1752,7 @@ class PatchBuilderApp:
             steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
             valve_name = steamapi.replace(".dll", "_valve.dll")
 
-            self.root.after(0, lambda: self.progress.configure(maximum=5 if self.up_relocate_from_steam.get() else 4, value=0))
-
-            # === Step 0 (optional): Relocate from Steam folder ===
-            if self.up_relocate_from_steam.get():
-                self.root.after(0, lambda: (
-                    self.log("[0/5] Relocating game from Steam folder...\n", "info"),
-                    self.set_status("Relocating...", "#89b4fa"),
-                ))
-                try:
-                    from build_custom_emu import relocate_from_steam
-                    game_folder_name = game_dir.name
-                    if str(game_dir).lower().startswith(r"c:\program files"):
-                        rel_result = relocate_from_steam(game_folder_name, dest_base="C:\\Games", dry_run=False)
-                        for step in rel_result.get("steps", []):
-                            self.root.after(0, lambda s=step: self.log(f"  {s}\n", "ok"))
-                        for err in rel_result.get("errors", []):
-                            self.root.after(0, lambda e=err: self.log(f"  ERROR: {e}\n", "err"))
-                        if rel_result.get("success") and rel_result.get("new_path"):
-                            game_dir = Path(rel_result["new_path"])
-                            self.root.after(0, lambda p=str(game_dir): (
-                                self.game_dir.set(p),
-                                self.log(f"  Game relocated to: {p}\n", "ok"),
-                            ))
-                        elif rel_result.get("errors"):
-                            self.root.after(0, lambda: self.log("  Relocation failed, patching in place\n", "warn"))
-                    else:
-                        self.root.after(0, lambda: self.log("  Game not in Steam folder, skipping relocation\n", "dim"))
-                except Exception as e:
-                    self.root.after(0, lambda e=e: self.log(f"  Relocation error: {e}\n", "warn"))
+            self.root.after(0, lambda: self.progress.configure(maximum=4, value=0))
 
             # === Step 1: Build proxy DLL ===
             self.root.after(0, lambda: (
@@ -1970,9 +1934,9 @@ class PatchBuilderApp:
             ))
 
             # OnlineFix.ini
-            workshop = "1" if self.up_enable_workshop.get() else "0"
+            workshop = "1" if self.up_add_to_library.get() else "0"
             achievements = "1" if self.up_achievements.get() else "0"
-            emulate_ticket = "1" if self.up_emulate_ticket.get() else "0"
+            emulate_ticket = "0"
             disable_md = "1" if self.up_disable_manual_dispatch.get() else "0"
             unlock_dlc = "1" if self.up_unlock_dlc.get() else "0"
             ini = (
@@ -2058,9 +2022,7 @@ class PatchBuilderApp:
             # Done!
             extra_notes = []
             if self.up_add_to_library.get():
-                extra_notes.append("Library")
-            if self.up_enable_workshop.get():
-                extra_notes.append("Workshop")
+                extra_notes.append("Workshop + Library")
             done_note = f" + {', '.join(extra_notes)}" if extra_notes else ""
             self.root.after(0, lambda dn=done_note: (
                 self.progress.configure(value=4),
@@ -3640,10 +3602,8 @@ class PatchBuilderApp:
                 ini_lines.append("DisableManualDispatch=1")
             if self.up_achievements.get():
                 ini_lines.append("AchievementPopups=1")
-            if self.up_enable_workshop.get():
+            if self.up_add_to_library.get():
                 ini_lines.append("WorkshopSupport=1")
-            if self.up_emulate_ticket.get():
-                ini_lines.append("EmulateTicket=1")
             ini_content = "\n".join(ini_lines) + "\n"
             ini_path.write_text(ini_content, encoding="utf-8")
             self.root.after(0, lambda: self.log(f"  Created OnlineFix.ini (RealAppId={real_appid})\n", "ok"))
