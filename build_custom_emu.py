@@ -1720,8 +1720,30 @@ def generate_def_and_thunks(arch, our_exports):
     # Data exports
     data_exports = {"g_pSteamClientGameServer"}
 
+    # --- Add backward-compatible accessor version aliases ---
+    # Games built with older Steamworks SDKs call older interface versions
+    # (e.g. SteamAPI_SteamFriends_v017 instead of v018). Generate aliases
+    # so older versions resolve to the same thunk as the latest.
+    import re
+    accessor_pattern = re.compile(r'^(SteamAPI_Steam\w+_v)(\d{3})$')
+    accessor_latest = {}  # base -> (version_num, full_name)
+    for exp in list(all_exports):
+        m = accessor_pattern.match(exp)
+        if m:
+            base, ver = m.group(1), int(m.group(2))
+            if base not in accessor_latest or ver > accessor_latest[base][0]:
+                accessor_latest[base] = (ver, exp)
+    # For each accessor, add aliases for ALL older versions back to v001
+    version_aliases = {}  # alias_name -> target_name
+    for base, (latest_ver, latest_name) in accessor_latest.items():
+        for old_ver in range(1, latest_ver):
+            alias = f"{base}{old_ver:03d}"
+            if alias not in all_exports:
+                all_exports.add(alias)
+                version_aliases[alias] = latest_name
+
     # Separate forwarded exports (need thunks) from our exports
-    forwarded_exports = sorted(exp for exp in all_exports if exp not in our_exports and exp not in data_exports)
+    forwarded_exports = sorted(exp for exp in all_exports if exp not in our_exports and exp not in data_exports and exp not in version_aliases)
 
     # --- Generate DEF file (no forwarding, all exports are local) ---
     def_lines = [f"LIBRARY {dll_name}", "EXPORTS"]
@@ -1730,6 +1752,12 @@ def generate_def_and_thunks(arch, our_exports):
             def_lines.append(f"    {exp} DATA")
         elif exp in our_exports:
             def_lines.append(f"    {exp}")
+        elif exp in version_aliases:
+            target = version_aliases[exp]
+            if target in our_exports:
+                def_lines.append(f"    {exp} = {target}")
+            else:
+                def_lines.append(f"    {exp} = __valve_thunk_{target}")
         else:
             # Map to thunk label
             def_lines.append(f"    {exp} = __valve_thunk_{exp}")
