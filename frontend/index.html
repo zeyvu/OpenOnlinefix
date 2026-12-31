@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OpenOnlineFix</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+:root {
+  --bg-dark: #0d1117;
+  --bg-sidebar: #161b22;
+  --bg-card: #1c2128;
+  --bg-input: #21262d;
+  --bg-hover: #262c36;
+  --border: #30363d;
+  --text: #e6edf3;
+  --text-dim: #8b949e;
+  --accent: #8b5cf6;
+  --accent-hover: #a78bfa;
+  --green: #3fb950;
+  --red: #f85149;
+  --orange: #d29922;
+  --blue: #58a6ff;
+}
+body {
+  font-family: 'Segoe UI', -apple-system, sans-serif;
+  background: var(--bg-dark);
+  color: var(--text);
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+  user-select: none;
+}
+
+/* Sidebar */
+.sidebar {
+  width: 220px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+.sidebar-header {
+  padding: 20px 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sidebar-header .logo {
+  width: 32px; height: 32px;
+  background: var(--accent);
+  border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  font-weight: bold; font-size: 16px;
+}
+.sidebar-header h1 { font-size: 15px; font-weight: 600; }
+.nav { flex: 1; padding: 8px 0; overflow-y: auto; }
+.nav-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 16px; cursor: pointer;
+  color: var(--text-dim); font-size: 14px;
+  transition: all 0.15s;
+  border-left: 3px solid transparent;
+}
+.nav-item:hover { background: var(--bg-hover); color: var(--text); }
+.nav-item.active {
+  background: var(--bg-hover); color: var(--accent);
+  border-left-color: var(--accent);
+}
+.nav-item svg { width: 18px; height: 18px; flex-shrink: 0; }
+.nav-bottom { padding: 12px; border-top: 1px solid var(--border); }
+.nav-bottom .version { font-size: 11px; color: var(--text-dim); text-align: center; }
+
+/* Main content */
+.main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+.topbar {
+  padding: 16px 24px; border-bottom: 1px solid var(--border);
+  display: flex; justify-content: space-between; align-items: center;
+}
+.topbar h2 { font-size: 20px; font-weight: 600; }
+.topbar-actions { display: flex; gap: 8px; }
+.content { flex: 1; overflow-y: auto; padding: 24px; }
+
+/* Buttons */
+.btn {
+  padding: 8px 16px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--bg-input); color: var(--text); font-size: 13px;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  transition: all 0.15s; font-family: inherit;
+}
+.btn:hover { background: var(--bg-hover); border-color: var(--text-dim); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: white; }
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-success { background: var(--green); border-color: var(--green); color: #0d1117; }
+.btn-danger { background: var(--red); border-color: var(--red); color: white; }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Cards grid */
+.games-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+.game-card {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: 10px; overflow: hidden; cursor: pointer;
+  transition: all 0.2s;
+}
+.game-card:hover { border-color: var(--accent); transform: translateY(-2px); }
+.game-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.game-card-img {
+  height: 120px; background: var(--bg-input);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 36px; color: var(--text-dim);
+  background-size: cover; background-position: center;
+}
+.game-card-body { padding: 12px; }
+.game-card-name { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.game-card-info { font-size: 12px; color: var(--text-dim); display: flex; gap: 8px; align-items: center; }
+.badge {
+  padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600;
+  display: inline-block;
+}
+.badge-patched { background: rgba(63,185,80,0.15); color: var(--green); }
+.badge-unpatched { background: rgba(248,81,73,0.15); color: var(--red); }
+.badge-partial { background: rgba(210,153,34,0.15); color: var(--orange); }
+
+/* Search bar */
+.search-bar {
+  display: flex; gap: 8px; margin-bottom: 20px;
+}
+.search-input {
+  flex: 1; padding: 10px 14px; background: var(--bg-input);
+  border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); font-size: 14px; font-family: inherit;
+  outline: none;
+}
+.search-input:focus { border-color: var(--accent); }
+.search-input::placeholder { color: var(--text-dim); }
+
+/* Patch panel */
+.patch-panel {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: 10px; padding: 20px;
+}
+.patch-panel h3 { font-size: 16px; margin-bottom: 16px; }
+.form-row { display: flex; gap: 12px; margin-bottom: 12px; align-items: center; }
+.form-label { font-size: 13px; color: var(--text-dim); min-width: 100px; }
+.form-input {
+  flex: 1; padding: 8px 12px; background: var(--bg-input);
+  border: 1px solid var(--border); border-radius: 6px;
+  color: var(--text); font-size: 13px; font-family: inherit; outline: none;
+}
+.form-input:focus { border-color: var(--accent); }
+.form-select {
+  padding: 8px 12px; background: var(--bg-input);
+  border: 1px solid var(--border); border-radius: 6px;
+  color: var(--text); font-size: 13px; outline: none;
+  cursor: pointer;
+}
+.checkbox-row { display: flex; gap: 16px; flex-wrap: wrap; }
+.checkbox-item {
+  display: flex; align-items: center; gap: 6px; font-size: 13px;
+  cursor: pointer;
+}
+.checkbox-item input[type="checkbox"] {
+  accent-color: var(--accent); width: 16px; height: 16px; cursor: pointer;
+}
+
+/* Log panel */
+.log-panel {
+  background: #0d1117; border: 1px solid var(--border);
+  border-radius: 8px; padding: 12px; margin-top: 16px;
+  font-family: 'Cascadia Code', 'Consolas', monospace;
+  font-size: 12px; max-height: 300px; overflow-y: auto;
+  line-height: 1.6;
+}
+.log-ok { color: var(--green); }
+.log-err { color: var(--red); }
+.log-info { color: var(--blue); }
+.log-warn { color: var(--orange); }
+.log-dim { color: var(--text-dim); }
+
+/* Progress */
+.progress-bar {
+  height: 4px; background: var(--bg-input); border-radius: 2px;
+  margin-top: 12px; overflow: hidden;
+}
+.progress-fill {
+  height: 100%; background: var(--accent); border-radius: 2px;
+  transition: width 0.3s;
+  width: 0%;
+}
+
+/* Status indicator */
+.status-bar {
+  padding: 8px 16px; border-top: 1px solid var(--border);
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 12px; color: var(--text-dim); background: var(--bg-sidebar);
+}
+.status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+.status-dot.green { background: var(--green); }
+.status-dot.red { background: var(--red); }
+.status-dot.orange { background: var(--orange); }
+
+/* Workshop browser */
+.workshop-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px; margin-top: 12px;
+}
+.mod-card {
+  background: var(--bg-input); border: 1px solid var(--border);
+  border-radius: 8px; padding: 12px; cursor: pointer;
+  transition: all 0.15s;
+}
+.mod-card:hover { border-color: var(--accent); }
+.mod-card-name { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+.mod-card-info { font-size: 11px; color: var(--text-dim); }
+
+/* Tabs */
+.tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+.tab {
+  padding: 10px 20px; cursor: pointer; font-size: 13px;
+  color: var(--text-dim); border-bottom: 2px solid transparent;
+  transition: all 0.15s;
+}
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+/* Section */
+.section { margin-bottom: 24px; }
+.section-title { font-size: 14px; font-weight: 600; margin-bottom: 12px; color: var(--text); }
+
+/* Scrollbar */
+::-webkit-scrollbar { width: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
+
+/* Animations */
+@keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+.fade-in { animation: fadeIn 0.2s ease; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.spinner { animation: spin 1s linear infinite; display: inline-block; }
+
+/* Toast */
+.toast {
+  position: fixed; bottom: 20px; right: 20px;
+  padding: 12px 20px; border-radius: 8px;
+  background: var(--bg-card); border: 1px solid var(--border);
+  font-size: 13px; z-index: 1000;
+  animation: fadeIn 0.2s ease;
+  display: none;
+}
+.toast.success { border-color: var(--green); }
+.toast.error { border-color: var(--red); }
+</style>
+</head>
+<body>
+
+<!-- Sidebar -->
+<div class="sidebar">
+  <div class="sidebar-header">
+    <div class="logo">O</div>
+    <h1>OpenOnlineFix</h1>
+  </div>
+  <div class="nav">
+    <div class="nav-item active" onclick="showPage('games')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+      Games
+    </div>
+    <div class="nav-item" onclick="showPage('patch')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg>
+      Patch Game
+    </div>
+    <div class="nav-item" onclick="showPage('workshop')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      Workshop
+    </div>
+    <div class="nav-item" onclick="showPage('settings')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+      Settings
+    </div>
+  </div>
+  <div class="nav-bottom">
+    <div class="version">v1.0 &middot; Universal Proxy</div>
+  </div>
+</div>
+
+<!-- Main -->
+<div class="main">
+  <div class="topbar">
+    <h2 id="page-title">Games</h2>
+    <div class="topbar-actions">
+      <button class="btn" onclick="scanGames()">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 11-2.12-9.36L23 10"/></svg>
+        Scan Games
+      </button>
+      <button class="btn btn-primary" onclick="showPage('patch')">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        Patch New Game
+      </button>
+    </div>
+  </div>
+
+  <div class="content">
+    <!-- Games Page -->
+    <div id="page-games" class="page">
+      <div class="search-bar">
+        <input class="search-input" type="text" placeholder="Search games..." id="game-search" oninput="filterGames()">
+        <button class="btn" onclick="batchPatch()">Batch Patch All</button>
+      </div>
+      <div class="games-grid" id="games-grid"></div>
+      <div id="no-games" style="text-align:center; padding:60px; color:var(--text-dim); display:none;">
+        <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="margin-bottom:12px"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 12h4m-2-2v4m8-2h.01"/></svg>
+        <p>No games found. Click <strong>Scan Games</strong> to detect games in C:\Games</p>
+      </div>
+    </div>
+
+    <!-- Patch Page -->
+    <div id="page-patch" class="page" style="display:none;">
+      <div class="patch-panel fade-in">
+        <h3>Game Configuration</h3>
+        <div class="form-row">
+          <span class="form-label">Game Directory</span>
+          <input class="form-input" id="patch-dir" placeholder="C:\Games\MyGame">
+          <button class="btn btn-sm" onclick="browseDir()">Browse</button>
+        </div>
+        <div class="form-row">
+          <span class="form-label">Game Name</span>
+          <input class="form-input" id="patch-name" placeholder="Auto-detected">
+        </div>
+        <div class="form-row">
+          <span class="form-label">Real AppID</span>
+          <input class="form-input" id="patch-appid" placeholder="e.g. 602960" style="max-width:140px">
+          <button class="btn btn-sm" onclick="searchAppId()">Search</button>
+          <span class="form-label" style="min-width:auto">Fake AppID</span>
+          <input class="form-input" id="patch-fakeappid" value="480" style="max-width:100px" disabled>
+        </div>
+        <div class="form-row">
+          <span class="form-label">Game EXE</span>
+          <input class="form-input" id="patch-exe" placeholder="Auto-detected">
+          <span id="patch-arch" class="badge" style="font-size:12px">x64</span>
+          <span id="patch-sdk" class="badge" style="font-size:11px; color:var(--text-dim)"></span>
+        </div>
+
+        <div class="section" style="margin-top:16px">
+          <div class="section-title">Options</div>
+          <div class="checkbox-row">
+            <label class="checkbox-item"><input type="checkbox" id="opt-workshop"> Workshop Support</label>
+            <label class="checkbox-item"><input type="checkbox" id="opt-achievements" checked> Achievement Popups</label>
+            <label class="checkbox-item"><input type="checkbox" id="opt-unlock-dlc" checked> Unlock All DLC</label>
+            <label class="checkbox-item"><input type="checkbox" id="opt-emu-ticket"> Emulate Auth Ticket</label>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="section-title">Relay Server</div>
+          <div class="form-row">
+            <span class="form-label">Server</span>
+            <input class="form-input" id="relay-host" value="127.0.0.1" style="max-width:160px">
+            <span class="form-label" style="min-width:auto">Port</span>
+            <input class="form-input" id="relay-port" value="1337" style="max-width:80px">
+            <label class="checkbox-item"><input type="checkbox" id="relay-enabled" checked> Enabled</label>
+          </div>
+        </div>
+
+        <div style="display:flex; gap:8px; margin-top:16px;">
+          <button class="btn btn-primary" onclick="autoPatch()" id="btn-patch">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 000 1.4l1.6 1.6a1 1 0 001.4 0l3.77-3.77a6 6 0 01-7.94 7.94l-6.91 6.91a2.12 2.12 0 01-3-3l6.91-6.91a6 6 0 017.94-7.94l-3.76 3.76z"/></svg>
+            Auto Patch
+          </button>
+          <button class="btn btn-success" onclick="deployToGame()">Deploy to Game</button>
+          <button class="btn btn-danger" onclick="restoreOriginal()">Restore Original</button>
+          <button class="btn" onclick="launchGame()">Launch</button>
+        </div>
+
+        <div class="progress-bar" id="patch-progress-bar"><div class="progress-fill" id="patch-progress"></div></div>
+      </div>
+
+      <div class="log-panel" id="log-panel"></div>
+    </div>
+
+    <!-- Workshop Page -->
+    <div id="page-workshop" class="page" style="display:none;">
+      <div class="patch-panel fade-in">
+        <h3>Workshop Mod Downloader</h3>
+        <div class="form-row">
+          <span class="form-label">AppID</span>
+          <input class="form-input" id="ws-appid" placeholder="e.g. 602960" style="max-width:140px">
+          <span class="form-label" style="min-width:auto">Workshop IDs</span>
+          <input class="form-input" id="ws-ids" placeholder="Comma separated IDs or paste URL">
+          <button class="btn btn-sm" onclick="pasteWorkshopUrl()">Paste URL</button>
+        </div>
+        <div class="form-row">
+          <label class="checkbox-item"><input type="checkbox" id="ws-anon" checked> Anonymous</label>
+          <span class="form-label" style="min-width:auto">Steam User</span>
+          <input class="form-input" id="ws-user" placeholder="Username" style="max-width:160px" disabled>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-primary" onclick="downloadMods()">Download Mods</button>
+          <button class="btn" onclick="browseWorkshop()">Browse Mods</button>
+          <button class="btn" onclick="refreshInstalledMods()">Refresh Installed</button>
+        </div>
+      </div>
+
+      <div class="section" style="margin-top:20px">
+        <div class="section-title">Installed Mods <span id="mod-count" style="color:var(--text-dim); font-weight:normal"></span></div>
+        <div id="installed-mods" class="workshop-grid"></div>
+        <div id="no-mods" style="text-align:center; padding:30px; color:var(--text-dim);">
+          Enter an AppID and click Refresh to see installed mods
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings Page -->
+    <div id="page-settings" class="page" style="display:none;">
+      <div class="patch-panel fade-in">
+        <h3>Settings</h3>
+        <div class="section">
+          <div class="section-title">Default Paths</div>
+          <div class="form-row">
+            <span class="form-label">Games Folder</span>
+            <input class="form-input" id="set-gamesfolder" value="C:\Games">
+          </div>
+          <div class="form-row">
+            <span class="form-label">SteamCMD</span>
+            <input class="form-input" id="set-steamcmd" value="C:\steamcmd\steamcmd.exe">
+          </div>
+        </div>
+        <div class="section">
+          <div class="section-title">Defaults</div>
+          <div class="checkbox-row">
+            <label class="checkbox-item"><input type="checkbox" id="set-workshop-default"> Workshop by default</label>
+            <label class="checkbox-item"><input type="checkbox" id="set-achievements-default" checked> Achievements by default</label>
+            <label class="checkbox-item"><input type="checkbox" id="set-dlc-default" checked> Unlock DLC by default</label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Status bar -->
+  <div class="status-bar">
+    <div><span class="status-dot green" id="status-dot"></span><span id="status-text">Ready</span></div>
+    <div id="status-right"></div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<script>
+// --- State ---
+let games = [];
+let currentPage = 'games';
+
+// --- pywebview API bridge ---
+function api(method, ...args) {
+  if (window.pywebview && window.pywebview.api) {
+    return window.pywebview.api[method](...args);
+  }
+  return Promise.resolve(null);
+}
+
+// --- Navigation ---
+function showPage(page) {
+  document.querySelectorAll('.page').forEach(p => p.style.display = 'none');
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  document.getElementById('page-' + page).style.display = 'block';
+  document.querySelectorAll('.nav-item')[['games','patch','workshop','settings'].indexOf(page)].classList.add('active');
+  document.getElementById('page-title').textContent = {games:'Games',patch:'Patch Game',workshop:'Workshop',settings:'Settings'}[page];
+  currentPage = page;
+}
+
+// --- Toast ---
+function showToast(msg, type='') {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast ' + type;
+  t.style.display = 'block';
+  setTimeout(() => t.style.display = 'none', 3000);
+}
+
+// --- Status ---
+function setStatus(text, color) {
+  document.getElementById('status-text').textContent = text;
+  const dot = document.getElementById('status-dot');
+  dot.className = 'status-dot ' + (color || 'green');
+}
+
+// --- Log ---
+function appendLog(text, cls) {
+  const log = document.getElementById('log-panel');
+  const span = document.createElement('span');
+  span.className = 'log-' + (cls || 'dim');
+  span.textContent = text;
+  log.appendChild(span);
+  log.scrollTop = log.scrollHeight;
+}
+function clearLog() { document.getElementById('log-panel').innerHTML = ''; }
+
+// --- Progress ---
+function setProgress(pct) {
+  document.getElementById('patch-progress').style.width = pct + '%';
+}
+
+// --- Games ---
+function renderGames(filter) {
+  const grid = document.getElementById('games-grid');
+  const noGames = document.getElementById('no-games');
+  grid.innerHTML = '';
+  const f = (filter || '').toLowerCase();
+  const filtered = games.filter(g => !f || g.name.toLowerCase().includes(f));
+  if (filtered.length === 0) { noGames.style.display = 'block'; return; }
+  noGames.style.display = 'none';
+  filtered.forEach(g => {
+    const card = document.createElement('div');
+    card.className = 'game-card fade-in';
+    card.onclick = () => selectGame(g);
+    const statusClass = g.status === 'PATCHED' ? 'patched' : g.status === 'PARTIAL' ? 'partial' : 'unpatched';
+    const icon = g.engine === 'Unity' ? '\u{1F3AE}' : g.engine === 'UE4/UE5' ? '\u{1F680}' : g.engine === 'Godot' ? '\u{1F916}' : '\u{1F4BB}';
+    card.innerHTML = `
+      <div class="game-card-img">${icon}</div>
+      <div class="game-card-body">
+        <div class="game-card-name">${g.name}</div>
+        <div class="game-card-info">
+          <span class="badge badge-${statusClass}">${g.status}</span>
+          <span>${g.arch}</span>
+          <span>ID:${g.appid}</span>
+        </div>
+      </div>`;
+    grid.appendChild(card);
+  });
+}
+
+function filterGames() {
+  renderGames(document.getElementById('game-search').value);
+}
+
+function selectGame(g) {
+  showPage('patch');
+  document.getElementById('patch-dir').value = g.dir || '';
+  document.getElementById('patch-name').value = g.name || '';
+  document.getElementById('patch-appid').value = g.appid || '';
+  document.getElementById('patch-exe').value = g.exe || '';
+  document.getElementById('patch-arch').textContent = g.arch || 'x64';
+  document.getElementById('patch-sdk').textContent = g.sdk || '';
+  document.getElementById('ws-appid').value = g.appid || '';
+}
+
+async function scanGames() {
+  setStatus('Scanning...', 'orange');
+  showToast('Scanning C:\\Games for games...');
+  const result = await api('scan_games');
+  if (result) {
+    games = result;
+    renderGames();
+    setStatus(`Found ${games.length} games`, 'green');
+    showToast(`Found ${games.length} games`, 'success');
+  }
+}
+
+async function batchPatch() {
+  if (games.length === 0) { showToast('Scan games first', 'error'); return; }
+  const unpatched = games.filter(g => g.status !== 'PATCHED');
+  if (unpatched.length === 0) { showToast('All games already patched!', 'success'); return; }
+  if (!confirm(`Patch ${unpatched.length} unpatched games?`)) return;
+  setStatus('Batch patching...', 'orange');
+  const result = await api('batch_patch', unpatched.map(g => g.dir));
+  if (result) {
+    showToast(`Patched ${result.success}/${result.total} games`, result.success > 0 ? 'success' : 'error');
+    scanGames();
+  }
+}
+
+// --- Patch ---
+async function browseDir() {
+  const dir = await api('browse_directory');
+  if (dir) {
+    document.getElementById('patch-dir').value = dir;
+    const info = await api('detect_game', dir);
+    if (info) {
+      document.getElementById('patch-name').value = info.name || '';
+      document.getElementById('patch-appid').value = info.appid || '';
+      document.getElementById('patch-exe').value = info.exe || '';
+      document.getElementById('patch-arch').textContent = info.arch || 'x64';
+      document.getElementById('patch-sdk').textContent = info.sdk || '';
+    }
+  }
+}
+
+async function autoPatch() {
+  const dir = document.getElementById('patch-dir').value;
+  const appid = document.getElementById('patch-appid').value;
+  if (!dir) { showToast('Set game directory first', 'error'); return; }
+  if (!appid) { showToast('Set Real AppID first', 'error'); return; }
+  const opts = {
+    dir, appid,
+    workshop: document.getElementById('opt-workshop').checked,
+    achievements: document.getElementById('opt-achievements').checked,
+    unlock_dlc: document.getElementById('opt-unlock-dlc').checked,
+    emu_ticket: document.getElementById('opt-emu-ticket').checked,
+    relay_host: document.getElementById('relay-host').value,
+    relay_port: document.getElementById('relay-port').value,
+    relay_enabled: document.getElementById('relay-enabled').checked,
+  };
+  clearLog();
+  setStatus('Patching...', 'orange');
+  setProgress(0);
+  document.getElementById('btn-patch').disabled = true;
+  const result = await api('auto_patch', opts);
+  document.getElementById('btn-patch').disabled = false;
+  setProgress(100);
+  if (result && result.success) {
+    setStatus('Patched!', 'green');
+    showToast('Game patched successfully!', 'success');
+  } else {
+    setStatus('Failed', 'red');
+    showToast('Patch failed: ' + (result ? result.error : 'Unknown error'), 'error');
+  }
+}
+
+async function deployToGame() {
+  const dir = document.getElementById('patch-dir').value;
+  if (!dir) { showToast('Set game directory first', 'error'); return; }
+  setStatus('Deploying...', 'orange');
+  const result = await api('deploy', dir);
+  setStatus(result ? 'Deployed' : 'Failed', result ? 'green' : 'red');
+  showToast(result ? 'Deployed to game' : 'Deploy failed', result ? 'success' : 'error');
+}
+
+async function restoreOriginal() {
+  const dir = document.getElementById('patch-dir').value;
+  if (!dir) { showToast('Set game directory first', 'error'); return; }
+  if (!confirm('Restore original game files?')) return;
+  setStatus('Restoring...', 'orange');
+  const result = await api('restore', dir);
+  setStatus(result ? 'Restored' : 'Failed', result ? 'green' : 'red');
+  showToast(result ? 'Game restored' : 'Restore failed', result ? 'success' : 'error');
+}
+
+async function launchGame() {
+  const dir = document.getElementById('patch-dir').value;
+  if (!dir) return;
+  await api('launch_game', dir);
+}
+
+async function searchAppId() {
+  const name = document.getElementById('patch-name').value;
+  if (!name) return;
+  const result = await api('search_appid', name);
+  if (result) document.getElementById('patch-appid').value = result;
+}
+
+// --- Workshop ---
+document.getElementById('ws-anon').addEventListener('change', function() {
+  document.getElementById('ws-user').disabled = this.checked;
+});
+
+async function downloadMods() {
+  const appid = document.getElementById('ws-appid').value;
+  const ids = document.getElementById('ws-ids').value;
+  if (!appid || !ids) { showToast('Enter AppID and Workshop IDs', 'error'); return; }
+  setStatus('Downloading mods...', 'orange');
+  const opts = {
+    appid, ids,
+    anonymous: document.getElementById('ws-anon').checked,
+    username: document.getElementById('ws-user').value,
+  };
+  const result = await api('download_mods', opts);
+  setStatus(result ? 'Downloaded' : 'Failed', result ? 'green' : 'red');
+  showToast(result ? 'Mods downloaded!' : 'Download failed', result ? 'success' : 'error');
+  refreshInstalledMods();
+}
+
+async function browseWorkshop() {
+  const appid = document.getElementById('ws-appid').value;
+  if (!appid) { showToast('Enter AppID first', 'error'); return; }
+  showToast('Opening workshop browser...');
+  await api('open_workshop_browser', appid);
+}
+
+function pasteWorkshopUrl() {
+  navigator.clipboard.readText().then(text => {
+    const m = text.match(/[?&]id=(\d+)/);
+    if (m) {
+      const cur = document.getElementById('ws-ids').value;
+      document.getElementById('ws-ids').value = cur ? cur + ',' + m[1] : m[1];
+      showToast('Workshop ID ' + m[1] + ' added');
+    }
+  }).catch(() => showToast('Could not read clipboard', 'error'));
+}
+
+async function refreshInstalledMods() {
+  const appid = document.getElementById('ws-appid').value;
+  if (!appid) return;
+  const mods = await api('get_installed_mods', appid);
+  const grid = document.getElementById('installed-mods');
+  const noMods = document.getElementById('no-mods');
+  const count = document.getElementById('mod-count');
+  grid.innerHTML = '';
+  if (!mods || mods.length === 0) { noMods.style.display = 'block'; count.textContent = ''; return; }
+  noMods.style.display = 'none';
+  count.textContent = `(${mods.length})`;
+  mods.forEach(m => {
+    const card = document.createElement('div');
+    card.className = 'mod-card fade-in';
+    card.innerHTML = `
+      <div class="mod-card-name">${m.name || m.id}</div>
+      <div class="mod-card-info">ID: ${m.id} &middot; ${m.size}</div>`;
+    grid.appendChild(card);
+  });
+}
+
+// --- Init ---
+window.addEventListener('pywebviewready', () => { scanGames(); });
+// Fallback if no pywebview
+setTimeout(() => { if (!window.pywebview) renderGames(); }, 500);
+</script>
+</body>
+</html>
