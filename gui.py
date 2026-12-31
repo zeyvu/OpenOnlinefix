@@ -869,6 +869,18 @@ class PatchBuilderApp:
         ttk.Checkbutton(uprow1, text="Achievement Popups (via Steam overlay)",
                         variable=self.up_achievements).pack(side="left")
 
+        uprow1b = ttk.Frame(self.uproxy_frame)
+        uprow1b.pack(fill="x", pady=2)
+        self.up_add_to_library = tk.BooleanVar(value=False)
+        ttk.Checkbutton(uprow1b, text="Add to Steam Library (manifest + junction + workshop folder)",
+                        variable=self.up_add_to_library).pack(side="left")
+
+        uprow1c = ttk.Frame(self.uproxy_frame)
+        uprow1c.pack(fill="x", pady=2)
+        self.up_relocate_from_steam = tk.BooleanVar(value=False)
+        ttk.Checkbutton(uprow1c, text="Relocate from Steam folder (optional — moves game to C:\\Games)",
+                        variable=self.up_relocate_from_steam).pack(side="left")
+
         uprow2 = ttk.Frame(self.uproxy_frame)
         uprow2.pack(fill="x", pady=2)
         ttk.Label(uprow2, text="Language:").pack(side="left")
@@ -1730,7 +1742,35 @@ class PatchBuilderApp:
             steamapi = "steam_api64.dll" if arch == "x64" else "steam_api.dll"
             valve_name = steamapi.replace(".dll", "_valve.dll")
 
-            self.root.after(0, lambda: self.progress.configure(maximum=4, value=0))
+            self.root.after(0, lambda: self.progress.configure(maximum=5 if self.up_relocate_from_steam.get() else 4, value=0))
+
+            # === Step 0 (optional): Relocate from Steam folder ===
+            if self.up_relocate_from_steam.get():
+                self.root.after(0, lambda: (
+                    self.log("[0/5] Relocating game from Steam folder...\n", "info"),
+                    self.set_status("Relocating...", "#89b4fa"),
+                ))
+                try:
+                    from build_custom_emu import relocate_from_steam
+                    game_folder_name = game_dir.name
+                    if str(game_dir).lower().startswith(r"c:\program files"):
+                        rel_result = relocate_from_steam(game_folder_name, dest_base="C:\\Games", dry_run=False)
+                        for step in rel_result.get("steps", []):
+                            self.root.after(0, lambda s=step: self.log(f"  {s}\n", "ok"))
+                        for err in rel_result.get("errors", []):
+                            self.root.after(0, lambda e=err: self.log(f"  ERROR: {e}\n", "err"))
+                        if rel_result.get("success") and rel_result.get("new_path"):
+                            game_dir = Path(rel_result["new_path"])
+                            self.root.after(0, lambda p=str(game_dir): (
+                                self.game_dir.set(p),
+                                self.log(f"  Game relocated to: {p}\n", "ok"),
+                            ))
+                        elif rel_result.get("errors"):
+                            self.root.after(0, lambda: self.log("  Relocation failed, patching in place\n", "warn"))
+                    else:
+                        self.root.after(0, lambda: self.log("  Game not in Steam folder, skipping relocation\n", "dim"))
+                except Exception as e:
+                    self.root.after(0, lambda e=e: self.log(f"  Relocation error: {e}\n", "warn"))
 
             # === Step 1: Build proxy DLL ===
             self.root.after(0, lambda: (
@@ -1761,6 +1801,51 @@ class PatchBuilderApp:
 
             proxy_size = proxy_dll.stat().st_size
             self.root.after(0, lambda s=proxy_size: self.log(f"  Built {steamapi} ({s:,} bytes)\n", "ok"))
+
+            # === Step 1b: Check for DRM-packed exe and unpack with Steamless ===
+            exe_candidates = list(game_dir.glob("*.exe"))
+            for exe in exe_candidates:
+                try:
+                    with open(exe, 'rb') as f:
+                        header = f.read(2000)
+                    if b'.bind' in header:
+                        self.root.after(0, lambda e=exe.name: self.log(
+                            f"\n[DRM] {e} has SteamStub DRM, unpacking with Steamless...\n", "info"))
+                        steamless = SCRIPT_DIR / "tools" / "Steamless.CLI.exe"
+                        if steamless.exists():
+                            unpacked = exe.parent / (exe.stem + ".unpacked.exe")
+                            if not unpacked.exists():
+                                r = subprocess.run(
+                                    [str(steamless), str(exe)],
+                                    capture_output=True, text=True, timeout=120,
+                                    cwd=str(exe.parent),
+                                )
+                                # Steamless outputs to <name>.unpacked.exe
+                                if unpacked.exists():
+                                    import shutil
+                                    drm_backup = exe.parent / (exe.name + ".drm_backup")
+                                    if not drm_backup.exists():
+                                        shutil.copy2(exe, drm_backup)
+                                    shutil.copy2(unpacked, exe)
+                                    self.root.after(0, lambda e=exe.name: self.log(
+                                        f"  Unpacked {e} (DRM backup saved)\n", "ok"))
+                                else:
+                                    self.root.after(0, lambda e=exe.name: self.log(
+                                        f"  WARNING: Steamless didn't produce unpacked file for {e}\n", "warn"))
+                            else:
+                                # Unpacked already exists, just swap
+                                import shutil
+                                drm_backup = exe.parent / (exe.name + ".drm_backup")
+                                if not drm_backup.exists():
+                                    shutil.copy2(exe, drm_backup)
+                                shutil.copy2(unpacked, exe)
+                                self.root.after(0, lambda e=exe.name: self.log(
+                                    f"  Swapped {e} with unpacked version\n", "ok"))
+                        else:
+                            self.root.after(0, lambda: self.log(
+                                "  WARNING: Steamless.CLI.exe not found in tools/\n", "warn"))
+                except Exception as e:
+                    self.root.after(0, lambda e=e: self.log(f"  DRM check error: {e}\n", "warn"))
 
             # === Step 2: Find steam_api DLL in game directory ===
             self.root.after(0, lambda: (
@@ -1867,20 +1952,35 @@ class PatchBuilderApp:
             ))
 
             # OnlineFix.ini
-            unlock = "true" if self.unlock_dlc.get() else "false"
+            workshop = "1" if self.up_enable_workshop.get() else "0"
+            achievements = "1" if self.up_achievements.get() else "0"
+            emulate_ticket = "1" if self.up_emulate_ticket.get() else "0"
+            disable_md = "1" if self.up_disable_manual_dispatch.get() else "0"
+            unlock_dlc = "1" if self.up_unlock_dlc.get() else "0"
             ini = (
                 f"[Main]\n"
                 f"RealAppId={real_appid}\n"
                 f"FakeAppId={fake_appid}\n"
                 f"Language=english\n"
-                f"AchievementPopups=1\n"
+                f"AchievementPopups={achievements}\n"
                 f"\n"
                 f"[Misc]\n"
                 f"Debug=1\n"
-                f"DisableManualDispatch=0\n"
+                f"DisableManualDispatch={disable_md}\n"
+                f"WorkshopSupport={workshop}\n"
+                f"EmulateTicket={emulate_ticket}\n"
+                f"UnlockDLC={unlock_dlc}\n"
             )
             (deploy_dir / "OnlineFix.ini").write_text(ini, encoding="ascii")
-            self.root.after(0, lambda: self.log(f"  OnlineFix.ini written\n", "ok"))
+            opts = []
+            if workshop == "1":
+                opts.append("Workshop")
+            if achievements == "1":
+                opts.append("Achievements")
+            if unlock_dlc == "1":
+                opts.append("DLC")
+            opts_str = f" ({', '.join(opts)})" if opts else ""
+            self.root.after(0, lambda o=opts_str: self.log(f"  OnlineFix.ini written{o}\n", "ok"))
 
             # steam_appid.txt (FakeAppId for dev mode)
             (deploy_dir / "steam_appid.txt").write_text(fake_appid, encoding="ascii")
@@ -1890,12 +1990,65 @@ class PatchBuilderApp:
             self.root.after(0, lambda fid=fake_appid: self.log(
                 f"  steam_appid.txt = {fid}\n", "ok"))
 
+            # === Optional: Add to Steam Library ===
+            if self.up_add_to_library.get() and real_appid:
+                self.root.after(0, lambda: self.log("\n[+] Adding to Steam Library...\n", "info"))
+                try:
+                    from build_custom_emu import setup_steam_library
+                    lib_result = setup_steam_library(
+                        str(game_dir), app_id=real_appid,
+                        deploy_dll=False, create_junction=True, setup_workshop=True,
+                        dry_run=False
+                    )
+                    for step in lib_result.get("steps", []):
+                        self.root.after(0, lambda s=step: self.log(f"  {s}\n", "ok"))
+                    for err in lib_result.get("errors", []):
+                        self.root.after(0, lambda e=err: self.log(f"  ERROR: {e}\n", "err"))
+                    if lib_result.get("success") or not lib_result.get("errors"):
+                        self.root.after(0, lambda: self.log(
+                            "  Restart Steam to see the game in your library.\n", "info"))
+                except ImportError:
+                    self.root.after(0, lambda: self.log(
+                        "  WARNING: build_custom_emu.py not found, skipping library setup.\n", "warn"))
+                except Exception as e:
+                    self.root.after(0, lambda e=e: self.log(
+                        f"  Library setup error: {e}\n", "err"))
+
+            # === Auto-update protection for internal (Steam folder) installs ===
+            game_path_lower = str(game_dir).lower()
+            if "steamapps" in game_path_lower and "common" in game_path_lower:
+                try:
+                    steamapps_dir = game_dir
+                    while steamapps_dir.name.lower() != "common" and steamapps_dir != steamapps_dir.parent:
+                        steamapps_dir = steamapps_dir.parent
+                    steamapps_dir = steamapps_dir.parent  # go up from "common" to "steamapps"
+                    if real_appid:
+                        manifest = steamapps_dir / f"appmanifest_{real_appid}.acf"
+                        if manifest.exists():
+                            content = manifest.read_text(encoding="utf-8", errors="replace")
+                            if '"AutoUpdateBehavior"\t\t"0"' in content:
+                                content = content.replace('"AutoUpdateBehavior"\t\t"0"', '"AutoUpdateBehavior"\t\t"2"')
+                                manifest.write_text(content, encoding="utf-8")
+                                self.root.after(0, lambda: self.log(
+                                    "  Auto-updates disabled in Steam manifest (prevents Steam from overwriting patch)\n", "ok"))
+                            elif '"AutoUpdateBehavior"\t\t"2"' in content:
+                                self.root.after(0, lambda: self.log(
+                                    "  Auto-updates already disabled\n", "ok"))
+                except Exception as e:
+                    self.root.after(0, lambda e=e: self.log(f"  Manifest update warning: {e}\n", "warn"))
+
             # Done!
-            self.root.after(0, lambda: (
+            extra_notes = []
+            if self.up_add_to_library.get():
+                extra_notes.append("Library")
+            if self.up_enable_workshop.get():
+                extra_notes.append("Workshop")
+            done_note = f" + {', '.join(extra_notes)}" if extra_notes else ""
+            self.root.after(0, lambda dn=done_note: (
                 self.progress.configure(value=4),
                 self.set_status("Patch complete!", "#a6e3a1"),
                 self.log(f"\n{'=' * 60}\n", "dim"),
-                self.log("Patch complete! Launch the game.\n", "ok"),
+                self.log(f"Patch complete{dn}! Launch the game.\n", "ok"),
                 self.log(f"  Proxy:  {steamapi} ({proxy_size:,} bytes)\n", "dim"),
                 self.log(f"  Valve:  {valve_name}\n", "dim"),
                 self.log(f"  Config: OnlineFix.ini (AppID {real_appid} -> {fake_appid})\n", "dim"),
@@ -3551,6 +3704,28 @@ class PatchBuilderApp:
                     self.root.after(0, lambda d=desc: self.log(f"  MISSING: {d}\n", "err"))
                     all_ok = False
             self.root.after(0, lambda: self.progress.configure(value=4))
+
+            # === Optional: Add to Steam Library ===
+            if self.up_add_to_library.get() and real_appid:
+                self.root.after(0, lambda: self.log("\n[+] Adding to Steam Library...\n", "info"))
+                try:
+                    sys.path.insert(0, str(SCRIPT_DIR))
+                    from build_custom_emu import setup_steam_library
+                    lib_result = setup_steam_library(
+                        str(gd), app_id=str(real_appid),
+                        deploy_dll=False, create_junction=True, setup_workshop=True,
+                        dry_run=False
+                    )
+                    for step in lib_result.get("steps", []):
+                        self.root.after(0, lambda s=step: self.log(f"  {s}\n", "ok"))
+                    for err in lib_result.get("errors", []):
+                        self.root.after(0, lambda e=err: self.log(f"  ERROR: {e}\n", "err"))
+                    if not lib_result.get("errors"):
+                        self.root.after(0, lambda: self.log(
+                            "  Restart Steam to see the game in your library.\n", "info"))
+                except Exception as e:
+                    self.root.after(0, lambda e=e: self.log(
+                        f"  Library setup error: {e}\n", "err"))
 
             if all_ok:
                 self.root.after(0, lambda: (

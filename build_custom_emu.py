@@ -735,8 +735,23 @@ __declspec(dllexport) int __cdecl SteamGameServer_Init(UINT32 unIP, UINT16 usSte
 __declspec(dllexport) int __cdecl SteamInternal_GameServer_Init_V2(UINT32 unIP, UINT16 usGamePort, UINT16 usQueryPort, int eServerMode, const char* pchVersionString) {{
     pfn_gs_init_v2_t fn = (pfn_gs_init_v2_t)GetProcAddress(g_valve_dll, "SteamInternal_GameServer_Init_V2");
     if (fn) {{
+        // Try with Spacewar first
         int ret = fn(unIP, usGamePort, usQueryPort, eServerMode, pchVersionString);
-        emu_log("SteamInternal_GameServer_Init_V2 -> %d (forwarded)", ret);
+        emu_log("SteamInternal_GameServer_Init_V2(AppId=%s) -> %d", getenv("SteamAppId"), ret);
+        if (ret != 0 && g_real_app_id != 0) {{
+            // Spacewar failed, try with RealAppId
+            char old_id[32];
+            snprintf(old_id, 32, "%u", g_app_id);
+            char real_id[32];
+            snprintf(real_id, 32, "%u", g_real_app_id);
+            SetEnvironmentVariableA("SteamAppId", real_id);
+            SetEnvironmentVariableA("SteamGameId", real_id);
+            ret = fn(unIP, usGamePort, usQueryPort, eServerMode, pchVersionString);
+            emu_log("SteamInternal_GameServer_Init_V2(AppId=%u retry) -> %d", g_real_app_id, ret);
+            // Restore Spacewar for client
+            SetEnvironmentVariableA("SteamAppId", old_id);
+            SetEnvironmentVariableA("SteamGameId", old_id);
+        }}
         return ret;
     }}
     emu_log("SteamInternal_GameServer_Init_V2 -> 1 (stub)");
@@ -1024,23 +1039,158 @@ __declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_DownloadItem(void* self, UI
     return fn ? fn(self, publishedFileId, bHighPriority) : 0;
 }}
 
+// Workshop install path resolution
+static char g_workshop_base[512] = {{0}};
+static int g_workshop_base_found = 0;
+
+static const char* find_workshop_base(void) {{
+    if (g_workshop_base_found) return g_workshop_base;
+    g_workshop_base_found = 1;
+
+    // Get exe directory to build absolute path without resolving junctions
+    char exe_dir[512] = {{0}};
+    GetModuleFileNameA(NULL, exe_dir, 512);
+    char* last_sep = strrchr(exe_dir, '\\\\');
+    if (last_sep) *last_sep = 0;
+
+    // Build steamapps path from exe dir (exe is in steamapps/common/GameName/)
+    // Go up to steamapps level and append workshop/content/appid
+    char steamapps_dir[512] = {{0}};
+    strncpy(steamapps_dir, exe_dir, 512);
+    // Strip /common/GameName to get steamapps dir
+    char* common_sep = NULL;
+    // Find "common" or "Common" in path
+    char* p_search = steamapps_dir;
+    while (*p_search) {{
+        if ((_strnicmp(p_search, "\\\\common\\\\", 8) == 0) || (_strnicmp(p_search, "\\\\Common\\\\", 8) == 0)) {{
+            common_sep = p_search;
+        }}
+        p_search++;
+    }}
+    if (common_sep) {{
+        *common_sep = 0; // truncate at \common
+        char test[600];
+        snprintf(test, 600, "%s\\\\workshop\\\\content\\\\%u", steamapps_dir, g_real_app_id);
+        DWORD attr = GetFileAttributesA(test);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {{
+            strncpy(g_workshop_base, test, 512);
+            emu_log("Workshop base (steamapps): %s", g_workshop_base);
+            return g_workshop_base;
+        }}
+    }}
+
+    // Fallback: Steam install dir
+    char steam_path[512];
+    snprintf(steam_path, 512, "C:\\\\Program Files (x86)\\\\Steam\\\\steamapps\\\\workshop\\\\content\\\\%u", g_real_app_id);
+    DWORD attr = GetFileAttributesA(steam_path);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {{
+        strncpy(g_workshop_base, steam_path, 512);
+        emu_log("Workshop base (steam): %s", g_workshop_base);
+        return g_workshop_base;
+    }}
+
+    g_workshop_base[0] = 0;
+    return g_workshop_base;
+}}
+
 __declspec(dllexport) int __cdecl SteamAPI_ISteamUGC_GetItemInstallInfo(void* self, UINT64 publishedFileId, UINT64* pSizeOnDisk, char* pchFolder, UINT32 cchFolderSize, UINT32* pTimeStamp) {{
-    emu_log("UGC_GetItemInstallInfo(fileId=%llu)", publishedFileId);
+    if (g_workshop_support) {{
+        const char* base = find_workshop_base();
+        if (base[0]) {{
+            char path[600];
+            snprintf(path, 600, "%s\\\\%llu", base, publishedFileId);
+            DWORD attr = GetFileAttributesA(path);
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {{
+                if (pchFolder) strncpy(pchFolder, path, cchFolderSize);
+                if (pSizeOnDisk) *pSizeOnDisk = 1;
+                if (pTimeStamp) *pTimeStamp = 1700000000;
+                emu_log("UGC_GetItemInstallInfo(fileId=%llu) -> 1 path=%s", publishedFileId, path);
+                return 1;
+            }}
+        }}
+    }}
+    emu_log("UGC_GetItemInstallInfo(fileId=%llu) forwarding to valve", publishedFileId);
     typedef int (__cdecl *fn_t)(void*, UINT64, UINT64*, char*, UINT32, UINT32*);
     static fn_t fn = NULL;
     UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_GetItemInstallInfo");
     return fn ? fn(self, publishedFileId, pSizeOnDisk, pchFolder, cchFolderSize, pTimeStamp) : 0;
 }}
 
+// k_EItemStateInstalled = 4, k_EItemStateSubscribed = 1
 __declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUGC_GetItemState(void* self, UINT64 publishedFileId) {{
-    emu_log("UGC_GetItemState(fileId=%llu)", publishedFileId);
+    if (g_workshop_support) {{
+        const char* base = find_workshop_base();
+        if (base[0]) {{
+            char path[600];
+            snprintf(path, 600, "%s\\\\%llu", base, publishedFileId);
+            DWORD attr = GetFileAttributesA(path);
+            if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {{
+                return 5; // subscribed + installed
+            }}
+        }}
+    }}
+    emu_log("UGC_GetItemState(fileId=%llu) forwarding", publishedFileId);
     typedef UINT32 (__cdecl *fn_t)(void*, UINT64);
     static fn_t fn = NULL;
     UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_GetItemState");
     return fn ? fn(self, publishedFileId) : 0;
 }}
 
+// Workshop folder scanning for subscribed items
+// Valve returns 0 items because we run as Spacewar (480).
+// We scan the workshop/content/<RealAppId>/ folder directly.
+static UINT64 g_workshop_items[4096];
+static UINT32 g_workshop_count = 0;
+static int g_workshop_scanned = 0;
+
+static void scan_workshop_folder(void) {{
+    if (g_workshop_scanned) return;
+    g_workshop_scanned = 1;
+    g_workshop_count = 0;
+
+    // Try multiple possible workshop paths
+    char paths[4][512];
+    // Path 1: relative to game exe (cracked game steamapps)
+    snprintf(paths[0], 512, "..\\\\..\\\\workshop\\\\content\\\\%u", g_real_app_id);
+    // Path 2: relative for deeper game dirs (e.g. bin/x64)
+    snprintf(paths[1], 512, "..\\\\..\\\\..\\\\..\\\\workshop\\\\content\\\\%u", g_real_app_id);
+    // Path 3: Steam's main install
+    snprintf(paths[2], 512, "C:\\\\Program Files (x86)\\\\Steam\\\\steamapps\\\\workshop\\\\content\\\\%u", g_real_app_id);
+    // Path 4: three levels up (for games in common/GameName/subfolder)
+    snprintf(paths[3], 512, "..\\\\..\\\\..\\\\workshop\\\\content\\\\%u", g_real_app_id);
+
+    for (int p = 0; p < 4 && g_workshop_count == 0; p++) {{
+        WIN32_FIND_DATAA fd;
+        char search[600];
+        snprintf(search, 600, "%s\\\\*", paths[p]);
+        HANDLE h = FindFirstFileA(search, &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        emu_log("Workshop scan: found folder %s", paths[p]);
+        do {{
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {{
+                if (fd.cFileName[0] == '.') continue;
+                UINT64 id = 0;
+                for (int i = 0; fd.cFileName[i]; i++) {{
+                    if (fd.cFileName[i] >= '0' && fd.cFileName[i] <= '9')
+                        id = id * 10 + (fd.cFileName[i] - '0');
+                    else {{ id = 0; break; }}
+                }}
+                if (id > 0 && g_workshop_count < 4096) {{
+                    g_workshop_items[g_workshop_count++] = id;
+                }}
+            }}
+        }} while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }}
+    emu_log("Workshop scan complete: %u items found", g_workshop_count);
+}}
+
 __declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUGC_GetNumSubscribedItems(void* self) {{
+    if (g_workshop_support) {{
+        scan_workshop_folder();
+        emu_log("UGC_GetNumSubscribedItems() -> %u (folder scan)", g_workshop_count);
+        return g_workshop_count;
+    }}
     typedef UINT32 (__cdecl *fn_t)(void*);
     static fn_t fn = NULL;
     UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_GetNumSubscribedItems");
@@ -1050,12 +1200,323 @@ __declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUGC_GetNumSubscribedItems(vo
 }}
 
 __declspec(dllexport) UINT32 __cdecl SteamAPI_ISteamUGC_GetSubscribedItems(void* self, UINT64* pvecPublishedFileID, UINT32 cMaxEntries) {{
+    if (g_workshop_support) {{
+        scan_workshop_folder();
+        UINT32 to_copy = g_workshop_count < cMaxEntries ? g_workshop_count : cMaxEntries;
+        for (UINT32 i = 0; i < to_copy; i++)
+            pvecPublishedFileID[i] = g_workshop_items[i];
+        emu_log("UGC_GetSubscribedItems(max=%u) -> %u items (folder scan)", cMaxEntries, to_copy);
+        return to_copy;
+    }}
     typedef UINT32 (__cdecl *fn_t)(void*, UINT64*, UINT32);
     static fn_t fn = NULL;
     UGC_RESOLVE(fn, fn_t, "SteamAPI_ISteamUGC_GetSubscribedItems");
     UINT32 count = fn ? fn(self, pvecPublishedFileID, cMaxEntries) : 0;
     emu_log("UGC_GetSubscribedItems(max=%u) -> %u items", cMaxEntries, count);
     return count;
+}}
+
+// ==================== ISteamUGC Vtable Hook ====================
+// PZ (and other Java/C++ games) call ISteamUGC methods via vtable, not flat API.
+// We intercept SteamAPI_SteamUGC_v021 to patch the vtable at runtime.
+
+// Our replacement vtable functions (thiscall on MSVC x64 = first arg is this)
+static void* g_real_ugc = NULL;
+static void** g_real_vtable = NULL;
+static void* g_patched_vtable[128] = {{0}};
+static int g_vtable_patched = 0;
+
+// Original function pointers (saved before patching)
+typedef UINT32 (__fastcall *vtGetNumSubscribed_t)(void* self);
+typedef UINT32 (__fastcall *vtGetSubscribed_t)(void* self, UINT64* ids, UINT32 max);
+typedef UINT32 (__fastcall *vtGetItemState_t)(void* self, UINT64 id);
+typedef int    (__fastcall *vtGetItemInstallInfo_t)(void* self, UINT64 id, UINT64* size, char* folder, UINT32 folderSize, UINT32* ts);
+
+static vtGetNumSubscribed_t    g_orig_GetNumSubscribed = NULL;
+static vtGetSubscribed_t       g_orig_GetSubscribed = NULL;
+static vtGetItemState_t        g_orig_GetItemState = NULL;
+static vtGetItemInstallInfo_t  g_orig_GetItemInstallInfo = NULL;
+
+static UINT32 __fastcall hook_GetNumSubscribedItems(void* self) {{
+    scan_workshop_folder();
+    if (g_workshop_count > 0) {{
+        emu_log("VT_GetNumSubscribedItems() -> %u (folder scan)", g_workshop_count);
+        return g_workshop_count;
+    }}
+    return g_orig_GetNumSubscribed ? g_orig_GetNumSubscribed(self) : 0;
+}}
+
+static UINT32 __fastcall hook_GetSubscribedItems(void* self, UINT64* ids, UINT32 max) {{
+    scan_workshop_folder();
+    if (g_workshop_count > 0) {{
+        UINT32 to_copy = g_workshop_count < max ? g_workshop_count : max;
+        for (UINT32 i = 0; i < to_copy; i++) ids[i] = g_workshop_items[i];
+        emu_log("VT_GetSubscribedItems(max=%u) -> %u (folder scan)", max, to_copy);
+        return to_copy;
+    }}
+    return g_orig_GetSubscribed ? g_orig_GetSubscribed(self, ids, max) : 0;
+}}
+
+static UINT32 __fastcall hook_GetItemState(void* self, UINT64 id) {{
+    const char* base = find_workshop_base();
+    if (base[0]) {{
+        char path[600];
+        snprintf(path, 600, "%s\\\\%llu", base, id);
+        DWORD attr = GetFileAttributesA(path);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+            return 5; // subscribed + installed
+    }}
+    return g_orig_GetItemState ? g_orig_GetItemState(self, id) : 0;
+}}
+
+static int __fastcall hook_GetItemInstallInfo(void* self, UINT64 id, UINT64* size, char* folder, UINT32 folderSize, UINT32* ts) {{
+    const char* base = find_workshop_base();
+    if (base[0]) {{
+        char path[600];
+        snprintf(path, 600, "%s\\\\%llu", base, id);
+        DWORD attr = GetFileAttributesA(path);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {{
+            if (folder) strncpy(folder, path, folderSize);
+            if (size) *size = 1;
+            if (ts) *ts = 1700000000;
+            emu_log("VT_GetItemInstallInfo(%llu) -> %s", id, path);
+            return 1;
+        }}
+    }}
+    return g_orig_GetItemInstallInfo ? g_orig_GetItemInstallInfo(self, id, size, folder, folderSize, ts) : 0;
+}}
+
+static void patch_ugc_vtable(void* ugc_iface) {{
+    if (!ugc_iface || g_vtable_patched || !g_workshop_support) return;
+    g_vtable_patched = 1;
+    g_real_ugc = ugc_iface;
+
+    // Read vtable pointer (first pointer in object)
+    g_real_vtable = *(void***)ugc_iface;
+    if (!g_real_vtable) return;
+
+    // Get valve flat-API function addresses to find vtable indices
+    void* fn_getnum = (void*)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_GetNumSubscribedItems");
+    void* fn_getsub = (void*)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_GetSubscribedItems");
+    void* fn_state  = (void*)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_GetItemState");
+    void* fn_info   = (void*)GetProcAddress(g_valve_dll, "SteamAPI_ISteamUGC_GetItemInstallInfo");
+
+    // Copy vtable and find our targets
+    // Flat API wrappers typically: mov rcx, [global_ptr]; jmp [vtable+offset]
+    // We scan the first few bytes of each flat wrapper to extract the vtable offset
+    // Alternatively, scan vtable entries looking for functions that match
+
+    // Copy the vtable (up to 128 entries)
+    for (int i = 0; i < 128; i++) {{
+        g_patched_vtable[i] = g_real_vtable[i];
+    }}
+
+    // Find indices by scanning flat API wrappers for vtable offsets
+    // Flat API pattern: the wrapper calls the vtable function at a specific offset
+    // We match by comparing: for each vtable entry, check if the flat wrapper
+    // references it. Simpler: scan vtable for entries and match by reading
+    // the flat API wrapper code to find the offset.
+
+    // Approach: read the flat API wrapper's machine code to find vtable offset
+    // Pattern: mov rax, [rcx]  (48 8B 01) then call [rax+OFFSET]
+    // or:      mov rax, [rcx]  then jmp [rax+OFFSET]
+    int idx_getnum = -1, idx_getsub = -1, idx_state = -1, idx_info = -1;
+
+    for (int target = 0; target < 4; target++) {{
+        void* fn = NULL;
+        switch(target) {{
+            case 0: fn = fn_getnum; break;
+            case 1: fn = fn_getsub; break;
+            case 2: fn = fn_state; break;
+            case 3: fn = fn_info; break;
+        }}
+        if (!fn) continue;
+
+        unsigned char* code = (unsigned char*)fn;
+        // Scan first 32 bytes for vtable offset patterns
+        for (int i = 0; i < 28; i++) {{
+            // Pattern: FF 60 XX = jmp [rax+byte_offset]
+            if (code[i] == 0xFF && code[i+1] == 0x60) {{
+                int offset = code[i+2];
+                int idx = offset / 8;
+                switch(target) {{
+                    case 0: idx_getnum = idx; break;
+                    case 1: idx_getsub = idx; break;
+                    case 2: idx_state = idx; break;
+                    case 3: idx_info = idx; break;
+                }}
+                break;
+            }}
+            // Pattern: FF A0 XX XX XX XX = jmp [rax+dword_offset]
+            if (code[i] == 0xFF && code[i+1] == 0xA0) {{
+                int offset = *(int*)(code + i + 2);
+                int idx = offset / 8;
+                switch(target) {{
+                    case 0: idx_getnum = idx; break;
+                    case 1: idx_getsub = idx; break;
+                    case 2: idx_state = idx; break;
+                    case 3: idx_info = idx; break;
+                }}
+                break;
+            }}
+            // Pattern: 48 FF 60 XX = rex.w jmp [rax+byte_offset]
+            if (code[i] == 0x48 && code[i+1] == 0xFF && code[i+2] == 0x60) {{
+                int offset = code[i+3];
+                int idx = offset / 8;
+                switch(target) {{
+                    case 0: idx_getnum = idx; break;
+                    case 1: idx_getsub = idx; break;
+                    case 2: idx_state = idx; break;
+                    case 3: idx_info = idx; break;
+                }}
+                break;
+            }}
+            // Pattern: 48 FF A0 XX XX XX XX = rex.w jmp [rax+dword_offset]
+            if (code[i] == 0x48 && code[i+1] == 0xFF && code[i+2] == 0xA0) {{
+                int offset = *(int*)(code + i + 3);
+                int idx = offset / 8;
+                switch(target) {{
+                    case 0: idx_getnum = idx; break;
+                    case 1: idx_getsub = idx; break;
+                    case 2: idx_state = idx; break;
+                    case 3: idx_info = idx; break;
+                }}
+                break;
+            }}
+            // Pattern: 4C 8B 90 XX XX XX XX = mov r10,[rax+dword_offset] (then jmp r10)
+            if (code[i] == 0x4C && code[i+1] == 0x8B && (code[i+2] & 0xC7) == 0x80) {{
+                int offset = *(int*)(code + i + 3);
+                int idx = offset / 8;
+                switch(target) {{
+                    case 0: idx_getnum = idx; break;
+                    case 1: idx_getsub = idx; break;
+                    case 2: idx_state = idx; break;
+                    case 3: idx_info = idx; break;
+                }}
+                break;
+            }}
+            // Pattern: 4C 8B 50 XX = mov r10,[rax+byte_offset] (then jmp r10)
+            if (code[i] == 0x4C && code[i+1] == 0x8B && (code[i+2] & 0xC7) == 0x40) {{
+                int offset = code[i+3];
+                int idx = offset / 8;
+                switch(target) {{
+                    case 0: idx_getnum = idx; break;
+                    case 1: idx_getsub = idx; break;
+                    case 2: idx_state = idx; break;
+                    case 3: idx_info = idx; break;
+                }}
+                break;
+            }}
+        }}
+    }}
+
+    emu_log("UGC vtable indices: GetNumSubscribed=%d GetSubscribed=%d GetItemState=%d GetItemInstallInfo=%d",
+            idx_getnum, idx_getsub, idx_state, idx_info);
+
+    // Known VERSION016 index sets across SDK versions:
+    // Old SDK (1.57): 67,68,69,70   New SDK (1.59+): 74,75,76,77
+    // Patch the detected set AND any alternative known sets to handle
+    // valve DLL / game SDK version mismatches
+    static const int known_sets[][4] = {{
+        {{67, 68, 69, 70}},
+        {{74, 75, 76, 77}},
+    }};
+    int num_sets = sizeof(known_sets) / sizeof(known_sets[0]);
+    int hooks_installed = 0;
+
+    // First, patch the detected indices (if valid)
+    if (idx_getnum >= 0) {{
+        g_orig_GetNumSubscribed = (vtGetNumSubscribed_t)g_patched_vtable[idx_getnum];
+        g_patched_vtable[idx_getnum] = (void*)hook_GetNumSubscribedItems;
+        hooks_installed++;
+    }}
+    if (idx_getsub >= 0) {{
+        g_orig_GetSubscribed = (vtGetSubscribed_t)g_patched_vtable[idx_getsub];
+        g_patched_vtable[idx_getsub] = (void*)hook_GetSubscribedItems;
+        hooks_installed++;
+    }}
+    if (idx_state >= 0) {{
+        g_orig_GetItemState = (vtGetItemState_t)g_patched_vtable[idx_state];
+        g_patched_vtable[idx_state] = (void*)hook_GetItemState;
+        hooks_installed++;
+    }}
+    if (idx_info >= 0) {{
+        g_orig_GetItemInstallInfo = (vtGetItemInstallInfo_t)g_patched_vtable[idx_info];
+        g_patched_vtable[idx_info] = (void*)hook_GetItemInstallInfo;
+        hooks_installed++;
+    }}
+
+    // Also patch alternative known index sets (handles DLL/game SDK mismatch)
+    for (int s = 0; s < num_sets; s++) {{
+        int alt_gn = known_sets[s][0], alt_gs = known_sets[s][1];
+        int alt_st = known_sets[s][2], alt_in = known_sets[s][3];
+        // Skip if this is the same set we already patched
+        if (alt_gn == idx_getnum) continue;
+        // Only patch if entries look like valid function pointers (non-null, in DLL range)
+        if (g_patched_vtable[alt_gn] && g_patched_vtable[alt_gn] != (void*)hook_GetNumSubscribedItems) {{
+            if (!g_orig_GetNumSubscribed)
+                g_orig_GetNumSubscribed = (vtGetNumSubscribed_t)g_patched_vtable[alt_gn];
+            g_patched_vtable[alt_gn] = (void*)hook_GetNumSubscribedItems;
+            g_patched_vtable[alt_gs] = (void*)hook_GetSubscribedItems;
+            g_patched_vtable[alt_st] = (void*)hook_GetItemState;
+            g_patched_vtable[alt_in] = (void*)hook_GetItemInstallInfo;
+            emu_log("UGC vtable also patched alt indices: %d,%d,%d,%d", alt_gn, alt_gs, alt_st, alt_in);
+            hooks_installed += 4;
+        }}
+    }}
+
+    // Patch the object to use our vtable
+    DWORD old;
+    VirtualProtect(ugc_iface, 8, PAGE_READWRITE, &old);
+    *(void***)ugc_iface = g_patched_vtable;
+    VirtualProtect(ugc_iface, 8, old, &old);
+
+    emu_log("UGC vtable patched successfully (%d hooks installed)",
+            (idx_getnum>=0)+(idx_getsub>=0)+(idx_state>=0)+(idx_info>=0));
+}}
+
+__declspec(dllexport) void* __cdecl SteamAPI_SteamUGC_v021(void) {{
+    typedef void* (__cdecl *fn_t)(void);
+    static fn_t fn = NULL;
+    if (!fn) fn = (fn_t)GetProcAddress(g_valve_dll, "SteamAPI_SteamUGC_v021");
+    void* iface = fn ? fn() : NULL;
+    if (iface && g_workshop_support && !g_vtable_patched) {{
+        emu_log("SteamAPI_SteamUGC_v021() -> %p, patching vtable...", iface);
+        patch_ugc_vtable(iface);
+    }}
+    return iface;
+}}
+
+// Intercept SteamInternal_FindOrCreateUserInterface — this is how Java/JNI games get ISteamUGC
+__declspec(dllexport) void* __cdecl SteamInternal_FindOrCreateUserInterface(int hSteamUser, const char* pszVersion) {{
+    typedef void* (__cdecl *fn_t)(int, const char*);
+    static fn_t fn = NULL;
+    if (!fn) fn = (fn_t)GetProcAddress(g_valve_dll, "SteamInternal_FindOrCreateUserInterface");
+    void* iface = fn ? fn(hSteamUser, pszVersion) : NULL;
+    emu_log("SteamInternal_FindOrCreateUserInterface(user=%d, ver=%s) -> %p", hSteamUser, pszVersion ? pszVersion : "null", iface);
+    // Patch UGC vtable when the UGC interface is requested
+    if (iface && g_workshop_support && !g_vtable_patched && pszVersion) {{
+        if (strstr(pszVersion, "STEAMUGC")) {{
+            emu_log("UGC interface detected via FindOrCreateUserInterface, patching vtable...");
+            patch_ugc_vtable(iface);
+        }}
+    }}
+    return iface;
+}}
+
+// Also intercept SteamInternal_CreateInterface
+__declspec(dllexport) void* __cdecl SteamInternal_CreateInterface(const char* pszVersion) {{
+    typedef void* (__cdecl *fn_t)(const char*);
+    static fn_t fn = NULL;
+    if (!fn) fn = (fn_t)GetProcAddress(g_valve_dll, "SteamInternal_CreateInterface");
+    void* iface = fn ? fn(pszVersion) : NULL;
+    if (iface && g_workshop_support && !g_vtable_patched && pszVersion) {{
+        if (strstr(pszVersion, "STEAMUGC")) {{
+            emu_log("UGC interface via CreateInterface(%s), patching vtable...", pszVersion);
+            patch_ugc_vtable(iface);
+        }}
+    }}
+    return iface;
 }}
 
 // --- ISteamRemoteStorage legacy workshop (AppID not in params, logging only) ---
@@ -1319,7 +1780,7 @@ def generate_def_and_thunks(arch, our_exports):
     c_table = f"""
 // ==================== Valve Thunk Table ====================
 // {len(forwarded_exports)} forwarded exports resolved at runtime via GetProcAddress
-#define VALVE_THUNK_COUNT {len(forwarded_exports)}
+#define VALVE_THUNK_COUNT {max(1, len(forwarded_exports))}
 {"UINT64" if is_x64 else "UINT32"} g_valve_procs[VALVE_THUNK_COUNT] = {{0}};
 
 static const char* g_valve_names[VALVE_THUNK_COUNT] = {{
@@ -1636,6 +2097,455 @@ def generate_manifest(app_id, app_name, install_dir, steamapps_path=None):
     return True
 
 
+def get_steam_path():
+    """Get Steam install path from registry."""
+    import winreg
+    for reg_path in [r"SOFTWARE\WOW6432Node\Valve\Steam", r"SOFTWARE\Valve\Steam"]:
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, reg_path)
+            steam_path = winreg.QueryValueEx(key, "InstallPath")[0]
+            winreg.CloseKey(key)
+            return steam_path
+        except Exception:
+            continue
+    return None
+
+
+def parse_lua_manifest(lua_zip_path):
+    """Parse a lua manifest zip to extract build ID and game name."""
+    import zipfile, re
+    with zipfile.ZipFile(lua_zip_path) as z:
+        lua_files = [f for f in z.namelist() if f.endswith('.lua')]
+        if not lua_files:
+            return None
+        with z.open(lua_files[0]) as f:
+            content = f.read().decode('utf-8', errors='replace')
+    build_match = re.search(r'Build:\s*(\d+)', content)
+    name_match = re.search(r'^-- (.+?)$', content, re.MULTILINE)
+    if name_match:
+        name = name_match.group(1).strip()
+        if name.endswith("'s Lua and Manifest Created by Hubcap Manifest"):
+            name_match = re.search(r'^-- (.+?)$', content.split('\n', 1)[1], re.MULTILINE)
+    name_line2 = re.search(r'^-- ([A-Z][\w\s:&\'-]+)$', content.split('\n', 2)[1] if '\n' in content else '', re.MULTILINE)
+    game_name = name_line2.group(1).strip() if name_line2 else "Unknown"
+    build_id = build_match.group(1) if build_match else "0"
+    return {"name": game_name, "build_id": build_id}
+
+
+def scan_game_info(game_dir):
+    """Scan a game directory to find AppID, steam_api DLL, and architecture."""
+    ini_files = []
+    for root, dirs, files in os.walk(game_dir):
+        depth = root.replace(game_dir, '').count(os.sep)
+        if depth > 4:
+            dirs.clear()
+            continue
+        for f in files:
+            if f.lower() == 'onlinefix.ini':
+                ini_files.append(os.path.join(root, f))
+            elif f.lower() == 'steam_appid.txt':
+                ini_files.append(os.path.join(root, f))
+
+    app_id = None
+    ini_path = None
+    game_subdir = None
+
+    for ini in ini_files:
+        if ini.lower().endswith('onlinefix.ini'):
+            ini_path = ini
+            game_subdir = os.path.dirname(ini)
+            try:
+                with open(ini, 'r') as f:
+                    for line in f:
+                        if 'RealAppId' in line and '=' in line:
+                            app_id = line.split('=')[1].strip().strip('\r\n')
+                            break
+            except Exception:
+                pass
+            if app_id:
+                break
+
+    if not app_id:
+        for ini in ini_files:
+            if ini.lower().endswith('steam_appid.txt'):
+                try:
+                    with open(ini, 'r') as f:
+                        app_id = f.read().strip()
+                except Exception:
+                    pass
+                if app_id:
+                    break
+
+    if not game_subdir:
+        game_subdir = game_dir
+
+    steam_dll = None
+    arch = "x64"
+    for name in ['steam_api64.dll', 'steam_api.dll']:
+        path = os.path.join(game_subdir, name)
+        if os.path.exists(path):
+            steam_dll = path
+            arch = "x64" if "64" in name else "x86"
+            break
+
+    return {
+        "app_id": app_id,
+        "game_subdir": game_subdir,
+        "steam_dll": steam_dll,
+        "arch": arch,
+        "ini_path": ini_path
+    }
+
+
+def setup_steam_library(game_dir, app_id=None, lua_manifests_dir=None, steam_id="76561198585867570",
+                        create_junction=True, deploy_dll=True, setup_workshop=True, dry_run=False):
+    """Set up a game for Steam library integration, workshop, and online play.
+
+    Steps:
+    1. Create fake appmanifest with build ID from lua manifest
+    2. Create junction between cracked game dir and Steam library path
+    3. Deploy proxy DLL (rename original, copy proxy + OnlineFix.ini)
+    4. Create workshop content junction
+
+    Returns dict with status and details.
+    """
+    result = {"game_dir": game_dir, "steps": [], "errors": [], "success": False}
+    game_name_folder = os.path.basename(game_dir.rstrip('/\\'))
+
+    steam_path = get_steam_path()
+    if not steam_path:
+        result["errors"].append("Cannot find Steam install path")
+        return result
+    steamapps = os.path.join(steam_path, "steamapps")
+
+    info = scan_game_info(game_dir)
+    if not app_id:
+        app_id = info.get("app_id")
+    if not app_id:
+        result["errors"].append(f"No AppID found for {game_name_folder}")
+        return result
+
+    app_id = str(app_id)
+    game_subdir = info["game_subdir"]
+
+    # --- Step 1: Parse lua manifest for build ID and game name ---
+    build_id = "0"
+    game_display_name = game_name_folder.replace('_', ' ').title()
+
+    if not lua_manifests_dir:
+        lua_manifests_dir = os.path.expanduser(r"~\Downloads\lua-manifests")
+
+    lua_zip = os.path.join(lua_manifests_dir, f"{app_id}.zip")
+    if os.path.exists(lua_zip):
+        parsed = parse_lua_manifest(lua_zip)
+        if parsed:
+            build_id = parsed["build_id"]
+            game_display_name = parsed["name"]
+            result["steps"].append(f"Parsed manifest: {game_display_name} (build {build_id})")
+    else:
+        result["steps"].append(f"No lua manifest for AppID {app_id}, using build_id=0")
+
+    # --- Step 2: Create appmanifest ---
+    install_dir_name = game_display_name.replace(':', '').replace('?', '').replace('"', '')
+    manifest_path = os.path.join(steamapps, f"appmanifest_{app_id}.acf")
+
+    if os.path.exists(manifest_path):
+        result["steps"].append(f"Manifest already exists: {manifest_path}")
+    else:
+        import time
+        manifest_content = f'''"AppState"
+{{
+\t"appid"\t\t"{app_id}"
+\t"Universe"\t\t"1"
+\t"name"\t\t"{game_display_name}"
+\t"StateFlags"\t\t"4"
+\t"installdir"\t\t"{install_dir_name}"
+\t"LastUpdated"\t\t"{int(time.time())}"
+\t"SizeOnDisk"\t\t"0"
+\t"buildid"\t\t"{build_id}"
+\t"LastOwner"\t\t"{steam_id}"
+\t"UpdateResult"\t\t"0"
+\t"BytesToDownload"\t\t"0"
+\t"BytesDownloaded"\t\t"0"
+\t"AutoUpdateBehavior"\t\t"1"
+\t"AllowOtherDownloadsWhileRunning"\t\t"0"
+}}
+'''
+        if not dry_run:
+            with open(manifest_path, 'w') as f:
+                f.write(manifest_content)
+        result["steps"].append(f"Created manifest: appmanifest_{app_id}.acf (build {build_id})")
+
+    # --- Step 3: Create junction from Steam library to cracked game ---
+    if create_junction:
+        steam_common = os.path.join(steamapps, "common")
+        steam_game_path = os.path.join(steam_common, install_dir_name)
+
+        if os.path.exists(steam_game_path):
+            import ctypes
+            is_junction = ctypes.windll.kernel32.GetFileAttributesW(steam_game_path) & 0x400
+            if is_junction:
+                result["steps"].append(f"Junction already exists: {steam_game_path}")
+            else:
+                result["steps"].append(f"Real folder exists at Steam path: {steam_game_path} (skipping junction)")
+        else:
+            if not dry_run:
+                import subprocess
+                subprocess.run(['cmd', '/c', 'mklink', '/J', steam_game_path, game_subdir],
+                             capture_output=True)
+            result["steps"].append(f"Created junction: {steam_game_path} -> {game_subdir}")
+
+    # --- Step 4: Deploy proxy DLL ---
+    if deploy_dll and info["steam_dll"]:
+        dll_name = os.path.basename(info["steam_dll"])
+        valve_name = dll_name.replace("steam_api", "steam_api_valve") if "64" not in dll_name else dll_name.replace("steam_api64", "steam_api64_valve")
+        valve_path = os.path.join(game_subdir, valve_name)
+
+        if os.path.exists(valve_path):
+            result["steps"].append(f"Valve DLL already backed up: {valve_name}")
+        else:
+            if not dry_run:
+                import shutil
+                shutil.copy2(info["steam_dll"], valve_path)
+            result["steps"].append(f"Backed up original: {dll_name} -> {valve_name}")
+
+        proxy_dll = os.path.join(BUILD_DIR, dll_name)
+        if os.path.exists(proxy_dll):
+            if not dry_run:
+                import shutil
+                shutil.copy2(proxy_dll, info["steam_dll"])
+            result["steps"].append(f"Deployed proxy DLL: {dll_name}")
+        else:
+            result["errors"].append(f"Proxy DLL not found: {proxy_dll} (build first)")
+
+        if info["ini_path"]:
+            result["steps"].append(f"OnlineFix.ini already present")
+        else:
+            ini_dest = os.path.join(game_subdir, "OnlineFix.ini")
+            if not dry_run:
+                with open(ini_dest, 'w') as f:
+                    f.write(f"[Main]\nFakeAppId=480\nRealAppId={app_id}\nEmulateTicket=0\nWorkshopSupport=1\n")
+            result["steps"].append(f"Created OnlineFix.ini (AppID={app_id})")
+
+    # --- Step 5: Workshop junction ---
+    if setup_workshop:
+        workshop_base = os.path.join(steamapps, "workshop", "content", app_id)
+
+        game_workshop = None
+        for check_path in [
+            os.path.join(game_dir, "steamapps", "workshop", "content", app_id),
+            os.path.join(os.path.dirname(game_subdir), "workshop", "content", app_id) if game_subdir != game_dir else None,
+        ]:
+            if check_path and os.path.exists(check_path):
+                game_workshop = check_path
+                break
+
+        if not os.path.exists(workshop_base):
+            if not dry_run:
+                os.makedirs(workshop_base, exist_ok=True)
+            result["steps"].append(f"Created workshop dir: workshop/content/{app_id}")
+
+        if game_workshop and not os.path.exists(os.path.join(game_dir, "steamapps", "workshop", "content", app_id)):
+            pass
+
+        result["steps"].append(f"Workshop path ready: {workshop_base}")
+
+    result["app_id"] = app_id
+    result["game_name"] = game_display_name
+    result["success"] = len(result["errors"]) == 0
+    return result
+
+
+def relocate_from_steam(game_name, dest_base="C:\\Games", dry_run=False):
+    """Move a game from Steam's internal folder to an external folder and create a junction back.
+
+    For luatools users: after downloading via manifest, the game sits inside Steam's folder
+    where Steam actively manages it (auto-updates, file validation, process injection).
+    This function moves it OUT so our patch can work, and creates a junction back so Steam
+    still sees it for overlay/workshop.
+
+    Steps:
+    1. Find game in Steam library folder
+    2. Move game folder to dest_base (e.g. C:\\Games\\Teardown\\steamapps\\common\\Teardown)
+    3. Create NTFS junction from old location to new location
+    4. Set appmanifest AutoUpdateBehavior=2 to prevent Steam from updating through junction
+
+    Returns dict with status and details.
+    """
+    result = {"steps": [], "errors": [], "success": False, "new_path": None}
+
+    steam_path = get_steam_path()
+    if not steam_path:
+        result["errors"].append("Steam installation not found")
+        return result
+
+    steamapps = os.path.join(steam_path, "steamapps")
+    steam_game_path = os.path.join(steamapps, "common", game_name)
+
+    if not os.path.exists(steam_game_path):
+        result["errors"].append(f"Game not found in Steam folder: {steam_game_path}")
+        return result
+
+    import ctypes
+    attrs = ctypes.windll.kernel32.GetFileAttributesW(steam_game_path)
+    if attrs != 0xFFFFFFFF and (attrs & 0x400):
+        result["errors"].append(f"Already a junction (already relocated?): {steam_game_path}")
+        return result
+
+    safe_name = game_name.lower().replace(" ", "_").replace(":", "")
+    dest_game_base = os.path.join(dest_base, safe_name)
+    dest_game_dir = os.path.join(dest_game_base, "steamapps", "common", game_name)
+
+    if not dry_run:
+        os.makedirs(dest_game_dir, exist_ok=True)
+        import subprocess
+        # Use robocopy: /MOVE tries move, falls back to copy+delete
+        r = subprocess.run(
+            ["robocopy", steam_game_path, dest_game_dir, "/E", "/MOVE", "/R:1", "/W:1", "/NP", "/NFL", "/NDL"],
+            capture_output=True, text=True, timeout=600
+        )
+        if r.returncode >= 8:
+            # Move failed — copy only (Steam may hold locks on source)
+            r2 = subprocess.run(
+                ["robocopy", steam_game_path, dest_game_dir, "/E", "/R:1", "/W:1", "/NP", "/NFL", "/NDL"],
+                capture_output=True, text=True, timeout=600
+            )
+            if r2.returncode >= 8:
+                result["errors"].append(f"Copy failed (robocopy exit {r2.returncode})")
+                return result
+            result["steps"].append(f"Copied: {steam_game_path} -> {dest_game_dir}")
+        else:
+            result["steps"].append(f"Moved: {steam_game_path} -> {dest_game_dir}")
+
+        # Remove leftover folder if it still exists (robocopy /MOVE may leave empty dirs)
+        if os.path.exists(steam_game_path) and not os.path.islink(steam_game_path):
+            import ctypes
+            attrs = ctypes.windll.kernel32.GetFileAttributesW(steam_game_path)
+            is_junction = (attrs != 0xFFFFFFFF) and (attrs & 0x400)
+            if not is_junction:
+                import shutil
+                try:
+                    shutil.rmtree(steam_game_path)
+                except PermissionError:
+                    # Steam holds locks, rename it out of the way
+                    backup = steam_game_path + "_old"
+                    try:
+                        os.rename(steam_game_path, backup)
+                        result["steps"].append(f"Renamed locked folder: {steam_game_path} -> {backup}")
+                    except PermissionError:
+                        result["steps"].append("Original folder still locked by Steam (restart Steam to clean up)")
+
+        # Create junction
+        if not os.path.exists(steam_game_path):
+            r = subprocess.run(
+                ["powershell", "-Command",
+                 f'New-Item -ItemType Junction -Path "{steam_game_path}" -Target "{dest_game_dir}" -Force'],
+                capture_output=True, text=True
+            )
+            if r.returncode != 0:
+                result["errors"].append(f"Junction creation failed: {r.stderr.strip()}")
+                return result
+            result["steps"].append(f"Junction: {steam_game_path} -> {dest_game_dir}")
+        else:
+            result["steps"].append("Junction skipped (original folder still exists, restart Steam and re-run)")
+    else:
+        result["steps"].append(f"Moved: {steam_game_path} -> {dest_game_dir}")
+        result["steps"].append(f"Junction: {steam_game_path} -> {dest_game_dir}")
+
+    for acf in os.listdir(steamapps):
+        if acf.startswith("appmanifest_") and acf.endswith(".acf"):
+            acf_path = os.path.join(steamapps, acf)
+            try:
+                with open(acf_path, 'r', encoding='utf-8', errors='ignore') as f:
+                    content = f.read()
+                if f'"installdir"\t\t"{game_name}"' in content or f'"name"\t\t"{game_name}"' in content:
+                    if '"AutoUpdateBehavior"\t\t"0"' in content:
+                        if not dry_run:
+                            new_content = content.replace(
+                                '"AutoUpdateBehavior"\t\t"0"',
+                                '"AutoUpdateBehavior"\t\t"2"'
+                            )
+                            with open(acf_path, 'w', encoding='utf-8') as f:
+                                f.write(new_content)
+                        result["steps"].append(f"Set AutoUpdateBehavior=2 in {acf}")
+                    break
+            except Exception:
+                pass
+
+    result["new_path"] = dest_game_dir
+    result["success"] = len(result["errors"]) == 0
+    return result
+
+
+def setup_all_games(games_dir="C:\\Games", lua_manifests_dir=None, dry_run=False,
+                    skip_working=True):
+    """Set up all games in a directory for Steam library integration.
+
+    Args:
+        games_dir: Directory containing game folders
+        lua_manifests_dir: Path to lua manifest zips
+        dry_run: If True, only report what would be done
+        skip_working: If True, skip games that already have a manifest
+    """
+    results = []
+
+    if not os.path.exists(games_dir):
+        print(f"[!] Games directory not found: {games_dir}")
+        return results
+
+    steam_path = get_steam_path()
+    if not steam_path:
+        print("[!] Cannot find Steam install path")
+        return results
+    steamapps = os.path.join(steam_path, "steamapps")
+
+    game_dirs = sorted([
+        os.path.join(games_dir, d) for d in os.listdir(games_dir)
+        if os.path.isdir(os.path.join(games_dir, d))
+    ])
+
+    print(f"[*] Scanning {len(game_dirs)} games in {games_dir}")
+    if dry_run:
+        print("[*] DRY RUN - no changes will be made")
+    print()
+
+    for game_dir in game_dirs:
+        name = os.path.basename(game_dir)
+        info = scan_game_info(game_dir)
+        app_id = info.get("app_id")
+
+        if not app_id:
+            print(f"  [-] {name}: No AppID found (skipping)")
+            continue
+
+        if skip_working:
+            manifest_path = os.path.join(steamapps, f"appmanifest_{app_id}.acf")
+            if os.path.exists(manifest_path):
+                print(f"  [=] {name}: Already set up (AppID {app_id})")
+                continue
+
+        print(f"  [>] {name}: Setting up (AppID {app_id})...")
+        result = setup_steam_library(
+            game_dir, app_id=app_id, lua_manifests_dir=lua_manifests_dir,
+            dry_run=dry_run
+        )
+        results.append(result)
+
+        for step in result["steps"]:
+            print(f"      {step}")
+        for err in result["errors"]:
+            print(f"      [!] {err}")
+
+        status = "OK" if result["success"] else "ERRORS"
+        print(f"      -> {status}")
+        print()
+
+    ok = sum(1 for r in results if r["success"])
+    fail = sum(1 for r in results if not r["success"])
+    print(f"[*] Done: {ok} succeeded, {fail} failed, {len(game_dirs) - ok - fail} skipped")
+    return results
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Build custom Steam emulator DLL")
@@ -1647,9 +2557,25 @@ if __name__ == "__main__":
                        help="Also build sdkencryptedappticket.dll alongside main DLL")
     parser.add_argument("--all", action="store_true",
                        help="Build both x64 and x86 DLLs plus encrypted ticket DLLs")
+    parser.add_argument("--setup-library", action="store_true",
+                       help="Set up all games in C:\\Games for Steam library + workshop + online")
+    parser.add_argument("--setup-game", metavar="DIR",
+                       help="Set up a single game directory for Steam library integration")
+    parser.add_argument("--games-dir", default="C:\\Games",
+                       help="Directory containing game folders (default: C:\\Games)")
+    parser.add_argument("--dry-run", action="store_true",
+                       help="Show what would be done without making changes")
     args = parser.parse_args()
 
-    if args.manifest:
+    if args.setup_library:
+        setup_all_games(games_dir=args.games_dir, dry_run=args.dry_run)
+    elif args.setup_game:
+        result = setup_steam_library(args.setup_game, dry_run=args.dry_run)
+        for step in result["steps"]:
+            print(f"  {step}")
+        for err in result["errors"]:
+            print(f"  [!] {err}")
+    elif args.manifest:
         generate_manifest(int(args.manifest[0]), args.manifest[1], args.manifest[2])
     elif args.all:
         build("x64", args.debug)
