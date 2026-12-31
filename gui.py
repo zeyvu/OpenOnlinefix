@@ -2010,12 +2010,16 @@ class PatchBuilderApp:
                         manifest = steamapps_dir / f"appmanifest_{real_appid}.acf"
                         if manifest.exists():
                             content = manifest.read_text(encoding="utf-8", errors="replace")
-                            if '"AutoUpdateBehavior"\t\t"0"' in content:
-                                content = content.replace('"AutoUpdateBehavior"\t\t"0"', '"AutoUpdateBehavior"\t\t"2"')
+                            import re as _re
+                            content, n = _re.subn(r'"AutoUpdateBehavior"\s+"[01]"', '"AutoUpdateBehavior"\t\t"2"', content)
+                            if 'ScheduledAutoUpdate' not in content:
+                                content = content.replace('"AutoUpdateBehavior"\t\t"2"',
+                                    '"AutoUpdateBehavior"\t\t"2"\n\t"ScheduledAutoUpdate"\t\t"0"')
+                            if n > 0:
                                 manifest.write_text(content, encoding="utf-8")
                                 self.root.after(0, lambda: self.log(
-                                    "  Auto-updates disabled in Steam manifest (prevents Steam from overwriting patch)\n", "ok"))
-                            elif '"AutoUpdateBehavior"\t\t"2"' in content:
+                                    "  Auto-updates disabled in Steam manifest\n", "ok"))
+                            else:
                                 self.root.after(0, lambda: self.log(
                                     "  Auto-updates already disabled\n", "ok"))
                 except Exception as e:

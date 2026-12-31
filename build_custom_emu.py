@@ -2112,7 +2112,8 @@ def generate_manifest(app_id, app_name, install_dir, steamapps_path=None):
 \t"LastOwner"\t\t"0"
 \t"BytesToDownload"\t\t"0"
 \t"BytesDownloaded"\t\t"0"
-\t"AutoUpdateBehavior"\t\t"1"
+\t"AutoUpdateBehavior"\t\t"2"
+\t"ScheduledAutoUpdate"\t\t"0"
 \t"AllowOtherDownloadsWhileRunning"\t\t"0"
 }}
 '''
