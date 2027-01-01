@@ -1950,9 +1950,33 @@ class App(ctk.CTk):
         finally:
             self.after(0, lambda: self.auto_patch_btn.configure(state="normal"))
 
-    def _do_universal_proxy_patch(self, gd, exe_name, real_appid, fake_appid, arch, info):
-        self.after(0, lambda: self.log("Building universal proxy DLL...", "info"))
+    def _find_proxy_dll(self, arch):
+        """Find the pre-built proxy DLL — bundled in .exe or in build/custom_emu_build/."""
+        s = "64" if arch == "x64" else ""
+        steamapi = f"steam_api{s}.dll"
+        search_dirs = []
+        if getattr(sys, 'frozen', False):
+            search_dirs.append(Path(sys._MEIPASS) / "proxy_dlls")
+        search_dirs.append(SCRIPT_DIR / "build" / "custom_emu_build")
+        search_dirs.append(BUILD_DIR / "custom_emu_build")
+        for d in search_dirs:
+            p = d / steamapi
+            if p.exists():
+                return p
+        return None
 
+    def _do_universal_proxy_patch(self, gd, exe_name, real_appid, fake_appid, arch, info):
+        s = "64" if arch == "x64" else ""
+        steamapi = f"steam_api{s}.dll"
+
+        bundled = self._find_proxy_dll(arch)
+        if bundled:
+            self.after(0, lambda: self.log(f"Using pre-built proxy DLL: {steamapi}", "ok"))
+            self._deploy_universal_proxy(gd, arch, real_appid, fake_appid, info,
+                                          override_dll=bundled)
+            return
+
+        self.after(0, lambda: self.log("No pre-built DLL found, building...", "info"))
         build_script = SCRIPT_DIR / "build_custom_emu.py"
         if not build_script.exists() and getattr(sys, 'frozen', False):
             build_script = Path(sys._MEIPASS) / "build_custom_emu.py"
@@ -1960,7 +1984,6 @@ class App(ctk.CTk):
             self.after(0, lambda: self.log("build_custom_emu.py not found!", "err"))
             return
 
-        # Build the proxy
         cmd = [sys.executable, str(build_script)]
         if real_appid:
             cmd += ["--appid", real_appid]
@@ -1971,11 +1994,10 @@ class App(ctk.CTk):
             self.after(0, lambda: self.log(f"Build failed: {result.stderr[:500]}", "err"))
             return
         self.after(0, lambda: self.log("Build successful", "ok"))
-
-        # Deploy
         self._deploy_universal_proxy(gd, arch, real_appid, fake_appid, info)
 
-    def _deploy_universal_proxy(self, gd, arch, real_appid, fake_appid, info):
+    def _deploy_universal_proxy(self, gd, arch, real_appid, fake_appid, info,
+                                override_dll=None):
         self.after(0, lambda: self.log("Deploying to game directory...", "info"))
         gd_path = Path(gd)
         s = "64" if arch == "x64" else ""
@@ -1997,14 +2019,16 @@ class App(ctk.CTk):
             shutil.copy2(str(orig), str(backup))
             self.after(0, lambda: self.log(f"Backed up {steamapi} -> {backup.name}", "ok"))
 
-        # Copy our proxy DLL
-        built_dll = BUILD_DIR / steamapi
-        if built_dll.exists():
-            import shutil
+        # Copy our proxy DLL (bundled or from build dir)
+        import shutil
+        built_dll = override_dll or self._find_proxy_dll(arch)
+        if not built_dll:
+            built_dll = BUILD_DIR / "custom_emu_build" / steamapi
+        if isinstance(built_dll, Path) and built_dll.exists():
             shutil.copy2(str(built_dll), str(deploy_dir / steamapi))
             self.after(0, lambda: self.log(f"Deployed {steamapi}", "ok"))
         else:
-            self.after(0, lambda: self.log(f"Built DLL not found: {built_dll}", "err"))
+            self.after(0, lambda: self.log(f"Proxy DLL not found: {built_dll}", "err"))
             return
 
         # Write steam_appid.txt with 480 (Spacewar)
