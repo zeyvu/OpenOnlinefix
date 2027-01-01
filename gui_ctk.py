@@ -1965,6 +1965,24 @@ class App(ctk.CTk):
                 return p
         return None
 
+    def _find_hook_dll(self, dll_name, arch):
+        """Find a pre-built hook DLL — bundled in .exe or in build/."""
+        search_dirs = []
+        if getattr(sys, 'frozen', False):
+            search_dirs.append(Path(sys._MEIPASS) / "proxy_dlls")
+        search_dirs.append(SCRIPT_DIR / "proxy_dlls")
+        search_dirs.append(BUILD_DIR)
+        search_dirs.append(SCRIPT_DIR / "build")
+        for d in search_dirs:
+            p = d / dll_name
+            if p.exists():
+                return p
+            if dll_name.lower() == "winmm.dll":
+                alt = d / f"winmm_{'x64' if arch == 'x64' else 'x86'}.dll"
+                if alt.exists():
+                    return alt
+        return None
+
     def _do_universal_proxy_patch(self, gd, exe_name, real_appid, fake_appid, arch, info):
         s = "64" if arch == "x64" else ""
         steamapi = f"steam_api{s}.dll"
@@ -2055,35 +2073,38 @@ class App(ctk.CTk):
         self.after(0, lambda: self.log(f"Wrote {ini_path.name}", "ok"))
 
     def _do_hook_patch(self, gd, exe_name, real_appid, fake_appid, arch, info):
-        self.after(0, lambda: self.log("Hook mode: building DLLs...", "info"))
+        self.after(0, lambda: self.log("Hook mode: deploying DLLs...", "info"))
         s = "64" if arch == "x64" else ""
+        gd_path = Path(gd)
+        import shutil
 
         for dll_name, build_script, desc, default in get_hook_dlls(arch):
+            bundled = self._find_hook_dll(dll_name, arch)
+            if bundled:
+                dest_name = dll_name
+                if dll_name.lower() == "winmm.dll" and "winmm_x" in bundled.name.lower():
+                    dest_name = "winmm.dll"
+                shutil.copy2(str(bundled), str(gd_path / dest_name))
+                self.after(0, lambda n=dest_name: self.log(f"  Deployed {n} (bundled)", "ok"))
+                continue
             script = SCRIPT_DIR / build_script
             if not script.exists() and getattr(sys, 'frozen', False):
                 script = Path(sys._MEIPASS) / build_script
             if not script.exists():
-                self.after(0, lambda n=dll_name: self.log(f"  Skipped {n} (no build script)", "dim"))
+                self.after(0, lambda n=dll_name: self.log(f"  Skipped {n} (not bundled, no build script)", "dim"))
                 continue
             self.after(0, lambda n=dll_name: self.log(f"  Building {n}...", "info"))
             result = subprocess.run(
                 [sys.executable, str(script), "--arch", arch],
                 capture_output=True, text=True, cwd=str(SCRIPT_DIR))
             if result.returncode == 0:
-                self.after(0, lambda n=dll_name: self.log(f"  {n} OK", "ok"))
+                built = BUILD_DIR / dll_name
+                if built.exists():
+                    shutil.copy2(str(built), str(gd_path / dll_name))
+                    self.after(0, lambda n=dll_name: self.log(f"  {n} OK", "ok"))
             else:
                 self.after(0, lambda n=dll_name, e=result.stderr[:200]: self.log(
                     f"  {n} FAILED: {e}", "err"))
-
-        # Deploy hook DLLs
-        self.after(0, lambda: self.log("Deploying hook DLLs...", "info"))
-        gd_path = Path(gd)
-        import shutil
-        for dll_name, _, _, _ in get_hook_dlls(arch):
-            src = BUILD_DIR / dll_name
-            if src.exists():
-                shutil.copy2(str(src), str(gd_path / dll_name))
-                self.after(0, lambda n=dll_name: self.log(f"  Deployed {n}", "ok"))
 
         # Write steam_appid.txt
         (gd_path / "steam_appid.txt").write_text(fake_appid)
