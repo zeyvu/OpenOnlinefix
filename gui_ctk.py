@@ -636,6 +636,9 @@ class App(ctk.CTk):
         self.pages["settings"] = self._build_settings_page()
 
     def _show_page(self, page_key):
+        if getattr(self, '_current_page', None) == page_key:
+            return
+        self._current_page = page_key
         for key, btn in self.nav_buttons.items():
             btn.set_active(key == page_key)
         for key, frame in self.pages.items():
@@ -1951,6 +1954,8 @@ class App(ctk.CTk):
         self.after(0, lambda: self.log("Building universal proxy DLL...", "info"))
 
         build_script = SCRIPT_DIR / "build_custom_emu.py"
+        if not build_script.exists() and getattr(sys, 'frozen', False):
+            build_script = Path(sys._MEIPASS) / "build_custom_emu.py"
         if not build_script.exists():
             self.after(0, lambda: self.log("build_custom_emu.py not found!", "err"))
             return
@@ -2031,6 +2036,8 @@ class App(ctk.CTk):
 
         for dll_name, build_script, desc, default in get_hook_dlls(arch):
             script = SCRIPT_DIR / build_script
+            if not script.exists() and getattr(sys, 'frozen', False):
+                script = Path(sys._MEIPASS) / build_script
             if not script.exists():
                 self.after(0, lambda n=dll_name: self.log(f"  Skipped {n} (no build script)", "dim"))
                 continue
@@ -2075,16 +2082,20 @@ class App(ctk.CTk):
             messagebox.showwarning("Deploy", "No game directory selected")
             return
         self.log("Deploying built DLLs...")
-        arch = self.arch_var.get()
-        gd_path = Path(gd)
-        import shutil
-        deployed = 0
-        for f in BUILD_DIR.iterdir():
-            if f.suffix == ".dll":
-                shutil.copy2(str(f), str(gd_path / f.name))
-                self.log(f"  {f.name}", "ok")
-                deployed += 1
-        self.log(f"Deployed {deployed} files", "ok")
+        def _deploy_thread():
+            try:
+                gd_path = Path(gd)
+                import shutil
+                deployed = 0
+                for f in BUILD_DIR.iterdir():
+                    if f.suffix == ".dll":
+                        shutil.copy2(str(f), str(gd_path / f.name))
+                        self.after(0, lambda n=f.name: self.log(f"  {n}", "ok"))
+                        deployed += 1
+                self.after(0, lambda: self.log(f"Deployed {deployed} files", "ok"))
+            except Exception as e:
+                self.after(0, lambda: self.log(f"Deploy error: {e}", "err"))
+        threading.Thread(target=_deploy_thread, daemon=True).start()
 
     def _restore(self):
         gd = self.game_dir.get().strip()
@@ -2094,30 +2105,30 @@ class App(ctk.CTk):
         if not messagebox.askyesno("Restore", "Remove all patch files and restore originals?"):
             return
         self.log("Restoring original files...")
-        gd_path = Path(gd)
-
-        # Restore backups
-        for suffix in ["_valve.dll", "_o.dll"]:
-            for backup in gd_path.glob(f"*{suffix}"):
-                original_name = backup.name.replace(suffix, ".dll")
-                orig = gd_path / original_name
+        def _restore_thread():
+            try:
+                gd_path = Path(gd)
                 import shutil
-                shutil.copy2(str(backup), str(orig))
-                backup.unlink()
-                self.log(f"  Restored {original_name}", "ok")
-
-        # Remove patch files
-        patch_files = ["OnlineFix.ini", "OnlineFix64.dll", "OnlineFix.dll",
-                       "StubDRM64.dll", "StubDRM.dll", "SteamOverlay64.dll",
-                       "SteamOverlay.dll", "dlllist.txt", "RelayClient64.dll",
-                       "RelayClient.dll"]
-        for pf in patch_files:
-            p = gd_path / pf
-            if p.exists():
-                p.unlink()
-                self.log(f"  Removed {pf}", "dim")
-
-        self.log("Restore complete!", "ok")
+                for suffix in ["_valve.dll", "_o.dll"]:
+                    for backup in gd_path.glob(f"*{suffix}"):
+                        original_name = backup.name.replace(suffix, ".dll")
+                        orig = gd_path / original_name
+                        shutil.copy2(str(backup), str(orig))
+                        backup.unlink()
+                        self.after(0, lambda n=original_name: self.log(f"  Restored {n}", "ok"))
+                patch_files = ["OnlineFix.ini", "OnlineFix64.dll", "OnlineFix.dll",
+                               "StubDRM64.dll", "StubDRM.dll", "SteamOverlay64.dll",
+                               "SteamOverlay.dll", "dlllist.txt", "RelayClient64.dll",
+                               "RelayClient.dll"]
+                for pf in patch_files:
+                    p = gd_path / pf
+                    if p.exists():
+                        p.unlink()
+                        self.after(0, lambda n=pf: self.log(f"  Removed {n}", "dim"))
+                self.after(0, lambda: self.log("Restore complete!", "ok"))
+            except Exception as e:
+                self.after(0, lambda: self.log(f"Restore error: {e}", "err"))
+        threading.Thread(target=_restore_thread, daemon=True).start()
 
     def _launch_game(self):
         gd = self.game_dir.get().strip()
