@@ -959,6 +959,89 @@ class App(ctk.CTk):
             except Exception:
                 pass
 
+    def _get_steam_path(self):
+        """Get the main Steam installation path."""
+        candidates = [
+            Path("C:/Program Files (x86)/Steam"),
+            Path("C:/Program Files/Steam"),
+            Path.home() / "Steam",
+        ]
+        for p in candidates:
+            if (p / "steam.exe").exists():
+                return p
+        try:
+            import winreg
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SOFTWARE\WOW6432Node\Valve\Steam")
+            val, _ = winreg.QueryValueEx(key, "InstallPath")
+            winreg.CloseKey(key)
+            if Path(val).exists():
+                return Path(val)
+        except Exception:
+            pass
+        return None
+
+    def _is_in_steam_library(self, appid):
+        """Check if an appmanifest exists for this appid in Steam."""
+        steam = self._get_steam_path()
+        if not steam:
+            return False
+        manifest = steam / "steamapps" / f"appmanifest_{appid}.acf"
+        return manifest.exists()
+
+    def _add_to_steam_library(self, game_info):
+        """Create a minimal appmanifest so Steam shows the game in the library."""
+        steam = self._get_steam_path()
+        if not steam:
+            messagebox.showerror("Steam Library", "Could not find Steam installation.")
+            return
+        appid = game_info.get("appid", "")
+        name = game_info.get("name", "Unknown")
+        gd = game_info.get("path", "")
+        if not appid:
+            messagebox.showerror("Steam Library", "No AppID found for this game.")
+            return
+        installdir = Path(gd).name if gd else name.replace(" ", "_")
+        manifest = steam / "steamapps" / f"appmanifest_{appid}.acf"
+        content = f'''"AppState"
+{{
+\t"appid"\t\t"{appid}"
+\t"Universe"\t\t"1"
+\t"name"\t\t"{name}"
+\t"StateFlags"\t\t"4"
+\t"installdir"\t\t"{installdir}"
+\t"LastUpdated"\t\t"0"
+\t"SizeOnDisk"\t\t"0"
+\t"AutoUpdateBehavior"\t\t"2"
+\t"UserConfig"
+\t{{
+\t}}
+}}
+'''
+        manifest.write_text(content)
+        messagebox.showinfo("Steam Library",
+                            f"Added {name} to Steam Library.\nRestart Steam to see it.")
+
+    def _remove_from_steam_library(self, game_info):
+        """Remove the appmanifest for this game from Steam."""
+        steam = self._get_steam_path()
+        if not steam:
+            return
+        appid = game_info.get("appid", "")
+        name = game_info.get("name", "Unknown")
+        if not appid:
+            return
+        manifest = steam / "steamapps" / f"appmanifest_{appid}.acf"
+        if manifest.exists():
+            if not messagebox.askyesno("Steam Library",
+                                       f"Remove {name} (AppID {appid}) from Steam Library?"):
+                return
+            manifest.unlink()
+            messagebox.showinfo("Steam Library",
+                                f"Removed {name} from Steam Library.\nRestart Steam to update.")
+        else:
+            messagebox.showinfo("Steam Library", f"{name} is not in Steam Library.")
+
     def _quick_unpatch(self, game_info):
         gd = game_info.get("path", "")
         name = game_info.get("name", "Unknown")
@@ -977,9 +1060,20 @@ class App(ctk.CTk):
                 backup.unlink()
         # Remove patch files
         for pf in ["OnlineFix.ini", "OnlineFix64.dll", "OnlineFix.dll",
-                    "StubDRM64.dll", "StubDRM.dll", "dlllist.txt"]:
+                    "StubDRM64.dll", "StubDRM.dll", "dlllist.txt",
+                    "SteamOverlay64.dll", "SteamOverlay.dll",
+                    "RelayClient64.dll", "RelayClient.dll",
+                    "steam_appid.txt"]:
             for found in gd_path.rglob(pf):
                 found.unlink(missing_ok=True)
+        # Also remove appmanifest from Steam library if it exists
+        appid = game_info.get("appid", "")
+        if appid:
+            steam = self._get_steam_path()
+            if steam:
+                manifest = steam / "steamapps" / f"appmanifest_{appid}.acf"
+                if manifest.exists():
+                    manifest.unlink(missing_ok=True)
         messagebox.showinfo("Unpatch", f"{name} has been unpatched.")
         self._scan_games_thread()
 
@@ -1073,6 +1167,27 @@ class App(ctk.CTk):
                           height=38, corner_radius=8,
                           command=lambda: (win.destroy(), self._quick_unpatch(game_info))
                           ).pack(side="right")
+
+        # Steam Library row
+        lib_row = ctk.CTkFrame(scroll, fg_color="transparent")
+        lib_row.pack(fill="x", pady=(6, 0))
+        appid = game_info.get("appid", "")
+        if appid:
+            in_library = self._is_in_steam_library(appid)
+            if in_library:
+                ctk.CTkButton(lib_row, text="\u2796  Remove from Steam Library",
+                              font=("Segoe UI", 12, "bold"),
+                              fg_color="#9f1239", hover_color="#be123c",
+                              height=34, corner_radius=8,
+                              command=lambda: self._remove_from_steam_library(game_info)
+                              ).pack(side="left")
+            else:
+                ctk.CTkButton(lib_row, text="\u2795  Add to Steam Library",
+                              font=("Segoe UI", 12, "bold"),
+                              fg_color="#1d4ed8", hover_color="#2563eb",
+                              height=34, corner_radius=8,
+                              command=lambda: self._add_to_steam_library(game_info)
+                              ).pack(side="left")
 
         # Background: scan DLLs, SDK version, INI settings
         def _scan_details():
@@ -2071,6 +2186,32 @@ class App(ctk.CTk):
         with open(str(ini_path), "w") as f:
             cfg.write(f)
         self.after(0, lambda: self.log(f"Wrote {ini_path.name}", "ok"))
+
+        # If workshop enabled, create appmanifest in Steam so downloads work
+        if self.up_add_to_library.get() and real_appid:
+            steam = self._get_steam_path()
+            if steam:
+                manifest = steam / "steamapps" / f"appmanifest_{real_appid}.acf"
+                if not manifest.exists():
+                    name = info.get("name", gd_path.name)
+                    installdir = gd_path.name
+                    content = f'''"AppState"
+{{
+\t"appid"\t\t"{real_appid}"
+\t"Universe"\t\t"1"
+\t"name"\t\t"{name}"
+\t"StateFlags"\t\t"4"
+\t"installdir"\t\t"{installdir}"
+\t"LastUpdated"\t\t"0"
+\t"SizeOnDisk"\t\t"0"
+\t"AutoUpdateBehavior"\t\t"2"
+\t"UserConfig"
+\t{{
+\t}}
+}}
+'''
+                    manifest.write_text(content)
+                    self.after(0, lambda: self.log("Added game to Steam Library for workshop", "ok"))
 
     def _do_hook_patch(self, gd, exe_name, real_appid, fake_appid, arch, info):
         self.after(0, lambda: self.log("Hook mode: deploying DLLs...", "info"))
