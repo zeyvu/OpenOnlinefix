@@ -49,7 +49,7 @@ from gui import (
 if getattr(sys, 'frozen', False):
     SCRIPT_DIR = Path(sys.executable).parent
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.0.0"
 GITHUB_REPO = "zeyvu/OpenOnlinefix"
 
 # Image cache directory
